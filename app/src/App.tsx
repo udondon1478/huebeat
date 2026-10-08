@@ -379,6 +379,7 @@ function App() {
   );
 
   const refreshAreas = useCallback(async () => {
+    setMessage(null);
     try {
       setAreas(await invoke<EntertainmentConfig[]>("list_entertainment_configs"));
     } catch {
@@ -402,6 +403,7 @@ function App() {
   }, []);
 
   const initialize = useCallback(async () => {
+    setMessage(null);
     try {
       await loadConfig();
       await refreshDevices();
@@ -603,13 +605,6 @@ function App() {
       const res = await invoke<{ streaming: boolean }>("start_engine");
       setRunning(true);
       setStreaming(res.streaming);
-      if (!res.streaming) {
-        setMessage(
-          config?.bridge
-            ? "エンジン起動(Hueストリーム未接続 — 仮想プレビューのみ)"
-            : "エンジン起動(ブリッジ未設定 — 仮想プレビューのみ)"
-        );
-      }
     } catch (e) {
       setMessage(`開始できません: ${String(e)}。入力デバイスを確認して再試行してください。`);
     } finally {
@@ -1107,6 +1102,9 @@ function App() {
                     onChange={(e) => updateConfig({ entertainment_config_id: e.target.value || null })}
                   >
                     <option value="">未選択</option>
+                    {config.entertainment_config_id && !areas.some((a) => a.id === config.entertainment_config_id) && (
+                      <option value={config.entertainment_config_id}>保存済みエリア（更新で接続確認）</option>
+                    )}
                     {areas.map((a) => (
                       <option key={a.id} value={a.id}>
                         {a.name} ({a.channels.length}ch)

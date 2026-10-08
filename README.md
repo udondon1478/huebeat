@@ -33,8 +33,8 @@ app/             Tauri v2 + React UI
 
 ## WindowsでCLI入力なしで起動
 
-1. 初回だけ、ルートの **Build-huebeat.cmd** をダブルクリックします。Rust・Visual Studio C++ビルドツール・Node.jsと、appの依存関係（npm ci）が必要です。リリースビルドは時間がかかります。
-2. 完了後は **Start-huebeat.cmd** をダブルクリックするだけです。開発サーバーやCLI入力は不要です。
+1. **Start-huebeat.cmd** をダブルクリックします。リリース実行ファイルが生成済みなら、開発サーバーやCLI入力は不要です。
+2. 実行ファイルがない場合や更新するときだけ、ルートの **Build-huebeat.cmd** をダブルクリックします。ビルドにはRust・Visual Studio C++ビルドツール・Node.jsと、appの依存関係（npm ci）が必要で、時間がかかります。
 3. コンソールを一切表示せず開くには、**target\release\app.exe** を直接開くか、右クリックしてショートカットを作成してください。ショートカットのリンク先はリポジトリ内の実行ファイルにします。更新時は再度ビルドします。
 
 実行ファイル: `D:\Personal_Project\huebeat\target\release\app.exe`（Cargoワークスペースの出力先）。インストーラーは `target\release\bundle\nsis\huebeat_0.1.0_x64-setup.exe`。インストール後はスタートメニューのhuebeatから起動できます。通常起動には開発用Node.js/Rustは不要ですが、WindowsのWebView2ランタイムが必要です。
