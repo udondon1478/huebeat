@@ -433,6 +433,9 @@ fn timestamp(at: f64) -> u64 {
 }
 
 impl BeatClock for AudioBeatClock {
+    fn analysis_frame(&self) -> Option<&AnalysisFrame> {
+        AudioBeatClock::analysis_frame(self)
+    }
     fn feed(&mut self, input: AudioRead, now_ms: u64) -> BeatUpdate {
         let now = now_ms as f64;
         let mut band_hits = Vec::new();

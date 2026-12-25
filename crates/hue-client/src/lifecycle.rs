@@ -96,6 +96,15 @@ enum Phase {
     Released,
 }
 
+impl RestoreJournal {
+    pub fn pending_ids(&self) -> Vec<String> {
+        self.pending
+            .iter()
+            .map(|snapshot| snapshot.lamp_id.clone())
+            .collect()
+    }
+}
+
 impl AreaLease {
     pub fn new(area: String, application_id: String) -> Result<Self> {
         resource_id(&area)?;
@@ -189,6 +198,35 @@ impl AreaLease {
 
     pub async fn healthy(&self, clip: &impl ClipControl) -> Result<bool> {
         Ok(self.phase == Phase::Owned && self.owns(clip.status(&self.area).await?))
+    }
+
+    /// Reclaim the same area while preserving the pre-show snapshots.
+    pub async fn reacquire(
+        &mut self,
+        clip: &impl ClipControl,
+        mut save: impl FnMut(RestoreJournal) -> Result<()> + Send,
+    ) -> Result<AreaStatus> {
+        if self.pending.is_empty() || !matches!(self.phase, Phase::Owned | Phase::StartIssued) {
+            return Err(HueError::Bridge("no stream lease to recover".into()));
+        }
+        let status = clip.status(&self.area).await?;
+        if self.owns(status.clone()) {
+            self.phase = Phase::Owned;
+            save(self.journal())?;
+            return Ok(status);
+        }
+        if status != AreaStatus::Inactive {
+            return Ok(status);
+        }
+        self.phase = Phase::StartIssued;
+        save(self.journal())?;
+        clip.action(&self.area, true).await?;
+        let status = clip.status(&self.area).await?;
+        if self.owns(status.clone()) {
+            self.phase = Phase::Owned;
+            save(self.journal())?;
+        }
+        Ok(status)
     }
 
     fn owns(&self, status: AreaStatus) -> bool {

@@ -1,0 +1,877 @@
+use super::*;
+use crate::session::Event;
+use crate::{adapters, session::Session};
+use serde_json::{json, Value};
+use std::{
+    collections::VecDeque,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    time::Instant,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    task::JoinHandle,
+    time::{sleep, timeout},
+};
+use tokio_rustls::TlsAcceptor;
+use webrtc_dtls::{config::Config, conn::DTLSConn};
+use webrtc_util::conn::Conn;
+
+const AREA: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+const LAMPS: [&str; 3] = [
+    "11111111-1111-1111-1111-111111111111",
+    "22222222-2222-2222-2222-222222222222",
+    "33333333-3333-3333-3333-333333333333",
+];
+const OWNER: &str = "fixture-application";
+const APP_KEY: &str = "fixture-secret-application-key";
+const CLIENT_KEY: &str = "000102030405060708090a0b0c0d0e0f";
+
+struct FixtureClock {
+    start: Instant,
+    offset: AtomicU64,
+}
+
+impl Default for FixtureClock {
+    fn default() -> Self {
+        Self {
+            start: Instant::now(),
+            offset: AtomicU64::new(0),
+        }
+    }
+}
+
+impl Clock for FixtureClock {
+    fn now_ms(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64 + self.offset.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Default)]
+struct MockClip {
+    offline: AtomicBool,
+    refuse_restore: AtomicBool,
+    owner: Mutex<Option<String>>,
+    requests: AtomicU64,
+    authenticated: AtomicU64,
+    starts: AtomicU64,
+    stops: AtomicU64,
+    restored: Mutex<BTreeMap<String, Value>>,
+}
+
+struct Fixture {
+    dir: PathBuf,
+    clip: Arc<MockClip>,
+    clock: Arc<FixtureClock>,
+    service: Arc<Service>,
+    endpoint: SocketAddr,
+    frames: Arc<Mutex<VecDeque<(u64, Vec<u8>)>>>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+        for name in [
+            "bridges-v1.json",
+            "hue-restore-v1.json",
+            "config.toml",
+            "settings-v1.json",
+        ] {
+            let _ = fs::remove_file(self.dir.join(name));
+        }
+        let _ = fs::remove_dir(&self.dir);
+    }
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "huebeat-stage2-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&dir).unwrap();
+        let clock = Arc::new(FixtureClock::default());
+        let clip = Arc::new(MockClip::default());
+        let (endpoint, rest) = https_fixture(clip.clone()).await;
+        let frames = Arc::new(Mutex::new(VecDeque::with_capacity(512)));
+        let (dtls_port, stream) = dtls_fixture(clock.clone(), frames.clone()).await;
+        let mut service = Service::new(dir.clone(), clock.clone());
+        service.dtls_port = dtls_port;
+        service.fixture_keys = Some(Arc::new(Mutex::new(
+            credentials::MemoryCredentials::default(),
+        )));
+        service.fixture_discovery = Some(vec![Discovery {
+            id: Some("fixture".into()),
+            ip: "127.0.0.1".into(),
+            label: "Loopback Hue".into(),
+        }]);
+        Self {
+            dir,
+            clip,
+            clock,
+            service: Arc::new(service),
+            endpoint,
+            frames,
+            tasks: vec![rest, stream],
+        }
+    }
+
+    fn session(&self) -> Session {
+        self.session_with(|_| {})
+    }
+
+    fn session_with(&self, emit: impl Fn(Event) + Send + Sync + 'static) -> Session {
+        let session = Session::with_adapters(
+            self.clock.clone(),
+            emit,
+            adapters::production(self.service.clone()),
+            None,
+        );
+        session.load_restoration(self.service.pending());
+        session.apply_settings(&crate::settings::Store::open(&self.dir).state());
+        session
+    }
+
+    async fn register_legacy(&self) -> Id {
+        let mut legacy = crate::config::AppConfig::default();
+        legacy.bridge = Some(hue_client::PairedBridge {
+            ip: self.endpoint.ip().to_string(),
+            app_key: APP_KEY.into(),
+            client_key: CLIENT_KEY.into(),
+        });
+        let legacy_path = crate::config::config_path(&self.dir);
+        fs::write(&legacy_path, toml::to_string(&legacy).unwrap()).unwrap();
+        let listed = self.service.list().unwrap();
+        let id = listed[0].bridge.id.clone();
+        assert_eq!(
+            self.service.discover().await.unwrap()[0].label,
+            "Loopback Hue"
+        );
+        assert_eq!(
+            self.clip.requests.load(Ordering::Relaxed),
+            0,
+            "startup/list/discovery must stay offline"
+        );
+        let trust = self.service.probe_endpoint(self.endpoint).await.unwrap();
+        assert_eq!(self.clip.authenticated.load(Ordering::Relaxed), 0);
+        assert!(self
+            .service
+            .confirm(&id, &trust.probe_id, &"00".repeat(32))
+            .await
+            .is_err());
+        assert_eq!(self.clip.authenticated.load(Ordering::Relaxed), 0);
+        let bridge = self
+            .service
+            .confirm(&id, &trust.probe_id, &trust.fingerprint_sha256)
+            .await
+            .unwrap();
+        assert_eq!(bridge.id, id);
+        for path in [legacy_path, self.service.registry_path()] {
+            let text = fs::read_to_string(path).unwrap();
+            assert!(!text.contains(APP_KEY));
+            assert!(!text.contains(CLIENT_KEY));
+        }
+        assert_eq!(
+            self.service.check(&id).await.unwrap().health,
+            BridgeHealth::Reachable
+        );
+        let areas = self.service.areas(&id).await.unwrap();
+        assert_eq!(areas[0].lamps.len(), 3);
+        assert_eq!(areas[0].lamps[0].name, "Lightstrip Plus");
+        assert_eq!(areas[0].lamps[0].channels, vec![4.into()]);
+        id
+    }
+
+    async fn frame_after(&self, since: u64, mode: Option<bool>) -> (u64, Vec<u8>) {
+        wait(|| {
+            self.frames
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(when, packet)| {
+                    *when >= since && mode.is_none_or(|black| dark(packet) == black)
+                })
+                .cloned()
+        })
+        .await
+    }
+}
+
+#[derive(Default)]
+struct WireFlash {
+    low: f32,
+    high: f32,
+    direction: Option<bool>,
+    paired: bool,
+    cycles: VecDeque<u64>,
+    peak: usize,
+}
+
+impl WireFlash {
+    fn record(&mut self, now: u64, value: f32, threshold: f32) {
+        while self
+            .cycles
+            .front()
+            .is_some_and(|&at| now.saturating_sub(at) >= 1_000)
+        {
+            self.cycles.pop_front();
+        }
+        let edge = if self.direction != Some(true) && value - self.low >= threshold {
+            Some(true)
+        } else if self.direction != Some(false) && self.high - value >= threshold {
+            Some(false)
+        } else {
+            None
+        };
+        if let Some(rising) = edge {
+            if self.paired {
+                self.cycles.push_back(now);
+            }
+            self.paired = !self.paired;
+            self.direction = Some(rising);
+            self.low = value;
+            self.high = value;
+        } else {
+            self.low = self.low.min(value);
+            self.high = self.high.max(value);
+        }
+        self.peak = self.peak.max(self.cycles.len());
+    }
+}
+
+fn linear(value: u16) -> f32 {
+    let srgb = f32::from(value) / 65535.0;
+    if srgb <= 0.04045 {
+        srgb / 12.92
+    } else {
+        ((srgb + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn summarize(samples: &mut [u64]) -> [u64; 3] {
+    assert!(!samples.is_empty());
+    samples.sort_unstable();
+    [50, 95, 99].map(|percent| samples[(samples.len() * percent).div_ceil(100) - 1])
+}
+
+#[tokio::test]
+async fn wire_flash_budget_and_blackout_latency() {
+    let fixture = Fixture::new().await;
+    let bridge = fixture.register_legacy().await;
+    let session = fixture.session();
+    let id = start(&session, &bridge);
+    state(&session, SessionState::Running).await;
+    session
+        .live(LiveArgs {
+            session_id: id.clone(),
+            action: LiveAction::Cue {
+                scene_id: "full".into(),
+                when: CueWhen::Now,
+            },
+        })
+        .unwrap();
+    session
+        .live(LiveArgs {
+            session_id: id.clone(),
+            action: LiveAction::TempoOverride {
+                bpm: Some(174.into()),
+            },
+        })
+        .unwrap();
+    sleep(Duration::from_millis(1_400)).await;
+    let start = fixture.clock.now_ms();
+    for i in 0..44 {
+        let action = LiveAction::Master {
+            value: if i % 2 == 0 { 0.into() } else { 1.into() },
+        };
+        session
+            .live(LiveArgs {
+                session_id: id.clone(),
+                action,
+            })
+            .unwrap();
+        sleep(Duration::from_millis(100)).await;
+    }
+    let samples = fixture.frames.lock().unwrap().clone();
+    let mut flashes: [WireFlash; 4] = std::array::from_fn(|_| WireFlash::default());
+    let mut red: [WireFlash; 4] = std::array::from_fn(|_| WireFlash::default());
+    let mut wire_frames = 0;
+    for (when, frame) in samples.into_iter().filter(|(when, _)| *when >= start) {
+        let mut area = [0.0; 3];
+        for (index, channel) in frame[52..].chunks_exact(7).enumerate() {
+            let [r, g, b] =
+                [1, 3, 5].map(|i| linear(u16::from_be_bytes([channel[i], channel[i + 1]])));
+            flashes[index].record(when, 0.2126 * r + 0.7152 * g + 0.0722 * b, 0.10);
+            red[index].record(
+                when,
+                if r > 0.0 && r >= 0.8 * (r + g + b) {
+                    1.0
+                } else {
+                    0.0
+                },
+                0.5,
+            );
+            for (sum, sample) in area.iter_mut().zip([r, g, b]) {
+                *sum += sample / 3.0;
+            }
+        }
+        let [r, g, b] = area;
+        flashes[3].record(when, 0.2126 * r + 0.7152 * g + 0.0722 * b, 0.10);
+        red[3].record(
+            when,
+            if r > 0.0 && r >= 0.8 * (r + g + b) {
+                1.0
+            } else {
+                0.0
+            },
+            0.5,
+        );
+        wire_frames += 1;
+    }
+    assert!(wire_frames >= 100);
+    assert!(flashes.iter().chain(&red).all(|counter| counter.peak <= 3));
+    let mut latencies = Vec::new();
+    for iteration in 0..20 {
+        fixture
+            .frame_after(fixture.clock.now_ms(), Some(false))
+            .await;
+        let before = fixture.clock.now_ms();
+        session
+            .blackout(BlackoutArgs {
+                enabled: true,
+                session_id: Some("old-session".into()),
+            })
+            .unwrap();
+        let (after, _) = fixture.frame_after(before, Some(true)).await;
+        latencies.push(after - before);
+        session
+            .blackout(BlackoutArgs {
+                enabled: false,
+                session_id: Some(id.clone()),
+            })
+            .unwrap();
+        if iteration % 4 == 0 {
+            sleep(Duration::from_millis(200)).await;
+        }
+    }
+    let latency = summarize(&mut latencies);
+    println!("wire_frames={wire_frames} general_max={:?} red_max={:?} blackout_p50_p95_p99_ms={latency:?}",
+        flashes.map(|counter| counter.peak), red.map(|counter| counter.peak));
+    assert!(latency[1] <= 50);
+    assert_eq!(session.stop().await.state, SessionState::Idle);
+}
+
+#[cfg(windows)]
+fn rss() -> usize {
+    use windows::Win32::System::{
+        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+        Threading::GetCurrentProcess,
+    };
+    let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    let mut counters = PROCESS_MEMORY_COUNTERS {
+        cb: size,
+        ..Default::default()
+    };
+    unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) }
+        .expect("read fixture RSS");
+    counters.WorkingSetSize
+}
+
+#[cfg(not(windows))]
+fn rss() -> usize {
+    fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find_map(|line| line.strip_prefix("VmRSS:"))
+                .and_then(|value| value.split_whitespace().next())
+                .and_then(|kb| kb.parse::<usize>().ok())
+        })
+        .map_or(0, |kb| kb * 1024)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "real-time soak; set HUEBEAT_SOAK_SECONDS to override the default 30 minutes"]
+async fn stage2_soak() {
+    let seconds: u64 = std::env::var("HUEBEAT_SOAK_SECONDS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .filter(|&seconds| seconds > 0)
+        .unwrap_or(1_800);
+    let fixture = Fixture::new().await;
+    let bridge = fixture.register_legacy().await;
+    let (publish, mut telemetry) = tokio::sync::mpsc::channel(128);
+    let drops = Arc::new(AtomicU64::new(0));
+    let diagnostics_drops = drops.clone();
+    let session = fixture.session_with(move |event| {
+        if matches!(event, Event::FrameTiming { .. } | Event::Telemetry(_))
+            && publish.try_send(event).is_err()
+        {
+            diagnostics_drops.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    let runtime = tokio::runtime::Handle::current().metrics();
+    let initial_tasks = runtime.num_alive_tasks();
+    let initial_rss = rss();
+    start(&session, &bridge);
+    state(&session, SessionState::Running).await;
+    let began = Instant::now();
+    let mut samples = Vec::new();
+    let mut high_water = 0;
+    let mut peak_rss = initial_rss;
+    let mut wire_frames = 0;
+    let mut wire_high_water = 0;
+    let mut frame_drops = 0;
+    let mut audio_drops = 0;
+    let mut worst_scheduler_late = 0;
+    while began.elapsed() < Duration::from_secs(seconds) {
+        sleep(Duration::from_millis(250)).await;
+        high_water = high_water.max(telemetry.len());
+        while let Ok(event) = telemetry.try_recv() {
+            match event {
+                Event::FrameTiming { sample_ms, sent_ms } => {
+                    samples.push(sent_ms.saturating_sub(sample_ms))
+                }
+                Event::Telemetry(telemetry) => {
+                    frame_drops = telemetry.frame_drops.as_u64().unwrap_or_default();
+                    audio_drops = telemetry.meter.audio_drops.as_u64().unwrap_or_default();
+                    worst_scheduler_late = worst_scheduler_late
+                        .max(telemetry.scheduler_late_ms.as_u64().unwrap_or_default());
+                }
+                _ => {}
+            }
+        }
+        let mut frames = fixture.frames.lock().unwrap();
+        wire_high_water = wire_high_water.max(frames.len());
+        wire_frames += frames.len();
+        frames.clear();
+        peak_rss = peak_rss.max(rss());
+    }
+    assert_eq!(session.stop().await.state, SessionState::Idle);
+    sleep(Duration::from_millis(1_200)).await;
+    let end_rss = rss();
+    let end_tasks = runtime.num_alive_tasks();
+    let latency = summarize(&mut samples);
+    println!("elapsed_seconds={:.2} rss_bytes_start_peak_end=[{initial_rss},{peak_rss},{end_rss}] diagnostic_queue_peak={high_water} receiver_queue_peak={wire_high_water} diagnostic_drops={} audio_drops={audio_drops} frame_drops={frame_drops} wire_frames={wire_frames} scheduler_max_late_ms={worst_scheduler_late} capture_to_dtls_submit_p50_p95_p99_ms={latency:?} tasks_before_start_after_stop=[{initial_tasks},{end_tasks}]", began.elapsed().as_secs_f64(), drops.load(Ordering::Relaxed));
+    assert!(wire_frames > 0 && latency[1] <= 100);
+    assert_eq!(drops.load(Ordering::Relaxed), 0);
+}
+
+async fn wait<T>(mut find: impl FnMut() -> Option<T>) -> T {
+    timeout(Duration::from_secs(15), async {
+        loop {
+            if let Some(value) = find() {
+                return value;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("fixture transition timed out")
+}
+
+async fn state(session: &Session, goal: SessionState) -> Snapshot {
+    timeout(Duration::from_secs(15), async {
+        loop {
+            let snapshot = session.snapshot();
+            if snapshot.state == goal {
+                break snapshot;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("expected {goal:?}, got {:?}", session.snapshot()))
+}
+
+fn dark(packet: &[u8]) -> bool {
+    packet[52..]
+        .chunks_exact(7)
+        .all(|channel| channel[1..].iter().all(|&value| value == 0))
+}
+
+fn start(session: &Session, bridge_id: &str) -> Id {
+    session
+        .start(StartArgs {
+            input: Input::Synthetic {
+                fixture: "click".into(),
+            },
+            target: Target::Hue {
+                bridge_id: bridge_id.into(),
+                area_id: AREA.into(),
+            },
+        })
+        .unwrap()
+        .session_id
+        .unwrap()
+}
+
+#[tokio::test]
+async fn ribbon_and_two_bulbs_recover_and_restore_through_the_production_session() {
+    let fixture = Fixture::new().await;
+    let bridge = fixture.register_legacy().await;
+    let session = fixture.session();
+    assert_eq!(session.snapshot().state, SessionState::Idle);
+    assert!(fixture.frames.lock().unwrap().is_empty());
+    let id = start(&session, &bridge);
+    assert_eq!(
+        state(&session, SessionState::Running).await.target,
+        Some(Target::Hue {
+            bridge_id: bridge,
+            area_id: AREA.into()
+        })
+    );
+    let (_, lit) = fixture.frame_after(0, Some(false)).await;
+    assert_eq!(lit.len(), 52 + 7 * 3);
+    assert_eq!(
+        lit[52..]
+            .chunks_exact(7)
+            .map(|channel| channel[0])
+            .collect::<Vec<_>>(),
+        [4, 5, 6]
+    );
+    let before = fixture.clip.starts.load(Ordering::Relaxed);
+    fixture.clip.offline.store(true, Ordering::Relaxed);
+    state(&session, SessionState::Degraded).await;
+    *fixture.clip.owner.lock().unwrap() = None;
+    fixture.clip.offline.store(false, Ordering::Relaxed);
+    let resumed = state(&session, SessionState::Running).await;
+    assert!(resumed.armed);
+    assert_eq!(fixture.clip.starts.load(Ordering::Relaxed), before + 1);
+    let after = fixture.clock.now_ms();
+    fixture.frame_after(after, Some(false)).await;
+    let blackout = fixture.clock.now_ms();
+    session
+        .blackout(BlackoutArgs {
+            enabled: true,
+            session_id: Some("stale".into()),
+        })
+        .unwrap();
+    let (black_at, _) = fixture.frame_after(blackout, Some(true)).await;
+    assert!(
+        black_at.saturating_sub(blackout) <= 100,
+        "black packet arrived after {} ms",
+        black_at - blackout
+    );
+    session
+        .blackout(BlackoutArgs {
+            enabled: false,
+            session_id: Some(id),
+        })
+        .unwrap();
+    assert_eq!(session.stop().await.state, SessionState::Idle);
+    assert!(fixture.service.pending().unwrap().is_none());
+    let restored = fixture.clip.restored.lock().unwrap();
+    for lamp in LAMPS {
+        assert_eq!(
+            restored[lamp],
+            json!({"on":{"on":false},"dimming":{"brightness":37.0}})
+        );
+    }
+}
+
+#[tokio::test]
+async fn late_blackout_and_occupied_recovery_require_explicit_rearm() {
+    for case in ["expired", "dark", "occupied"] {
+        let fixture = Fixture::new().await;
+        let bridge = fixture.register_legacy().await;
+        let session = fixture.session();
+        let id = start(&session, &bridge);
+        state(&session, SessionState::Running).await;
+        let initial = fixture.clip.starts.load(Ordering::Relaxed);
+        if case == "dark" {
+            session
+                .blackout(BlackoutArgs {
+                    enabled: true,
+                    session_id: None,
+                })
+                .unwrap();
+        }
+        if case == "occupied" {
+            *fixture.clip.owner.lock().unwrap() = Some("another-controller".into());
+        } else {
+            fixture.clip.offline.store(true, Ordering::Relaxed);
+        }
+        state(&session, SessionState::Degraded).await;
+        if case == "expired" {
+            fixture.clock.offset.fetch_add(31_000, Ordering::Relaxed);
+        }
+        if case == "occupied" {
+            wait(|| {
+                session
+                    .snapshot()
+                    .faults
+                    .iter()
+                    .find(|fault| fault.code == FaultCode::AreaBusy)
+                    .cloned()
+            })
+            .await;
+            assert_eq!(fixture.clip.starts.load(Ordering::Relaxed), initial);
+        }
+        *fixture.clip.owner.lock().unwrap() = None;
+        fixture.clip.offline.store(false, Ordering::Relaxed);
+        wait(|| {
+            let snapshot = session.snapshot();
+            (fixture.clip.starts.load(Ordering::Relaxed) > initial
+                && snapshot.output_state == OutputState::Ready)
+                .then_some(snapshot)
+        })
+        .await;
+        let snapshot = session.snapshot();
+        assert_eq!(snapshot.state, SessionState::Degraded);
+        assert!(!snapshot.armed);
+        fixture
+            .frame_after(fixture.clock.now_ms(), Some(true))
+            .await;
+        if case == "dark" {
+            session
+                .blackout(BlackoutArgs {
+                    enabled: false,
+                    session_id: Some(id.clone()),
+                })
+                .unwrap();
+        }
+        assert!(
+            session
+                .live(LiveArgs {
+                    session_id: id,
+                    action: LiveAction::Rearm
+                })
+                .unwrap()
+                .armed
+        );
+        assert_eq!(session.stop().await.state, SessionState::Idle);
+    }
+}
+
+#[tokio::test]
+async fn durable_checkpoint_restores_after_offline_startup_and_explicit_retry() {
+    let fixture = Fixture::new().await;
+    let bridge = fixture.register_legacy().await;
+    let session = fixture.session();
+    start(&session, &bridge);
+    state(&session, SessionState::Running).await;
+    let contents = fs::read_to_string(fixture.service.journal_path()).unwrap();
+    assert!(!contents.contains(APP_KEY) && !contents.contains(CLIENT_KEY));
+    fixture.clip.refuse_restore.store(true, Ordering::Relaxed);
+    assert_eq!(
+        session.stop().await.output_state,
+        OutputState::RestorePending
+    );
+    let count = fixture.clip.requests.load(Ordering::Relaxed);
+    let reopened = fixture.session();
+    let pending = reopened.snapshot().restore.unwrap();
+    assert_eq!(pending.pending.len(), 3);
+    assert_eq!(fixture.clip.requests.load(Ordering::Relaxed), count);
+    fixture.clip.refuse_restore.store(false, Ordering::Relaxed);
+    assert_eq!(
+        reopened
+            .restore(RestoreArgs {
+                restore_id: pending.id,
+                action: RestoreArgsAction::Retry
+            })
+            .await
+            .unwrap()
+            .state,
+        SessionState::Idle
+    );
+    assert!(fixture.service.pending().unwrap().is_none());
+    assert_eq!(fixture.clip.restored.lock().unwrap().len(), 3);
+}
+
+async fn https_fixture(state: Arc<MockClip>) -> (SocketAddr, JoinHandle<()>) {
+    let cert = rcgen::generate_simple_self_signed(vec!["fixture.invalid".into()]).unwrap();
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(cert.key_pair.serialize_der().into());
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![cert.cert.der().clone()], key)
+    .unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(config));
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = socket.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        while let Ok((stream, _)) = socket.accept().await {
+            let acceptor = acceptor.clone();
+            let fixture = state.clone();
+            tokio::spawn(async move {
+                let _ = timeout(Duration::from_secs(2), request(fixture, acceptor, stream)).await;
+            });
+        }
+    });
+    (endpoint, task)
+}
+
+async fn request(
+    fixture: Arc<MockClip>,
+    acceptor: TlsAcceptor,
+    stream: TcpStream,
+) -> io::Result<()> {
+    if fixture.offline.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let mut tls = acceptor.accept(stream).await?;
+    let mut header = Vec::new();
+    while !header.ends_with(b"\r\n\r\n") {
+        if header.len() >= 8_192 {
+            return Err(io::Error::other("fixture header too large"));
+        }
+        header.push(tls.read_u8().await?);
+    }
+    let header = String::from_utf8(header).map_err(io::Error::other)?;
+    let mut request = header.lines().next().unwrap_or("").split_whitespace();
+    let method = request.next().unwrap_or("");
+    let path = request.next().unwrap_or("");
+    fixture.requests.fetch_add(1, Ordering::Relaxed);
+    let protected = path == "/auth/v2" || path.starts_with("/clip/v2/");
+    if protected {
+        if !header
+            .lines()
+            .any(|line| line.eq_ignore_ascii_case(&format!("hue-application-key: {APP_KEY}")))
+        {
+            return Err(io::Error::other("fixture authentication missing"));
+        }
+        fixture.authenticated.fetch_add(1, Ordering::Relaxed);
+    }
+    let length = header
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .and_then(|length| length.parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(8192);
+    let mut body = vec![0; length];
+    tls.read_exact(&mut body).await?;
+    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let response = match (method, path) {
+        ("GET", "/") | ("GET", "/auth/v2") => json!({}),
+        ("GET", "/clip/v2/resource/entertainment_configuration") => {
+            let owner = fixture.owner.lock().unwrap().clone();
+            let channels: Vec<_> = (0..3)
+                .map(|i| {
+                    json!({"channel_id":4+i,"position":{"x":i as f32-1.0,"y":0,"z":0},
+                "members":[{"service":{"rid":format!("service-{i}")}}]})
+                })
+                .collect();
+            json!({"errors":[],"data":[{"id":AREA,"metadata":{"name":"Fixture room"},
+                "status":if owner.is_some() {"active"} else {"inactive"},
+                "active_streamer":{"rid":owner},"channels":channels}]})
+        }
+        ("GET", "/clip/v2/resource/entertainment") => {
+            let data: Vec<_> = (0..3)
+                .map(|i| json!({"id":format!("service-{i}"),"owner":{"rid":format!("device-{i}")}}))
+                .collect();
+            json!({"errors":[],"data":data})
+        }
+        ("GET", "/clip/v2/resource/light") => {
+            let data: Vec<_> = LAMPS
+                .iter()
+                .enumerate()
+                .map(|(i, id)| {
+                    json!({"id":id,"owner":{"rid":format!("device-{i}")},
+                "metadata":{"name":if i == 0 {"Lightstrip Plus"} else {"Hue bulb"}},
+                "on":{"on":false},"dimming":{"brightness":37}})
+                })
+                .collect();
+            json!({"errors":[],"data":data})
+        }
+        ("PUT", path)
+            if path == format!("/clip/v2/resource/entertainment_configuration/{AREA}") =>
+        {
+            let mut owner = fixture.owner.lock().unwrap();
+            if body["action"] == "start" && owner.is_none() {
+                *owner = Some(OWNER.into());
+                fixture.starts.fetch_add(1, Ordering::Relaxed);
+                json!({"errors":[],"data":[]})
+            } else if body["action"] == "stop" && owner.as_deref() == Some(OWNER) {
+                *owner = None;
+                fixture.stops.fetch_add(1, Ordering::Relaxed);
+                json!({"errors":[],"data":[]})
+            } else {
+                json!({"errors":[{"description":"occupied"}],"data":[]})
+            }
+        }
+        ("PUT", path) if path.starts_with("/clip/v2/resource/light/") => {
+            if fixture.refuse_restore.load(Ordering::Relaxed) {
+                json!({"errors":[{"description":"fixture restore failure"}],"data":[]})
+            } else {
+                fixture
+                    .restored
+                    .lock()
+                    .unwrap()
+                    .insert(path.rsplit('/').next().unwrap().into(), body);
+                json!({"errors":[],"data":[]})
+            }
+        }
+        _ => json!({"errors":[{"description":"unexpected fixture request"}],"data":[]}),
+    }
+    .to_string();
+    let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\nhue-application-id: {OWNER}\r\nConnection: close\r\n\r\n{response}", response.len());
+    tls.write_all(reply.as_bytes()).await?;
+    tls.shutdown().await
+}
+
+async fn dtls_fixture(
+    clock: Arc<FixtureClock>,
+    frames: Arc<Mutex<VecDeque<(u64, Vec<u8>)>>>,
+) -> (u16, JoinHandle<()>) {
+    async fn bind(endpoint: SocketAddr) -> tokio::net::UdpSocket {
+        timeout(Duration::from_secs(2), async {
+            loop {
+                if let Ok(socket) = tokio::net::UdpSocket::bind(endpoint).await {
+                    return socket;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("rebind fixture DTLS port")
+    }
+    let mut socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = socket.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        loop {
+            let mut probe = [0; 2048];
+            let (_, peer) = socket.peek_from(&mut probe).await.unwrap();
+            socket.connect(peer).await.unwrap();
+            let config = Config {
+                psk: Some(Arc::new(|identity| {
+                    assert_eq!(identity, OWNER.as_bytes());
+                    Ok((0..16).collect())
+                })),
+                psk_identity_hint: Some(b"huebeat-loopback".to_vec()),
+                cipher_suites: vec![hue_stream::unverified::CIPHER_SUITE],
+                ..Default::default()
+            };
+            if let Ok(Ok(connection)) = timeout(
+                Duration::from_secs(2),
+                DTLSConn::new(Arc::new(socket), config, false, None),
+            )
+            .await
+            {
+                let mut packet = [0; 512];
+                while let Ok(Ok(size)) =
+                    timeout(Duration::from_secs(2), connection.recv(&mut packet)).await
+                {
+                    if size >= 52 {
+                        let mut frames = frames.lock().unwrap();
+                        if frames.len() == 512 {
+                            frames.pop_front();
+                        }
+                        frames.push_back((clock.now_ms(), packet[..size].to_vec()));
+                    }
+                }
+                let _ = connection.close().await;
+            }
+            socket = bind(endpoint).await;
+        }
+    });
+    (endpoint.port(), task)
+}

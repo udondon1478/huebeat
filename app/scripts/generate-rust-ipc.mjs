@@ -35,8 +35,10 @@ function rust([kind, ...parts], name) {
       const fields = Object.entries(parts[0]).map(([key, type]) => {
         const field = 'pub ' + fieldName(key) + ': '
         if (type[0] === 'optional') {
-          return '#[serde(skip_serializing_if = "Option::is_none")] ' + field +
-            'Option<' + rust(type[1], name + pascal(key)) + '>,'
+          const inner = rust(type[1], name + pascal(key))
+          const nullable = inner.startsWith('Option<') ? ', default, deserialize_with = "super::optional_nullable"' : ''
+          return '#[serde(skip_serializing_if = "Option::is_none"' + nullable + ')] ' + field +
+            'Option<' + inner + '>,'
         }
         const actual = rust(type, name + pascal(key))
         const required = actual.startsWith('Option<') ? '#[serde(deserialize_with = "super::required_nullable")] ' : ''

@@ -25,7 +25,7 @@ use crate::{
 };
 
 const PREPARE_DELAY: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 700 });
-const TICK: Duration = Duration::from_millis(40);
+const TICK: Duration = Duration::from_millis(20);
 
 pub struct SessionPorts {
     pub input: Box<dyn AudioSource>,
@@ -43,7 +43,11 @@ pub trait ShowRenderer: Send {
         show: &ShowSettings,
         lamps: &[OutputLamp],
         beat: &BeatUpdate,
+        policy: &core_types::SafetyPolicy,
     ) -> LightFrame;
+    fn transition_until_ms(&self) -> Option<u64> {
+        None
+    }
 }
 
 struct SimRenderer;
@@ -56,6 +60,7 @@ impl ShowRenderer for SimRenderer {
         show: &ShowSettings,
         lamps: &[OutputLamp],
         beat: &BeatUpdate,
+        _policy: &core_types::SafetyPolicy,
     ) -> LightFrame {
         let phase = beat.grid.phase.unwrap_or(1.0);
         let level = 0.2 + 0.8 * (1.0 - phase).powi(3);
@@ -96,7 +101,12 @@ impl SessionPorts {
     }
 }
 
-type OpenPorts = dyn Fn(Arc<dyn Clock>, Option<&InputSelection>, &OutputTarget) -> Result<SessionPorts, Fault>
+type OpenPorts = dyn Fn(
+        Arc<dyn Clock>,
+        Option<&InputSelection>,
+        &OutputTarget,
+        &AnalyzerSettings,
+    ) -> Result<SessionPorts, Fault>
     + Send
     + Sync;
 type RetryRestore = dyn for<'a> Fn(
@@ -113,25 +123,21 @@ type Reconnect = dyn for<'a> Fn(
     + Send
     + Sync;
 
-#[allow(dead_code)] // The full set is returned by the stage 2 Hue adapter.
-pub enum ReconnectStatus {
-    Waiting,
-    SameTarget,
-    TargetChanged,
-    Occupied,
-}
+pub use core_types::OutputRecovery as ReconnectStatus;
 
 pub struct SessionAdapters {
     /// Selects ports locally. Network and device operations run during preparation.
     pub open: Box<OpenPorts>,
     pub retry_restore: Box<RetryRestore>,
+    pub dismiss_restore: Option<Box<dyn Fn(&Restore) -> Result<(), Fault> + Send + Sync>>,
     pub reconnect: Option<Box<Reconnect>>,
 }
 
 impl SessionAdapters {
+    #[cfg(test)]
     pub fn simulation() -> Self {
         Self {
-            open: Box::new(|clock, input, target| {
+            open: Box::new(|clock, input, target, _| {
                 if *target != OutputTarget::Sim {
                     return Err(fault(
                         FaultCode::BridgeUnavailable,
@@ -153,6 +159,7 @@ impl SessionAdapters {
                 })
             }),
             reconnect: None,
+            dismiss_restore: None,
         }
     }
 }
@@ -184,7 +191,7 @@ fn output_target(target: &Target) -> OutputTarget {
     }
 }
 
-fn input_selection(input: Input) -> InputSelection {
+pub fn input_selection(input: Input) -> InputSelection {
     let pair = |channels: ChannelPair| channels.map(|channel| channel.as_f64().unwrap() as u16);
     match input {
         Input::Synthetic { fixture } => InputSelection::Synthetic { fixture },
@@ -208,6 +215,12 @@ fn input_selection(input: Input) -> InputSelection {
 pub enum Event {
     State(Snapshot),
     Telemetry(Telemetry),
+    Analysis(AnalysisDetail),
+    #[cfg(test)]
+    FrameTiming {
+        sample_ms: u64,
+        sent_ms: u64,
+    },
 }
 
 struct Active {
@@ -226,11 +239,16 @@ struct State {
     degraded_since: Option<u64>,
     auto_rearm: bool,
     output: OutputSettings,
-    desired_target: Target,
-    desired_target_at_start: Target,
+    desired_target: Option<Target>,
+    desired_target_at_start: Option<Target>,
     layout: LayoutSettings,
     show: ShowSettings,
     next_cue: u64,
+    analyzer: AnalyzerSettings,
+    beat_commands: Vec<core_types::BeatControl>,
+    analysis_enabled: bool,
+    analysis_seq: u64,
+    osc_target: Option<String>,
     base_area: Option<Area>,
     restore_busy: bool,
     journal_fault: bool,
@@ -275,11 +293,16 @@ impl Session {
                 degraded_since: None,
                 auto_rearm: false,
                 output: settings.output,
-                desired_target: Target::Sim,
-                desired_target_at_start: Target::Sim,
+                desired_target: None,
+                desired_target_at_start: None,
                 layout: LayoutSettings { lamps: Vec::new() },
                 show: settings.show,
                 next_cue: 0,
+                analyzer: settings.analyzer,
+                beat_commands: Vec::new(),
+                analysis_enabled: false,
+                analysis_seq: 0,
+                osc_target: None,
                 base_area: None,
                 restore_busy: false,
                 journal_fault,
@@ -305,10 +328,6 @@ impl Session {
                 device_id: None,
                 ..
             } | Input::Line { channels: None, .. }
-                | Input::Loopback {
-                    device_id: None,
-                    ..
-                }
         ) {
             return Err(fault(
                 FaultCode::InvalidArgument,
@@ -353,12 +372,18 @@ impl Session {
         }
         let selection = input.map(input_selection);
         let output_target = output_target(&target);
-        let ports = (self.adapters.open)(self.clock.clone(), selection.as_ref(), &output_target)?;
+        let ports = (self.adapters.open)(
+            self.clock.clone(),
+            selection.as_ref(),
+            &output_target,
+            &state.analyzer,
+        )?;
         state.next_id += 1;
         let id = format!("session-{}", state.next_id);
         state.degraded_since = None;
         state.auto_rearm = false;
         state.used_holds.clear();
+        state.beat_commands.clear();
         state.desired_target_at_start = state.desired_target.clone();
         let snapshot = &mut state.snapshot;
         snapshot.session_id = Some(id.clone());
@@ -513,9 +538,17 @@ impl Session {
         action: RestoreArgsAction,
     ) -> Result<Snapshot, Fault> {
         let result = match action {
-            RestoreArgsAction::Dismiss => Ok(Vec::new()),
+            RestoreArgsAction::Dismiss => {
+                if let Some(dismiss) = &self.adapters.dismiss_restore {
+                    if let Err(error) = dismiss(&pending) {
+                        self.state.lock().unwrap().restore_busy = false;
+                        return Err(error);
+                    }
+                }
+                Ok(Vec::new())
+            }
             RestoreArgsAction::Retry => {
-                (self.adapters.retry_restore)(&pending, &self.operation()).await
+                (self.adapters.retry_restore)(&pending, &self.operation_for(8_000)).await
             }
         };
         let mut state = self.state.lock().unwrap();
@@ -605,6 +638,40 @@ impl Session {
             }
             LiveAction::Rearm if can_rearm(&state.snapshot) => self.arm(&mut state),
             LiveAction::Freeze { enabled } => state.snapshot.freeze = enabled,
+            LiveAction::Tap => queue_beat(&mut state, core_types::BeatControl::Tap)?,
+            LiveAction::MarkDownbeat => {
+                queue_beat(&mut state, core_types::BeatControl::MarkDownbeat)?
+            }
+            LiveAction::TempoOverride { bpm } => queue_beat(
+                &mut state,
+                core_types::BeatControl::Override(bpm.as_ref().map(float)),
+            )?,
+            LiveAction::TempoScale { ratio } => queue_beat(
+                &mut state,
+                core_types::BeatControl::Scale(float(&ratio.into())),
+            )?,
+            LiveAction::Nudge { delta_ms } => queue_beat(
+                &mut state,
+                core_types::BeatControl::Nudge(float(&delta_ms) as i32),
+            )?,
+            LiveAction::LatencyOffset { offset_ms } => queue_beat(
+                &mut state,
+                core_types::BeatControl::LatencyOffset(float(&offset_ms) as i32),
+            )?,
+            LiveAction::PaletteOverride { genre_id } => {
+                if genre_id.as_ref().is_some_and(|id| {
+                    !core_types::Genre::ALL
+                        .iter()
+                        .any(|genre| genre.as_str() == id)
+                }) {
+                    return Err(fault(
+                        FaultCode::InvalidArgument,
+                        FaultSource::Scene,
+                        "Genre does not exist",
+                    ));
+                }
+                state.snapshot.genre_id = genre_id;
+            }
             LiveAction::Cue { scene_id, when }
                 if state.snapshot.mode == Some(SessionMode::Show) =>
             {
@@ -721,6 +788,8 @@ impl Session {
     pub fn apply_settings(&self, settings: &SettingsState) {
         let mut state = self.state.lock().unwrap();
         state.output = settings.settings.output.clone();
+        state.analyzer = settings.settings.analyzer.clone();
+        state.osc_target = settings.settings.osc.target.clone();
         if state.desired_target != settings.settings.target {
             state.auto_rearm = false;
             state.desired_target = settings.settings.target.clone();
@@ -744,6 +813,65 @@ impl Session {
             }
             self.publish(&mut state);
         }
+    }
+
+    pub fn set_analysis_subscription(&self, enabled: bool) {
+        self.state.lock().unwrap().analysis_enabled = enabled;
+    }
+
+    pub fn load_restoration(&self, restored: Result<Option<Restore>, Fault>) {
+        let mut state = self.state.lock().unwrap();
+        match restored {
+            Ok(Some(restore)) => restore::mark_pending(&mut state.snapshot, Some(restore)),
+            Ok(None) => return,
+            Err(error) => {
+                state.journal_fault = true;
+                restore::mark_pending(&mut state.snapshot, None);
+                state.snapshot.faults.push(error);
+            }
+        }
+        self.publish(&mut state);
+    }
+
+    pub fn publish_monitor(
+        &self,
+        mut telemetry: Telemetry,
+        frame: Option<&core_types::AnalysisFrame>,
+    ) {
+        let mut state = self.state.lock().unwrap();
+        if state.active.is_some() {
+            return;
+        }
+        state.telemetry_seq += 1;
+        telemetry.seq = state.telemetry_seq.into();
+        self.publish_analysis(&mut state, &telemetry, frame);
+        (self.emit)(Event::Telemetry(telemetry));
+    }
+
+    fn publish_analysis(
+        &self,
+        state: &mut State,
+        telemetry: &Telemetry,
+        frame: Option<&core_types::AnalysisFrame>,
+    ) {
+        let Some(frame) = frame.filter(|_| state.analysis_enabled) else {
+            return;
+        };
+        state.analysis_seq += 1;
+        (self.emit)(Event::Analysis(AnalysisDetail {
+            version: Constant,
+            seq: state.analysis_seq.into(),
+            t_ms: telemetry.t_ms.clone(),
+            session_id: telemetry.session_id.clone(),
+            monitor_id: telemetry.monitor_id.clone(),
+            spectrum: frame.spectrum.iter().copied().map(number).collect(),
+            band_flux: frame.band_flux.map(number),
+            band_threshold: frame.band_threshold.map(number),
+            band_flux_max: frame.band_flux_max.map(number),
+            band_flux_mean: frame.band_flux_mean.map(number),
+            band_flux_std: frame.band_flux_std.map(number),
+            genre_scores: Vec::new(),
+        }));
     }
 
     pub fn report_fault(&self, fault: Fault) {
@@ -857,9 +985,19 @@ impl Session {
                     })
                     .collect(),
             };
+            let policy = crate::settings::safety_policy(&self.state.lock().unwrap().output);
+            let black = run
+                .ports
+                .governor
+                .apply(self.clock.now_ms(), &policy, FrameMode::ForcedBlack, black)
+                .frame;
             let _ = run.ports.sink.submit(&black, &self.operation()).await;
         }
-        let cleanup = run.ports.sink.stop_restore(&self.operation()).await;
+        let cleanup = run
+            .ports
+            .sink
+            .stop_restore(&self.operation_for(8_000))
+            .await;
         let closed = if run.selection.is_some() {
             run.ports.input.close()
         } else {
@@ -912,7 +1050,15 @@ impl Session {
         operation.cancellation = cancellation.clone();
         if let Some(selection) = selection {
             ports.input.open(selection, &operation)?;
+            if let (
+                Some(id),
+                InputSelection::Loopback { device_id, .. } | InputSelection::Line { device_id, .. },
+            ) = (ports.input.selected_device_id(), selection)
+            {
+                *device_id = Some(id);
+            }
         }
+        operation.deadline_ms = self.clock.now_ms().saturating_add(8_000);
         *lamps = ports.sink.prepare(target, &operation).await?;
         let started_ms = self.clock.now_ms();
         {
@@ -964,12 +1110,15 @@ impl Session {
         let mut audio_drops = 0_u64;
         let mut next_input_retry = 0_u64;
         let mut next_output_retry = 0_u64;
+        let mut osc = crate::adapters::osc::Output::default();
+        let mut tick = time::interval_at(time::Instant::now() + TICK, TICK);
+        tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 biased;
                 _ = stopped.changed() => return Ok(()),
                 _ = update.notified() => {},
-                _ = time::sleep(TICK) => {}
+                _ = tick.tick() => {}
             }
             let now = self.clock.now_ms();
             if duration_ms.is_some_and(|duration| now.saturating_sub(started_ms) >= duration) {
@@ -982,10 +1131,28 @@ impl Session {
                 (elapsed >= 2_000 || resume_generation != generation).then_some(last_tick);
             resume_generation = generation;
             last_tick = now;
-            let mut audio = self.snapshot().input_state;
+            let (mut audio, beat_commands, osc_target) = {
+                let mut state = self.state.lock().unwrap();
+                (
+                    state.snapshot.input_state.clone(),
+                    std::mem::take(&mut state.beat_commands),
+                    state.osc_target.clone(),
+                )
+            };
+            for command in beat_commands {
+                if ports.beat.control(command, now).is_err() {
+                    self.report_fault(fault(
+                        FaultCode::InvalidArgument,
+                        FaultSource::Input,
+                        "Beat control was rejected",
+                    ));
+                }
+            }
             let mut peak = 0.0_f32;
             let mut squares = 0.0_f32;
             let mut samples = 0;
+            #[cfg(test)]
+            let mut sample_at_ms = None;
             let mut beat = BeatUpdate {
                 grid: ports.beat.snapshot(now),
                 beats: Vec::new(),
@@ -1021,6 +1188,10 @@ impl Session {
                         squares += sample * sample;
                     }
                     samples += block.interleaved.len();
+                    #[cfg(test)]
+                    {
+                        sample_at_ms = Some(block.captured_at_ms);
+                    }
                     audio_drops = block.dropped_blocks;
                 }
                 let mut update = ports.beat.feed(block, now);
@@ -1112,6 +1283,7 @@ impl Session {
                     FrameMode::Standard
                 };
                 let fade_ms = state.output.recovery_fade_ms.as_f64().unwrap().max(1_000.0);
+                let policy = crate::settings::safety_policy(&state.output);
                 let fade =
                     (now.saturating_sub(state.fade_from_ms) as f32 / fade_ms as f32).min(1.0);
                 let silence = silence_since.map_or(1.0, |since| {
@@ -1150,9 +1322,35 @@ impl Session {
                             None,
                         )
                     }
-                    _ => ports
-                        .renderer
-                        .render(now, &state.snapshot, &state.show, lamps, &beat),
+                    _ => {
+                        let mut positioned = lamps.clone();
+                        if let Some(area) = &state.snapshot.area {
+                            for item in &mut positioned {
+                                if let Some(lamp) =
+                                    area.lamps.iter().find(|lamp| lamp.id == item.id)
+                                {
+                                    item.position = lamp
+                                        .position
+                                        .as_ref()
+                                        .map(|position| position.each_ref().map(float));
+                                }
+                            }
+                        }
+                        let frame = ports.renderer.render(
+                            now,
+                            &state.snapshot,
+                            &state.show,
+                            &positioned,
+                            &beat,
+                            &policy,
+                        );
+                        let transition = ports.renderer.transition_until_ms().map(Number::from);
+                        if transition != state.snapshot.transition_until_ms {
+                            state.snapshot.transition_until_ms = transition;
+                            self.publish(&mut state);
+                        }
+                        frame
+                    }
                 };
                 if state.snapshot.freeze {
                     if let Some(frozen) = &last_frame {
@@ -1170,13 +1368,16 @@ impl Session {
                 for channel in &mut frame.channels {
                     channel.rgb = channel.rgb.map(|value| value * scale);
                 }
+                if mode != FrameMode::ForcedBlack {
+                    if let Some(SessionMode::Test {
+                        pattern: TestPattern::Identify { lamp_id },
+                    }) = &state.snapshot.mode
+                    {
+                        frame.channels.retain(|channel| &channel.lamp_id == lamp_id);
+                    }
+                }
                 state.in_flight_frame = Cancellation::default();
-                (
-                    frame,
-                    mode,
-                    crate::settings::safety_policy(&state.output),
-                    state.in_flight_frame.clone(),
-                )
+                (frame, mode, policy, state.in_flight_frame.clone())
             };
             let mut governed = ports.governor.apply(now, &policy, mode, frame);
             if mode == FrameMode::ForcedBlack {
@@ -1202,6 +1403,18 @@ impl Session {
             };
             if matches!(delivery.delivery, core_types::Delivery::Unknown) {
                 frame_drops += 1;
+            }
+            #[cfg(test)]
+            if matches!(
+                delivery.delivery,
+                core_types::Delivery::SentUnconfirmed | core_types::Delivery::Simulated
+            ) {
+                if let Some(sample_ms) = sample_at_ms {
+                    (self.emit)(Event::FrameTiming {
+                        sample_ms,
+                        sent_ms: self.clock.now_ms(),
+                    });
+                }
             }
             let mut state = self.state.lock().unwrap();
             if operation.cancellation.is_cancelled() {
@@ -1242,7 +1455,7 @@ impl Session {
                     last_sent_at_ms: delivery.last_sent_at_ms.map(Number::from),
                 })
                 .collect();
-            (self.emit)(Event::Telemetry(Telemetry {
+            let telemetry = Telemetry {
                 version: Constant,
                 seq: state.telemetry_seq.into(),
                 t_ms: now.into(),
@@ -1254,7 +1467,12 @@ impl Session {
                     rms_dbfs: dbfs((squares / samples.max(1) as f32).sqrt()),
                     peak_dbfs: dbfs(peak),
                     clipping: peak >= 1.0,
-                    energy: [number(peak), 0.into(), 0.into(), 0.into()],
+                    energy: ports
+                        .beat
+                        .analysis_frame()
+                        .map_or([number(peak), 0.into(), 0.into(), 0.into()], |frame| {
+                            frame.band_energy.map(number)
+                        }),
                     audio_drops: audio_drops.into(),
                 },
                 lamps: wire_lamps,
@@ -1263,13 +1481,32 @@ impl Session {
                 limited: governed.general_limited || governed.red_limited,
                 section: TelemetrySection::Unknown,
                 section_confidence: 0.into(),
-            }));
+            };
+            self.publish_analysis(&mut state, &telemetry, ports.beat.analysis_frame());
+            let genre = state.snapshot.genre_id.clone();
+            let palette = state.snapshot.palette_id.clone();
+            (self.emit)(Event::Telemetry(telemetry));
+            drop(state);
+            if duration_ms.is_none() {
+                osc.update(
+                    osc_target.as_deref(),
+                    now,
+                    &beat,
+                    ports.beat.analysis_frame(),
+                    genre.as_deref(),
+                    palette.as_deref(),
+                );
+            }
         }
     }
 
     fn operation(&self) -> Operation {
+        self.operation_for(2_000)
+    }
+
+    fn operation_for(&self, timeout_ms: u64) -> Operation {
         Operation {
-            deadline_ms: self.clock.now_ms() + 2_000,
+            deadline_ms: self.clock.now_ms().saturating_add(timeout_ms),
             cancellation: Cancellation::default(),
         }
     }
@@ -1327,7 +1564,7 @@ fn unknown_delivery() -> core_types::Submission {
     }
 }
 
-fn apply_layout(area: &mut Area, target: &Target, layout: &LayoutSettings) {
+pub fn apply_layout(area: &mut Area, target: &Target, layout: &LayoutSettings) {
     let (bridge_id, area_id) = match target {
         Target::Sim => ("sim", "sim"),
         Target::Hue { bridge_id, area_id } => (bridge_id.as_str(), area_id.as_str()),
@@ -1403,7 +1640,7 @@ fn idle(blackout: bool) -> Snapshot {
     }
 }
 
-fn wire_grid(grid: core_types::Grid) -> Grid {
+pub fn wire_grid(grid: core_types::Grid) -> Grid {
     Grid {
         source: match grid.source {
             core_types::GridSource::Audio => GridSource::Audio,
@@ -1425,12 +1662,28 @@ fn wire_grid(grid: core_types::Grid) -> Grid {
     }
 }
 
-fn number(value: f32) -> Number {
-    Number::from_f64(f64::from(value)).expect("finite simulated value")
+pub fn number(value: f32) -> Number {
+    Number::from_f64(f64::from(value)).unwrap_or_else(|| 0.into())
 }
 
-fn dbfs(amplitude: f32) -> Option<Number> {
+pub fn dbfs(amplitude: f32) -> Option<Number> {
     (amplitude > 0.0).then(|| number(20.0 * amplitude.log10()))
+}
+
+pub fn float(value: &Number) -> f32 {
+    value.as_f64().unwrap_or_default() as f32
+}
+
+fn queue_beat(state: &mut State, control: core_types::BeatControl) -> Result<(), Fault> {
+    if state.snapshot.mode != Some(SessionMode::Show) || state.beat_commands.len() >= 32 {
+        return Err(fault(
+            FaultCode::Busy,
+            FaultSource::Input,
+            "Beat controls are unavailable",
+        ));
+    }
+    state.beat_commands.push(control);
+    Ok(())
 }
 
 pub fn fault(code: FaultCode, source: FaultSource, message: &str) -> Fault {

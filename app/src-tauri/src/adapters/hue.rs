@@ -1,0 +1,738 @@
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    net::{IpAddr, SocketAddr},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use core_types::{Clock, Operation, OutputLamp, PortError, RestoreFailure};
+use hue_client::{
+    credentials::{self, CredentialStore, Credentials},
+    pin::{self, Fingerprint, TrustedBridge},
+    AreaLease, AreaStatus, ClipControl, HueClient, HueError, RestoreJournal,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    ipc::types::*,
+    session::{fault, number},
+    settings::write_atomic,
+};
+
+mod sink;
+pub use sink::HueSink;
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    bridge: Bridge,
+    endpoint: SocketAddr,
+    fingerprint: String,
+}
+
+impl Entry {
+    fn trust(&self) -> Result<TrustedBridge, Fault> {
+        Ok(TrustedBridge {
+            endpoint: self.endpoint,
+            fingerprint: self
+                .fingerprint
+                .parse()
+                .map_err(|_| failure(FaultCode::TrustRequired, "Approve the bridge certificate"))?,
+        })
+    }
+}
+
+#[derive(Clone)]
+struct Probe {
+    trust: TrustedBridge,
+    expires: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Journal {
+    bridge_id: Id,
+    area_id: Id,
+    fingerprint: String,
+    application_id: Id,
+    pending: Vec<Id>,
+    lease: RestoreJournal,
+}
+
+#[derive(Default)]
+struct Known {
+    entries: BTreeMap<Id, Entry>,
+    probes: BTreeMap<Id, Probe>,
+    checked: BTreeMap<Id, BridgeStatus>,
+    next_probe: u64,
+}
+
+pub struct Service {
+    dir: PathBuf,
+    pub clock: Arc<dyn Clock>,
+    known: Mutex<Known>,
+    registry_writable: bool,
+    mutations: tokio::sync::Mutex<()>,
+    #[cfg(test)]
+    fixture_keys: Option<Arc<std::sync::Mutex<credentials::MemoryCredentials>>>,
+    #[cfg(test)]
+    fixture_discovery: Option<Vec<Discovery>>,
+    dtls_port: u16,
+}
+
+impl Service {
+    pub fn accepts_fixture_input(&self) -> bool {
+        #[cfg(test)]
+        if self.fixture_keys.is_some() {
+            return true;
+        }
+        false
+    }
+    pub fn new(dir: PathBuf, clock: Arc<dyn Clock>) -> Self {
+        let entries = read_json(&dir.join("bridges-v1.json"));
+        let registry_writable = entries.is_ok();
+        Self {
+            dir,
+            clock,
+            known: Mutex::new(Known {
+                entries: entries.ok().flatten().unwrap_or_default(),
+                ..Known::default()
+            }),
+            registry_writable,
+            mutations: Default::default(),
+            #[cfg(test)]
+            fixture_keys: None,
+            #[cfg(test)]
+            fixture_discovery: None,
+            dtls_port: hue_stream::unverified::PORT,
+        }
+    }
+
+    fn registry_path(&self) -> PathBuf {
+        self.dir.join("bridges-v1.json")
+    }
+    fn journal_path(&self) -> PathBuf {
+        self.dir.join("hue-restore-v1.json")
+    }
+
+    pub fn list(&self) -> Result<Vec<BridgeStatus>, Fault> {
+        if !self.registry_writable {
+            return Err(failure(
+                FaultCode::SettingsCorrupt,
+                "Saved bridge settings are unreadable",
+            ));
+        }
+        let known = self.known.lock().unwrap();
+        let mut values: Vec<_> = known
+            .entries
+            .values()
+            .map(|entry| {
+                known
+                    .checked
+                    .get(&entry.bridge.id)
+                    .cloned()
+                    .unwrap_or(BridgeStatus {
+                        bridge: entry.bridge.clone(),
+                        health: BridgeHealth::Unchecked,
+                        checked_at_ms: None,
+                    })
+            })
+            .collect();
+        if let Ok(Some(legacy)) = self.legacy() {
+            let entry = legacy.1;
+            let id = bridge_id(&entry.ip);
+            if !known.entries.contains_key(&id) {
+                values.push(BridgeStatus {
+                    bridge: Bridge {
+                        id,
+                        ip: entry.ip,
+                        label: "Legacy Hue bridge".into(),
+                    },
+                    health: BridgeHealth::Unchecked,
+                    checked_at_ms: None,
+                });
+            }
+        }
+        Ok(values)
+    }
+
+    pub async fn discover(&self) -> Result<Vec<Discovery>, Fault> {
+        #[cfg(test)]
+        if let Some(fixtures) = &self.fixture_discovery {
+            return Ok(fixtures.clone());
+        }
+        let discovered =
+            tokio::task::spawn_blocking(|| hue_client::discover_bridges(Duration::from_secs(3)))
+                .await
+                .map_err(|_| failure(FaultCode::BridgeUnavailable, "Bridge discovery failed"))?
+                .map_err(wire_error)?;
+        Ok(discovered
+            .into_iter()
+            .map(|bridge| Discovery {
+                ip: bridge.ip,
+                label: bridge.name,
+                id: bridge.bridge_id,
+            })
+            .collect())
+    }
+
+    pub async fn probe(&self, ip: &str) -> Result<Trust, Fault> {
+        let ip = ip
+            .parse::<IpAddr>()
+            .map_err(|_| failure(FaultCode::InvalidArgument, "Enter a bridge IP address"))?;
+        self.probe_endpoint(SocketAddr::new(ip, 443)).await
+    }
+
+    async fn probe_endpoint(&self, endpoint: SocketAddr) -> Result<Trust, Fault> {
+        let fingerprint = pin::probe(endpoint).await.map_err(wire_error)?;
+        let expires = self.clock.now_ms().saturating_add(120_000);
+        let mut known = self.known.lock().unwrap();
+        let now = self.clock.now_ms();
+        known.probes.retain(|_, probe| probe.expires > now);
+        if known.probes.len() >= 16 {
+            return Err(failure(
+                FaultCode::Busy,
+                "Too many pending bridge certificate probes",
+            ));
+        }
+        known.next_probe += 1;
+        let probe_id = format!("probe-{}", known.next_probe);
+        known.probes.insert(
+            probe_id.clone(),
+            Probe {
+                trust: TrustedBridge {
+                    endpoint,
+                    fingerprint,
+                },
+                expires,
+            },
+        );
+        Ok(Trust {
+            probe_id,
+            ip: endpoint.ip().to_string(),
+            fingerprint_sha256: fingerprint.to_string(),
+            expires_at_ms: expires.into(),
+        })
+    }
+
+    fn approved(&self, probe_id: &str, accepted: &str) -> Result<TrustedBridge, Fault> {
+        let accepted: Fingerprint = accepted.parse().map_err(wire_error)?;
+        let known = self.known.lock().unwrap();
+        let probe = known
+            .probes
+            .get(probe_id)
+            .filter(|value| {
+                value.expires > self.clock.now_ms() && value.trust.fingerprint == accepted
+            })
+            .ok_or_else(|| {
+                failure(
+                    FaultCode::TrustRequired,
+                    "The confirmed fingerprint must match a current probe",
+                )
+            })?;
+        Ok(probe.trust)
+    }
+
+    pub async fn pair(&self, probe_id: &str, accepted: &str) -> Result<Bridge, Fault> {
+        let _guard = self.mutations.lock().await;
+        let trust = self.approved(probe_id, accepted)?;
+        self.require_writable()?;
+        let ip = trust.endpoint.ip().to_string();
+        let id = bridge_id(&ip);
+        if self.known.lock().unwrap().entries.contains_key(&id)
+            || self.legacy()?.is_some_and(|(_, legacy, _)| legacy.ip == ip)
+        {
+            return Err(failure(
+                FaultCode::TrustRequired,
+                "Use certificate confirmation for a saved bridge",
+            ));
+        }
+        let mut keys = self.vault()?;
+        if keys.get(&id).map_err(|_| credential_fault())?.is_some() {
+            return Err(credential_fault());
+        }
+        let value = hue_client::pair_trusted(trust, "huebeat#desktop")
+            .await
+            .map_err(wire_error)?;
+        keys.put(&id, value.clone())
+            .map_err(|_| credential_fault())?;
+        let result = (|| {
+            if keys.get(&id).map_err(|_| credential_fault())?.as_ref() != Some(&value) {
+                return Err(credential_fault());
+            }
+            self.upsert(id.clone(), trust)
+        })();
+        if result.is_err() {
+            let _ = keys.remove(&id);
+        } else {
+            self.known.lock().unwrap().probes.remove(probe_id);
+        }
+        result
+    }
+
+    pub async fn confirm(&self, id: &str, probe_id: &str, accepted: &str) -> Result<Bridge, Fault> {
+        let _guard = self.mutations.lock().await;
+        let trust = self.approved(probe_id, accepted)?;
+        self.require_writable()?;
+        let ip = trust.endpoint.ip().to_string();
+        let saved = self.known.lock().unwrap().entries.get(id).cloned();
+        let legacy = self
+            .legacy()?
+            .filter(|(_, bridge, _)| bridge_id(&bridge.ip) == id);
+        if saved
+            .as_ref()
+            .map(|entry| entry.bridge.ip.as_str())
+            .or_else(|| legacy.as_ref().map(|(_, bridge, _)| bridge.ip.as_str()))
+            != Some(ip.as_str())
+        {
+            return Err(failure(
+                FaultCode::TrustRequired,
+                "Probe the address of the selected bridge",
+            ));
+        }
+        let mut keys = self.vault()?;
+        if let Some((original, pair, config)) = legacy {
+            let new_settings = toml::to_string_pretty(&config).map_err(|_| save_fault())?;
+            let path = crate::config::config_path(&self.dir);
+            let creds = Credentials {
+                application_key: pair.app_key,
+                client_key: pair.client_key,
+            };
+            credentials::migrate_legacy(trust, id, &creds, &mut keys, || {
+                self.upsert(id.to_owned(), trust)
+                    .map_err(|_| io::Error::other("bridge settings save failed"))?;
+                crate::config::replace_after_migration(&path, &original, new_settings.as_bytes())
+            })
+            .await
+            .map_err(|_| {
+                failure(
+                    FaultCode::Authentication,
+                    "Legacy bridge migration could not be completed",
+                )
+            })?;
+        } else {
+            let creds = keys
+                .get(id)
+                .map_err(|_| credential_fault())?
+                .ok_or_else(credential_fault)?;
+            HueClient::with_trust(trust, &creds)
+                .map_err(wire_error)?
+                .application_id()
+                .await
+                .map_err(|_| credential_fault())?;
+            self.upsert(id.to_owned(), trust)?;
+        }
+        self.known.lock().unwrap().probes.remove(probe_id);
+        Ok(self.entry(id)?.bridge)
+    }
+
+    fn require_writable(&self) -> Result<(), Fault> {
+        if !self.registry_writable {
+            return Err(save_fault());
+        }
+        Ok(())
+    }
+
+    fn upsert(&self, id: Id, trust: TrustedBridge) -> Result<Bridge, Fault> {
+        let mut known = self.known.lock().unwrap();
+        let bridge = Bridge {
+            id: id.clone(),
+            ip: trust.endpoint.ip().to_string(),
+            label: "Philips Hue".into(),
+        };
+        let entry = Entry {
+            bridge: bridge.clone(),
+            endpoint: trust.endpoint,
+            fingerprint: trust.fingerprint.to_string(),
+        };
+        let mut entries = known.entries.clone();
+        entries.insert(id.clone(), entry);
+        save_json(&self.registry_path(), &entries).map_err(|_| save_fault())?;
+        known.entries = entries;
+        known.checked.remove(&id);
+        Ok(bridge)
+    }
+
+    pub async fn forget(&self, id: &str) -> Result<(), Fault> {
+        let _guard = self.mutations.lock().await;
+        self.require_writable()?;
+        if self.read_journal()?.is_some_and(|job| job.bridge_id == id) {
+            return Err(failure(
+                FaultCode::RestorePending,
+                "Resolve restoration before forgetting the bridge",
+            ));
+        }
+        let mut known = self.known.lock().unwrap();
+        if !known.entries.contains_key(id) {
+            return Err(failure(
+                FaultCode::TrustRequired,
+                "Bridge is not registered",
+            ));
+        }
+        let mut entries = known.entries.clone();
+        entries.remove(id);
+        save_json(&self.registry_path(), &entries).map_err(|_| save_fault())?;
+        known.entries = entries;
+        known.checked.remove(id);
+        self.vault()?.remove(id).map_err(|_| credential_fault())
+    }
+
+    fn entry(&self, id: &str) -> Result<Entry, Fault> {
+        self.known
+            .lock()
+            .unwrap()
+            .entries
+            .get(id)
+            .cloned()
+            .ok_or_else(|| {
+                failure(
+                    FaultCode::TrustRequired,
+                    "Approve the saved bridge before connecting",
+                )
+            })
+    }
+
+    fn client(&self, id: &str) -> Result<(Entry, HueClient, Credentials), Fault> {
+        let entry = self.entry(id)?;
+        let credentials = self
+            .vault()?
+            .get(id)
+            .map_err(|_| credential_fault())?
+            .ok_or_else(credential_fault)?;
+        let client = HueClient::with_trust(entry.trust()?, &credentials).map_err(wire_error)?;
+        Ok((entry, client, credentials))
+    }
+
+    pub async fn check(&self, id: &str) -> Result<BridgeStatus, Fault> {
+        let entry = self.entry(id)?;
+        let trust = entry.trust()?;
+        let health = match pin::probe(trust.endpoint).await {
+            Ok(fingerprint) if fingerprint != trust.fingerprint => BridgeHealth::TrustChanged,
+            Ok(_) => {
+                let (_, client, _) = self.client(id)?;
+                client
+                    .application_id()
+                    .await
+                    .map_err(|_| credential_fault())?;
+                BridgeHealth::Reachable
+            }
+            Err(_) => BridgeHealth::Unreachable,
+        };
+        let status = BridgeStatus {
+            bridge: entry.bridge,
+            health,
+            checked_at_ms: Some(self.clock.now_ms().into()),
+        };
+        self.known
+            .lock()
+            .unwrap()
+            .checked
+            .insert(id.to_owned(), status.clone());
+        Ok(status)
+    }
+
+    pub async fn areas(&self, id: &str) -> Result<Vec<Area>, Fault> {
+        let (_, client, _) = self.client(id)?;
+        let mut areas = Vec::new();
+        for area in client.entertainment_configs().await.map_err(wire_error)? {
+            let availability = match client.status(&area.id).await {
+                Ok(AreaStatus::Inactive) => AreaAvailability::Available,
+                Ok(AreaStatus::Active { .. }) => AreaAvailability::Busy,
+                _ => AreaAvailability::Unknown,
+            };
+            let lamps = client.area_lamps(&area.id).await.map_err(wire_error)?;
+            let lamps = lamps
+                .into_iter()
+                .map(|lamp| {
+                    let position = lamp.position.map(|position| position.map(number));
+                    Lamp {
+                        id: lamp.id,
+                        name: lamp.name,
+                        channels: lamp.channels.into_iter().map(Into::into).collect(),
+                        bridge_position: position.clone(),
+                        position,
+                        role: None,
+                    }
+                })
+                .collect();
+            areas.push(Area {
+                id: area.id,
+                name: area.name,
+                availability,
+                lamps,
+            });
+        }
+        Ok(areas)
+    }
+
+    fn legacy(
+        &self,
+    ) -> Result<Option<(Vec<u8>, hue_client::PairedBridge, crate::config::AppConfig)>, Fault> {
+        let path = crate::config::config_path(&self.dir);
+        let source = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(save_fault()),
+        };
+        let text = std::str::from_utf8(&source).map_err(|_| save_fault())?;
+        let mut config: crate::config::AppConfig =
+            toml::from_str(text).map_err(|_| save_fault())?;
+        Ok(config.bridge.take().map(|bridge| (source, bridge, config)))
+    }
+
+    fn vault(&self) -> Result<Vault, Fault> {
+        #[cfg(test)]
+        if let Some(fixture) = &self.fixture_keys {
+            return Ok(Vault::Fixture(fixture.clone()));
+        }
+        #[cfg(windows)]
+        {
+            return credentials::WindowsCredentials::new("pw.hue2.app.bridge")
+                .map(Vault::Windows)
+                .map_err(|_| credential_fault());
+        }
+        #[cfg(not(windows))]
+        Err(credential_fault())
+    }
+
+    fn read_journal(&self) -> Result<Option<Journal>, Fault> {
+        read_json(&self.journal_path()).map_err(|_| {
+            failure(
+                FaultCode::RestorePending,
+                "The restoration journal is unreadable",
+            )
+        })
+    }
+
+    pub fn pending(&self) -> Result<Option<Restore>, Fault> {
+        Ok(self.read_journal()?.map(|job| Restore {
+            id: format!("restore-{}", job.area_id),
+            target: RestoreTarget {
+                kind: RestoreTargetKind::Hue,
+                bridge_id: job.bridge_id,
+                area_id: job.area_id,
+            },
+            pending: job
+                .pending
+                .into_iter()
+                .map(|lamp_id| RestorePendingItem {
+                    name: lamp_id.clone(),
+                    lamp_id,
+                    fault: None,
+                })
+                .collect(),
+        }))
+    }
+
+    pub fn dismiss(&self, restore: &Restore) -> Result<(), Fault> {
+        if self.read_journal()?.is_some_and(|job| {
+            job.bridge_id != restore.target.bridge_id || job.area_id != restore.target.area_id
+        }) {
+            return Err(failure(
+                FaultCode::RestorePending,
+                "The journal belongs to another area",
+            ));
+        }
+        self.save_journal(None).map_err(wire_error)
+    }
+
+    fn save_journal(&self, value: Option<Journal>) -> hue_client::Result<()> {
+        save_json(&self.journal_path(), &value)
+            .map_err(|_| HueError::Bridge("restoration checkpoint failed".into()))
+    }
+
+    pub async fn retry(
+        &self,
+        restore: &Restore,
+        operation: &Operation,
+    ) -> Result<Vec<RestoreFailure>, PortError> {
+        let job = self
+            .read_journal()
+            .map_err(port_fault)?
+            .ok_or_else(|| port_error("Restoration journal is missing"))?;
+        let (entry, clip, _) = self.client(&job.bridge_id).map_err(port_fault)?;
+        if restore.target.bridge_id != job.bridge_id
+            || restore.target.area_id != job.area_id
+            || job.fingerprint != entry.fingerprint
+        {
+            return Err(port_error("Restoration target no longer matches"));
+        }
+        let application_id = clip
+            .application_id()
+            .await
+            .map_err(|_| port_error("Bridge authentication failed"))?;
+        if application_id != job.application_id {
+            return Err(port_error("Restoration owner no longer matches"));
+        }
+        let mut lease = AreaLease::resume(job.lease, application_id.clone())
+            .map_err(|_| port_error("Invalid restoration journal"))?;
+        self.cleanup(
+            &mut lease,
+            &clip,
+            &entry,
+            &job.area_id,
+            &application_id,
+            operation,
+        )
+        .await
+    }
+
+    async fn cleanup(
+        &self,
+        lease: &mut AreaLease,
+        clip: &HueClient,
+        entry: &Entry,
+        area: &str,
+        owner: &str,
+        operation: &Operation,
+    ) -> Result<Vec<RestoreFailure>, PortError> {
+        let deadline = tokio::time::Instant::now()
+            + Duration::from_millis(operation.deadline_ms.saturating_sub(self.clock.now_ms()));
+        let result = lease
+            .stop_restore_with_checkpoint(clip, deadline, |journal| {
+                self.checkpoint(entry, area, owner, journal)
+            })
+            .await;
+        match result {
+            Ok(pending) => {
+                if pending.is_empty() {
+                    self.save_journal(None)
+                        .map_err(|_| port_error("Unable to clear restoration journal"))?;
+                }
+                Ok(pending
+                    .into_iter()
+                    .map(|lamp_id| RestoreFailure {
+                        lamp_id,
+                        error: port_error("Lamp restoration failed"),
+                    })
+                    .collect())
+            }
+            Err(_) => Err(port_error("Bridge restoration is unresolved")),
+        }
+    }
+
+    fn checkpoint(
+        &self,
+        entry: &Entry,
+        area: &str,
+        owner: &str,
+        journal: RestoreJournal,
+    ) -> hue_client::Result<()> {
+        let pending = journal.pending_ids();
+        self.save_journal(Some(Journal {
+            bridge_id: entry.bridge.id.clone(),
+            area_id: area.into(),
+            fingerprint: entry.fingerprint.clone(),
+            application_id: owner.into(),
+            pending,
+            lease: journal,
+        }))
+    }
+}
+
+fn bridge_id(ip: &str) -> String {
+    format!("hue-{ip}")
+}
+fn failure(code: FaultCode, message: &str) -> Fault {
+    fault(code, FaultSource::Hue, message)
+}
+fn credential_fault() -> Fault {
+    failure(
+        FaultCode::Authentication,
+        "Bridge credentials are unavailable or were rejected",
+    )
+}
+fn save_fault() -> Fault {
+    failure(FaultCode::SaveFailed, "Bridge settings could not be saved")
+}
+fn port_fault(fault: Fault) -> PortError {
+    port_error(&fault.message)
+}
+fn port_error(message: &str) -> PortError {
+    PortError {
+        message: message.into(),
+        retryable: true,
+    }
+}
+fn wire_error(error: HueError) -> Fault {
+    match error {
+        HueError::TrustRequired => {
+            failure(FaultCode::TrustRequired, "Confirm the bridge certificate")
+        }
+        HueError::LinkButtonNotPressed => failure(
+            FaultCode::Authentication,
+            "Press the bridge link button, then retry",
+        ),
+        HueError::Rejected => credential_fault(),
+        _ => failure(FaultCode::BridgeUnavailable, "The bridge request failed"),
+    }
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn save_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    write_atomic(path, &serde_json::to_vec(value).map_err(io::Error::other)?)
+}
+
+enum Vault {
+    #[cfg(windows)]
+    Windows(credentials::WindowsCredentials),
+    #[cfg(test)]
+    Fixture(Arc<Mutex<credentials::MemoryCredentials>>),
+}
+
+impl CredentialStore for Vault {
+    type Error = ();
+    fn put(&mut self, id: &str, value: Credentials) -> Result<(), ()> {
+        match self {
+            #[cfg(windows)]
+            Self::Windows(store) => store.put(id, value).map_err(|_| ()),
+            #[cfg(test)]
+            Self::Fixture(store) => store.lock().unwrap().put(id, value).map_err(|_| ()),
+            #[allow(unreachable_patterns)]
+            _ => Err(()),
+        }
+    }
+    fn get(&self, id: &str) -> Result<Option<Credentials>, ()> {
+        match self {
+            #[cfg(windows)]
+            Self::Windows(store) => store.get(id).map_err(|_| ()),
+            #[cfg(test)]
+            Self::Fixture(store) => store.lock().unwrap().get(id).map_err(|_| ()),
+            #[allow(unreachable_patterns)]
+            _ => Err(()),
+        }
+    }
+    fn remove(&mut self, id: &str) -> Result<(), ()> {
+        match self {
+            #[cfg(windows)]
+            Self::Windows(store) => store.remove(id).map_err(|_| ()),
+            #[cfg(test)]
+            Self::Fixture(store) => store.lock().unwrap().remove(id).map_err(|_| ()),
+            #[allow(unreachable_patterns)]
+            _ => Err(()),
+        }
+    }
+}
+
+fn output_lamps(lamps: Vec<hue_client::AreaLamp>) -> Vec<OutputLamp> {
+    lamps
+        .into_iter()
+        .map(|lamp| OutputLamp {
+            id: lamp.id,
+            name: lamp.name,
+            channels: lamp.channels,
+            position: lamp.position,
+        })
+        .collect()
+}

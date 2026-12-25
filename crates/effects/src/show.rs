@@ -455,17 +455,7 @@ impl ShowEngine {
         if forced_black {
             self.cancel_holds();
         }
-        let mut base = self.render(now, policy);
-        if let Some((from, start, end)) = &self.transition {
-            if now >= *end {
-                self.transition = None;
-            } else {
-                let blend = now.saturating_sub(*start) as f32 / (end - start) as f32;
-                for (channel, previous) in base.channels.iter_mut().zip(&from.channels) {
-                    channel.rgb = mix(previous.rgb, channel.rgb, blend);
-                }
-            }
-        }
+        let base = self.scene_frame(now, policy);
         let mut frame = self.frozen.clone().unwrap_or(base);
         let base = frame.clone();
         let white = self.white_active(now);
@@ -489,6 +479,28 @@ impl ShowEngine {
             self.last_base = Some(base);
         }
         result
+    }
+
+    /// Render before the application applies its session fade and output governor.
+    pub fn render_for_output(&mut self, now: u64, policy: &SafetyPolicy) -> LightFrame {
+        let frame = self.scene_frame(now, policy);
+        self.last_base = Some(frame.clone());
+        frame
+    }
+
+    fn scene_frame(&mut self, now: u64, policy: &SafetyPolicy) -> LightFrame {
+        let mut base = self.render(now, policy);
+        if let Some((from, start, end)) = &self.transition {
+            if now >= *end {
+                self.transition = None;
+            } else {
+                let blend = now.saturating_sub(*start) as f32 / (end - start) as f32;
+                for (channel, previous) in base.channels.iter_mut().zip(&from.channels) {
+                    channel.rgb = mix(previous.rgb, channel.rgb, blend);
+                }
+            }
+        }
+        base
     }
 }
 

@@ -64,7 +64,7 @@ export type OutputSettings = { brightness_limit: number; low_stimulation: boolea
 export type LayoutSettings = { lamps: { ref: LampRef; position_override: Position | null; role: Id | null }[] }
 export type ShowSettings = { initial_scene_id: Id; scene_pad_ids: Id[]; color_pad_ids: Id[];
   initial_color: ColorChoice; scenes: Scene[]; palettes: Palette[]; auto_sections: boolean }
-export type PublicSettings = { schema_version: 1; input: Input; target: Target;
+export type PublicSettings = { schema_version: 1; input: Input; target: Target | null;
   analyzer: AnalyzerSettings; output: OutputSettings; layout: LayoutSettings;
   show: ShowSettings; keyboard: KeyboardBinding[]; midi: MidiBinding[];
   osc: { target: string | null }; ui: { reduce_motion: boolean } }

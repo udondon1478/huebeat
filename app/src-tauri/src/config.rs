@@ -1,6 +1,18 @@
 //! Persistent app configuration (TOML in the Tauri app-config dir).
 
 use std::path::PathBuf;
+use std::sync::Mutex;
+
+static LEGACY_WRITER: Mutex<()> = Mutex::new(());
+
+pub(crate) fn replace_after_migration(
+    path: &std::path::Path,
+    original: &[u8],
+    replacement: &[u8],
+) -> std::io::Result<()> {
+    let _writer = LEGACY_WRITER.lock().unwrap();
+    hue_client::credentials::replace_legacy_settings(path, original, replacement)
+}
 
 use effects::EffectSettings;
 use hue_client::PairedBridge;
@@ -89,20 +101,28 @@ pub fn load(app_config_dir: &std::path::Path) -> AppConfig {
 }
 
 pub fn save(app_config_dir: &std::path::Path, config: &AppConfig) -> std::io::Result<()> {
+    let _writer = LEGACY_WRITER.lock().unwrap();
     let path = config_path(app_config_dir);
     match std::fs::read_to_string(&path) {
         Ok(existing) => {
-            toml::from_str::<AppConfig>(&existing).map_err(|_| {
+            let existing = toml::from_str::<AppConfig>(&existing).map_err(|_| {
                 std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "existing config is corrupt",
                 )
             })?;
+            if existing.bridge.is_some() {
+                return Err(std::io::Error::other(
+                    "migrate legacy bridge credentials before saving",
+                ));
+            }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    let text = toml::to_string_pretty(config)
+    let mut public = config.clone();
+    public.bridge = None;
+    let text = toml::to_string_pretty(&public)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     crate::settings::write_atomic(&path, text.as_bytes())
 }

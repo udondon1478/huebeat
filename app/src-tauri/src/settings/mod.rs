@@ -7,7 +7,7 @@ pub fn defaults() -> SettingsState {
         "revision": 0, "saved_revision": 0, "dirty": false,
         "settings": {
             "schema_version": 1, "input": {"kind": "line", "device_id": null, "channels": null},
-            "target": {"kind": "sim"},
+            "target": null,
             "analyzer": {
                 "sensitivity": [0.5, 0.5, 0.5, 0.5], "min_interval_ms": [0, 0, 0, 0],
                 "low_only": false, "threshold_mode": "auto", "manual_threshold": [0.5, 0.5, 0.5, 0.5],
@@ -20,8 +20,8 @@ pub fn defaults() -> SettingsState {
                 "recovery_fade_ms": 1000
             },
             "layout": {"lamps": []}, "show": {
-                "initial_scene_id": "sim", "scene_pad_ids": [], "color_pad_ids": [],
-                "initial_color": {"kind": "scene"}, "scenes": [], "palettes": [], "auto_sections": false
+                "initial_scene_id": "calm", "scene_pad_ids": effects::Scene::ALL.map(effects::Scene::id), "color_pad_ids": [],
+                "initial_color": {"kind": "scene"}, "scenes": crate::adapters::show::scenes(), "palettes": crate::adapters::show::palettes(), "auto_sections": false
             },
             "keyboard": [], "midi": [], "osc": {"target": null}, "ui": {"reduce_motion": false}
         }

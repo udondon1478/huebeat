@@ -616,7 +616,8 @@ pub struct PublicSettingsUi {
 pub struct PublicSettings {
     pub schema_version: super::Constant<1>,
     pub input: Input,
-    pub target: Target,
+    #[serde(deserialize_with = "super::required_nullable")]
+    pub target: Option<Target>,
     pub analyzer: AnalyzerSettings,
     pub output: OutputSettings,
     pub layout: LayoutSettings,
@@ -645,8 +646,12 @@ pub struct SettingsPatchUi {
 pub struct SettingsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<Input>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub target: Option<Target>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "super::optional_nullable"
+    )]
+    pub target: Option<Option<Target>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub analyzer: Option<AnalyzerSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]

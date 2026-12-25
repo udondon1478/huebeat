@@ -223,6 +223,9 @@ impl EndpointStatus {
 }
 
 impl AudioSource for CpalAudioSource {
+    fn selected_device_id(&self) -> Option<String> {
+        self.endpoint_id()
+    }
     fn open(
         &mut self,
         input: &InputSelection,

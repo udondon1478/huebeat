@@ -28,7 +28,7 @@ fn start_args() -> StartArgs {
 #[tokio::test]
 async fn unselected_line_input_never_constructs_ports() {
     let mut adapters = SessionAdapters::simulation();
-    adapters.open = Box::new(|_, _, _| panic!("unselected input must not open a device"));
+    adapters.open = Box::new(|_, _, _, _| panic!("unselected input must not open a device"));
     let session = Session::with_adapters(Arc::new(ManualClock::default()), |_| {}, adapters, None);
     let input = crate::settings::defaults().settings.input;
     assert_eq!(
@@ -166,7 +166,7 @@ async fn stop_during_adapter_prepare_remains_effective_if_ipc_is_cancelled() {
     let proceed = Arc::new(tokio::sync::Notify::new());
     let mut adapters = SessionAdapters::simulation();
     let (fixture_entered, fixture_proceed) = (entered.clone(), proceed.clone());
-    adapters.open = Box::new(move |clock, _, _| {
+    adapters.open = Box::new(move |clock, _, _, _| {
         let mut ports = SessionPorts::simulation(clock);
         ports.sink = Box::new(DelayedPrepare {
             entered: fixture_entered.clone(),
@@ -420,13 +420,14 @@ async fn restore_retry_and_dismiss_block_other_starts_and_survive_reload() {
     std::fs::create_dir(&directory).unwrap();
     let journal = directory.join("restore.json");
     let adapters = || SessionAdapters {
-        open: Box::new(|clock, _, _| {
+        open: Box::new(|clock, _, _, _| {
             let mut ports = SessionPorts::simulation(clock);
             ports.sink = Box::new(Unrestored(core_types::SinkHealth::Ready));
             Ok(ports)
         }),
         retry_restore: Box::new(|_, _| Box::pin(async { Ok(vec![]) })),
         reconnect: None,
+        dismiss_restore: None,
     };
     for action in [RestoreArgsAction::Retry, RestoreArgsAction::Dismiss] {
         let session = Session::with_adapters(
@@ -492,12 +493,13 @@ async fn occupied_or_changed_target_stays_dark_until_explicit_rearm() {
         let status = Arc::new(AtomicU8::new(rejection));
         let current = status.clone();
         let adapters = SessionAdapters {
-            open: Box::new(|clock, _, _| {
+            open: Box::new(|clock, _, _, _| {
                 let mut ports = SessionPorts::simulation(clock);
                 ports.sink = Box::new(Unrestored(core_types::SinkHealth::Lost));
                 Ok(ports)
             }),
             retry_restore: Box::new(|_, _| Box::pin(async { Ok(Vec::new()) })),
+            dismiss_restore: None,
             reconnect: Some(Box::new(move |_, target, _| {
                 assert_eq!(
                     target,
@@ -511,7 +513,7 @@ async fn occupied_or_changed_target_stays_dark_until_explicit_rearm() {
                     1 => ReconnectStatus::TargetChanged,
                     _ => ReconnectStatus::SameTarget,
                 };
-                Box::pin(async { Ok(outcome) })
+                Box::pin(async move { Ok(outcome) })
             })),
         };
         let session = Session::with_adapters(clock.clone(), |_| {}, adapters, None);

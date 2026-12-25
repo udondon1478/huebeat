@@ -116,6 +116,9 @@ pub trait AudioSource: Send {
     /// Poll one block without waiting. Silent and lost are distinct input conditions.
     fn read(&mut self, now_ms: MonotonicMs) -> Result<AudioRead, PortError>;
     fn close(&mut self) -> Result<(), PortError>;
+    fn selected_device_id(&self) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +170,9 @@ pub trait BeatClock: Send {
     fn feed(&mut self, input: AudioRead, now_ms: MonotonicMs) -> BeatUpdate;
     fn control(&mut self, command: BeatControl, now_ms: MonotonicMs) -> Result<(), PortError>;
     fn snapshot(&self, now_ms: MonotonicMs) -> Grid;
+    fn analysis_frame(&self) -> Option<&crate::AnalysisFrame> {
+        None
+    }
 }
 
 pub trait Clock: Send + Sync {
@@ -231,6 +237,14 @@ pub enum SinkHealth {
     Off,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputRecovery {
+    Waiting,
+    SameTarget,
+    TargetChanged,
+    Occupied,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestoreFailure {
     pub lamp_id: String,
@@ -240,6 +254,13 @@ pub struct RestoreFailure {
 pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, PortError>> + Send + 'a>>;
 
 pub trait LightSink: Send {
+    fn recover<'a>(
+        &'a mut self,
+        _target: &'a OutputTarget,
+        _operation: &'a Operation,
+    ) -> PortFuture<'a, OutputRecovery> {
+        Box::pin(async { Ok(OutputRecovery::Waiting) })
+    }
     fn prepare<'a>(
         &'a mut self,
         target: &'a OutputTarget,

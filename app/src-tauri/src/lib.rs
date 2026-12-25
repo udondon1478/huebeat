@@ -95,7 +95,9 @@ async fn list_entertainment_configs(
 
 #[tauri::command]
 fn get_config(state: State<'_, AppState>) -> AppConfig {
-    state.config.lock().unwrap().clone()
+    let mut public = state.config.lock().unwrap().clone();
+    public.bridge = None;
+    public
 }
 
 /// Store + live-apply a config. `persist` = Some(false) skips the TOML
@@ -327,15 +329,20 @@ pub fn run() {
 
 fn run_sim() {
     use ipc::commands::*;
-    use session::{Event, Session, SessionAdapters};
+    use session::{Event, Session};
     use tauri::Emitter;
 
     tauri::Builder::default()
         .setup(|app| {
             let handle = app.handle().clone();
             let config_dir = app.path().app_config_dir()?;
+            let clock = Arc::new(adapters::sim::AppClock::default());
+            let hue = Arc::new(adapters::hue::Service::new(
+                config_dir.clone(),
+                clock.clone(),
+            ));
             let session = Session::with_adapters(
-                Arc::new(adapters::sim::AppClock::default()),
+                clock,
                 move |event| {
                     let result = match event {
                         Event::State(snapshot) => {
@@ -353,14 +360,20 @@ fn run_sim() {
                         Event::Telemetry(telemetry) => {
                             handle.emit("huebeat:v1:telemetry", telemetry)
                         }
+                        Event::Analysis(detail) => {
+                            handle.emit("huebeat:v1:analysis_detail", detail)
+                        }
+                        #[cfg(test)]
+                        Event::FrameTiming { .. } => Ok(()),
                     };
                     if let Err(error) = result {
                         tracing::warn!(%error, "sim event emission failed");
                     }
                 },
-                SessionAdapters::simulation(),
-                Some(config_dir.join("restore-v1.json")),
+                adapters::production(hue.clone()),
+                None,
             );
+            session.load_restoration(hue.pending());
             let store = settings::Store::open(&config_dir);
             session.apply_settings(&store.state());
             if let Some(fault) = store.load_fault() {
@@ -368,6 +381,8 @@ fn run_sim() {
             }
             let keyboard = store.state().settings.keyboard;
             app.manage(platform::Controls::new(session.clone()));
+            app.manage(hue);
+            app.manage(adapters::audio::MonitorControl::default());
             app.manage(session);
             app.manage(std::sync::Mutex::new(store));
             platform::update_hotkey(app.handle(), &keyboard);
