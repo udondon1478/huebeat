@@ -3,6 +3,7 @@ mod config;
 mod engine;
 #[allow(dead_code)]
 mod ipc;
+mod platform;
 mod session;
 mod settings;
 
@@ -94,7 +95,9 @@ async fn list_entertainment_configs(
 
 #[tauri::command]
 fn get_config(state: State<'_, AppState>) -> AppConfig {
-    state.config.lock().unwrap().clone()
+    let mut public = state.config.lock().unwrap().clone();
+    public.bridge = None;
+    public
 }
 
 /// Store + live-apply a config. `persist` = Some(false) skips the TOML
@@ -332,23 +335,63 @@ fn run_sim() {
     tauri::Builder::default()
         .setup(|app| {
             let handle = app.handle().clone();
-            app.manage(Session::new(
-                Arc::new(adapters::sim::AppClock::default()),
+            let config_dir = app.path().app_config_dir()?;
+            let clock = Arc::new(adapters::sim::AppClock::default());
+            let hue = Arc::new(adapters::hue::Service::new(
+                config_dir.clone(),
+                clock.clone(),
+            ));
+            let session = Session::with_adapters(
+                clock,
                 move |event| {
                     let result = match event {
-                        Event::State(snapshot) => handle.emit("huebeat:v1:state", snapshot),
+                        Event::State(snapshot) => {
+                            if let Some(controls) = handle.try_state::<platform::Controls>() {
+                                controls.streaming(
+                                    matches!(
+                                        snapshot.state,
+                                        ipc::types::SessionState::Running
+                                            | ipc::types::SessionState::Degraded
+                                    ) && snapshot.output_state == ipc::types::OutputState::Ready,
+                                );
+                            }
+                            handle.emit("huebeat:v1:state", snapshot)
+                        }
                         Event::Telemetry(telemetry) => {
                             handle.emit("huebeat:v1:telemetry", telemetry)
                         }
+                        Event::Analysis(detail) => {
+                            handle.emit("huebeat:v1:analysis_detail", detail)
+                        }
+                        #[cfg(test)]
+                        Event::FrameTiming { .. } => Ok(()),
                     };
                     if let Err(error) = result {
                         tracing::warn!(%error, "sim event emission failed");
                     }
                 },
-            ));
+                adapters::production(hue.clone()),
+                None,
+            );
+            session.load_restoration(hue.pending());
+            let store = settings::Store::open(&config_dir);
+            session.apply_settings(&store.state());
+            if let Some(fault) = store.load_fault() {
+                session.report_fault(fault);
+            }
+            let keyboard = store.state().settings.keyboard;
+            app.manage(platform::Controls::new(session.clone()));
+            app.manage(hue);
+            app.manage(adapters::audio::MonitorControl::default());
+            app.manage(session);
+            app.manage(std::sync::Mutex::new(store));
+            platform::update_hotkey(app.handle(), &keyboard);
             Ok(())
         })
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Focused(false) = event {
+                window.state::<Session>().release_hold();
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let session = window.state::<Session>().inner().clone();
                 if session.snapshot().session_id.is_some() {

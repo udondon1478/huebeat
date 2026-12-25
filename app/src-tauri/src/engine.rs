@@ -40,14 +40,14 @@ enum AnalysisMsg {
 }
 
 /// Rolling window used to build `genre::Features`.
-struct FeatureAggregator {
+pub(crate) struct FeatureAggregator {
     frames: VecDeque<AnalysisFrame>,
     beats: VecDeque<BandBeatEvent>,
     last_tempo: Option<TempoEstimate>,
 }
 
 impl FeatureAggregator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             frames: VecDeque::new(),
             beats: VecDeque::new(),
@@ -55,22 +55,44 @@ impl FeatureAggregator {
         }
     }
 
-    fn push_frame(&mut self, f: AnalysisFrame) {
-        let cutoff = f.timestamp_ms.saturating_sub((FEATURE_WINDOW_S * 1000.0) as u64);
+    pub(crate) fn push_frame(&mut self, f: AnalysisFrame) {
+        let cutoff = f
+            .timestamp_ms
+            .saturating_sub((FEATURE_WINDOW_S * 1000.0) as u64);
         self.frames.push_back(f);
-        while self.frames.front().map(|x| x.timestamp_ms < cutoff).unwrap_or(false) {
+        if self.frames.len() > 1024 {
             self.frames.pop_front();
         }
-        while self.beats.front().map(|x| x.timestamp_ms < cutoff).unwrap_or(false) {
+        while self
+            .frames
+            .front()
+            .map(|x| x.timestamp_ms < cutoff)
+            .unwrap_or(false)
+        {
+            self.frames.pop_front();
+        }
+        while self
+            .beats
+            .front()
+            .map(|x| x.timestamp_ms < cutoff)
+            .unwrap_or(false)
+        {
             self.beats.pop_front();
         }
     }
 
-    fn push_beat(&mut self, b: BandBeatEvent) {
+    pub(crate) fn push_beat(&mut self, b: BandBeatEvent) {
+        if self.beats.len() >= 1024 {
+            self.beats.pop_front();
+        }
         self.beats.push_back(b);
     }
 
-    fn features(&self) -> Option<Features> {
+    pub(crate) fn set_tempo(&mut self, tempo: Option<TempoEstimate>) {
+        self.last_tempo = tempo;
+    }
+
+    pub(crate) fn features(&self) -> Option<Features> {
         if self.frames.len() < 50 {
             return None;
         }
@@ -96,7 +118,11 @@ impl FeatureAggregator {
             .max(1) as f32;
         let per_sec = |count: usize| count as f32 * 1000.0 / span_ms;
         let kicks = self.beats.iter().filter(|b| b.band == Band::Low).count();
-        let snares = self.beats.iter().filter(|b| b.band == Band::HighMid).count();
+        let snares = self
+            .beats
+            .iter()
+            .filter(|b| b.band == Band::HighMid)
+            .count();
         let hats = self.beats.iter().filter(|b| b.band == Band::High).count();
 
         // Inter-kick intervals: implied kick-grid BPM + how regular the
@@ -227,10 +253,7 @@ pub async fn start(
     }
 
     // ---- Initial palette.
-    let override_genre = config
-        .palette_override
-        .as_deref()
-        .and_then(Genre::from_id);
+    let override_genre = config.palette_override.as_deref().and_then(Genre::from_id);
     let initial_genre = override_genre.unwrap_or(Genre::Unknown);
     let initial_palette = palettes.lock().unwrap().palette_for(initial_genre);
 
@@ -292,8 +315,7 @@ pub async fn start(
         .map_err(|e| format!("audio capture failed: {e}"))?;
 
     // Analysis thread: raw samples -> frames/beats/tempo messages.
-    let analyzer_update: Arc<Mutex<Option<analysis::AnalyzerConfig>>> =
-        Arc::new(Mutex::new(None));
+    let analyzer_update: Arc<Mutex<Option<analysis::AnalyzerConfig>>> = Arc::new(Mutex::new(None));
     {
         let stop = stop.clone();
         let analyzer_cfg = config.analyzer.to_analyzer_config();
@@ -343,11 +365,9 @@ pub async fn start(
             let mut frame_counter: u64 = 0;
             let mut last_genre_update = std::time::Instant::now();
             while !stop.load(Ordering::SeqCst) {
-                let msg = tokio::time::timeout(
-                    std::time::Duration::from_millis(200),
-                    msg_rx.recv(),
-                )
-                .await;
+                let msg =
+                    tokio::time::timeout(std::time::Duration::from_millis(200), msg_rx.recv())
+                        .await;
                 let msg = match msg {
                     Ok(Some(m)) => m,
                     Ok(None) => break,
@@ -397,8 +417,7 @@ pub async fn start(
                                     .collect();
                                 let _ = app.emit("engine:genre-scores", &ranked);
                                 if let Some(new_genre) = changed {
-                                    let p =
-                                        palettes.lock().unwrap().palette_for(new_genre);
+                                    let p = palettes.lock().unwrap().palette_for(new_genre);
                                     *current_genre.lock().unwrap() = new_genre;
                                     *current_palette.lock().unwrap() = p.clone();
                                     effect.lock().unwrap().set_palette(p.clone());
@@ -406,8 +425,7 @@ pub async fn start(
                                         let _ = osc.send_genre(new_genre.as_str());
                                         let _ = osc.send_palette(&p);
                                     }
-                                    let _ = app
-                                        .emit("engine:genre", new_genre.as_str());
+                                    let _ = app.emit("engine:genre", new_genre.as_str());
                                     let _ = app.emit("engine:palette", &p);
                                 }
                             }
@@ -441,15 +459,13 @@ pub async fn start(
                 }
             }
 
-            let mut ticker =
-                tokio::time::interval(std::time::Duration::from_millis(LIGHT_TICK_MS));
+            let mut ticker = tokio::time::interval(std::time::Duration::from_millis(LIGHT_TICK_MS));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut tick_n: u64 = 0;
             while !stop.load(Ordering::SeqCst) {
                 ticker.tick().await;
                 tick_n += 1;
-                let frame: LegacyLightFrame =
-                    effect.lock().unwrap().tick(LIGHT_TICK_MS as f64);
+                let frame: LegacyLightFrame = effect.lock().unwrap().tick(LIGHT_TICK_MS as f64);
                 if let Some(s) = streamer.as_mut() {
                     if let Err(e) = s.send(&frame).await {
                         tracing::warn!("stream send failed: {e}");
