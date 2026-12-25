@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Performance } from './Performance'
 import { Setup } from './Setup'
 import { desktop, useConsole, type Transport } from './useConsole'
@@ -8,6 +8,7 @@ import './App.css'
 
 const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
 const sideKey = 'huebeat.v1.control-side'
+const defaultColorPads = ['house', 'techno', 'reggaeton', 'drum_and_bass', 'trance', 'hardstyle']
 
 export function App({ transport = desktop, initialPage = 'performance', demo = false }: {
   transport?: Transport; initialPage?: 'performance' | 'setup'; demo?: boolean
@@ -20,33 +21,40 @@ export function App({ transport = desktop, initialPage = 'performance', demo = f
       return value === 'left' || value === 'right' ? value : null
     } catch { return null }
   })
-  const { settings, request, setSettings } = console
+  const { settings, request, setSettings, refreshSettings } = console
   const side = legacySide ?? settings?.settings.ui.master_side ?? 'right'
+  const stopped = console.snapshot?.session_id === null
+  const attemptedMigration = useRef<number | null>(null)
   useEffect(() => {
-    if (!settings || !legacySide || console.snapshot?.session_id) return
-    let current = true
+    if (!settings || !legacySide || !stopped) return
     async function migrate() {
       if (!settings || !legacySide) return
       if (settings.settings.ui.master_side !== legacySide) {
+        if (attemptedMigration.current === settings.revision) return
+        attemptedMigration.current = settings.revision
         const result = await request('v1_update_settings', {
           expected_rev: settings.revision, patch: { ui: { ...settings.settings.ui, master_side: legacySide } }, persist: true,
         })
-        if (!result || !current) return
+        if (!result) {
+          await refreshSettings()
+          return
+        }
         setSettings(previous => previous && previous.revision > result.revision ? previous : result)
       }
       try { localStorage.removeItem(sideKey) } catch { /* the saved setting takes precedence */ }
       setLegacySide(null)
     }
     void migrate()
-    return () => { current = false }
-  }, [settings, legacySide, request, setSettings, console.snapshot?.session_id])
+  }, [settings, legacySide, stopped, request, setSettings, refreshSettings])
   const [reduced, setReduced] = useState(motionQuery.matches)
   const show = console.settings?.settings.show
   const configured = show?.scene_pad_ids ?? []
   const sceneIds = (configured.length ? configured : console.scenes.filter(scene => scene.builtin).map(scene => scene.id)).slice(0, 8)
+  const paletteIds = show?.color_pad_ids.length ? show.color_pad_ids
+    : defaultColorPads.filter(id => console.palettes.some(palette => palette.id === id))
   const colors: ColorChoice[] = [
     { kind: 'scene' }, { kind: 'genre' },
-    ...(show?.color_pad_ids ?? []).slice(0, 6).map(palette_id => ({ kind: 'fixed' as const, palette_id })),
+    ...paletteIds.slice(0, 6).map(palette_id => ({ kind: 'fixed' as const, palette_id })),
   ]
   const controls = useControls(console, page === 'performance', sceneIds, colors)
   useEffect(() => {

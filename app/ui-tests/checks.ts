@@ -23,6 +23,7 @@ export async function checkInteractions(mock: ReturnType<typeof mockTransport>) 
   const pass = (name: string, condition: unknown) => { assert(condition, name); results.push(name) }
   pass('8 scene pads and 8 color pads', document.querySelectorAll('.scene').length === 8 && document.querySelectorAll('.colors button').length === 8)
   pass('live room and score built from valid IPC', document.querySelectorAll('.luminous').length === 5 && document.querySelectorAll('.score-row').length === 40)
+  pass('normal send acceptance does not raise a warning', !document.querySelector('.show-header')?.textContent?.includes('送信未確認'))
   key('Digit2'); await wait(40)
   pass('scene queued', mock.snapshot.pending_cue?.scene_id === 'floor_kick' && document.querySelectorAll('.queued').length === 1)
   key('Digit4'); await wait(40)
@@ -113,12 +114,17 @@ export async function checkSetup(mock: ReturnType<typeof mockTransport>) {
     element.dispatchEvent(new Event('change', { bubbles: true }))
   }
   pass('no audio device opened on first entry', mock.calls.every(entry => entry.name !== 'v1_monitor_input') && button('入力を確認').disabled)
+  pass('first step highlights audio setup', document.querySelector('[aria-current=step]')?.getAttribute('href') === '#setup-input')
   select('入力機器', 'mixer'); await wait(50)
   pass('line input requires an explicit channel pair', button('入力を確認').disabled)
   select('チャンネル対', '2,3'); await wait(50)
   await open('入力を確認'); await wait(620)
   pass('selected pair supplies the monitor', mock.calls.some(entry => entry.name === 'v1_monitor_input' &&
     JSON.stringify(entry.args).includes('"channels":[2,3]')) && document.body.textContent?.includes('信号あり'))
+  pass('active meter exposes dBFS, four bands and the next step',
+    document.querySelector('.input-level strong')?.textContent?.includes('-14.0') &&
+    document.querySelectorAll('.meter-bands meter').length === 4 &&
+    document.querySelector('[aria-current=step]')?.getAttribute('href') === '#setup-bridge')
   await open('入力確認を終了')
   await open('ブリッジを探す')
   await open('Hue Bridge · 192.0.2.10')
@@ -137,6 +143,9 @@ export async function checkSetup(mock: ReturnType<typeof mockTransport>) {
   pass('one-lamp identify command', mock.calls.some(entry => entry.name === 'v1_test_pattern' &&
     JSON.stringify(entry.args).includes('"kind":"identify","lamp_id":"left"')))
   await wait(1600)
+  await open('左')
+  pass('control side uses persisted public settings', mock.calls.some(entry => entry.name === 'v1_update_settings' &&
+    JSON.stringify(entry.args).includes('"master_side":"left"')))
   await open('演奏をはじめる')
   pass('selected input starts the show', Boolean(mock.snapshot.session_id) && document.querySelectorAll('.scene').length === 8)
   return results
