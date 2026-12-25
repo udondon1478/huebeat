@@ -92,6 +92,15 @@ pub struct PairedBridge {
     pub client_key: String,
 }
 
+impl std::fmt::Debug for PairedBridge {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PairedBridge")
+            .field("ip", &self.ip)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Compatibility entry point for the legacy IPC. Owner approval is required.
 pub async fn pair(_: &str, _: &str) -> Result<PairedBridge> {
     Err(HueError::TrustRequired)
@@ -232,11 +241,8 @@ impl HueClient {
         validate_clip(body)
     }
 
-    /// The DTLS PSK identity for entertainment streaming.
-    ///
-    /// Some bridge firmwares do not expose the `hue-application-id` header
-    /// on `/auth/v2`; callers should fall back to the application key as
-    /// PSK identity when this fails.
+    /// The application identity from authenticated CLIP, used to check
+    /// stream ownership and as the provisional DTLS identity.
     pub async fn application_id(&self) -> Result<String> {
         let resp = self
             .http

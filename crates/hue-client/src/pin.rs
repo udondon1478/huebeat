@@ -228,6 +228,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn legacy_bridge_debug_excludes_keys() {
+        let fixture = crate::PairedBridge {
+            ip: "127.0.0.1".into(),
+            app_key: "fixture-secret-application".into(),
+            client_key: "fixture-secret-client".into(),
+        };
+        assert!(!format!("{fixture:?}").contains("fixture-secret"));
+    }
+
     #[tokio::test]
     async fn certificate_probe_is_unauthenticated() {
         let (bridge, server) = fixture("{}").await;

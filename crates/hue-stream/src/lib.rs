@@ -68,8 +68,8 @@ pub fn encode_frame(config_id: &str, sequence: u8, frame: &LegacyLightFrame) -> 
 ///
 /// Lifecycle: caller must first PUT `action: start` on the entertainment
 /// configuration (see `hue-client`), then `HueStreamer::connect` within a
-/// few seconds, then send frames continuously (the bridge drops the
-/// session after ~10 s of silence), then `close` and PUT `action: stop`.
+/// few seconds, then send frames continuously while CLIP confirms the
+/// session, then `close` before the guarded CLIP stop and restoration.
 pub struct HueStreamer {
     conn: DTLSConn,
     config_id: String,
