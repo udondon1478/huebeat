@@ -65,13 +65,232 @@ fn gray(levels: &[f32]) -> LightFrame {
     }
 }
 
+fn mean_light(frame: &LightFrame) -> f32 {
+    frame
+        .channels
+        .iter()
+        .map(|lamp| {
+            let [r, g, b] = lamp.rgb;
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        })
+        .sum::<f32>()
+        / frame.channels.len() as f32
+}
+
+#[test]
+fn calm_breathes_once_per_bar_across_bar_lines() {
+    let policy = SafetyPolicy::default();
+    let mut show = ShowEngine::new(&lamps(4, true), Scene::Calm, |_| white());
+    let light: Vec<_> = (0..=6000)
+        .step_by(20)
+        .map(|now| {
+            if now % 500 == 0 {
+                show.ingest(&update(now, 120.0, now % 2000 == 0), now, &policy);
+            }
+            let result = show.tick(now, &policy, false);
+            assert!(!result.general_limited && !result.red_limited);
+            mean_light(&result.frame)
+        })
+        .collect();
+    for bar in 0..3 {
+        let bar = &light[bar * 100..=bar * 100 + 100];
+        assert!((bar[0] - 0.16 * 0.30).abs() < 0.0001);
+        assert!((bar[50] - 0.42 * 0.30).abs() < 0.0001);
+        assert!((bar[100] - bar[0]).abs() < 0.0001);
+        assert!(bar[..=50].windows(2).all(|p| p[0] <= p[1]));
+        assert!(bar[50..].windows(2).all(|p| p[0] >= p[1]));
+        assert!((bar[1] - bar[0]).abs() < 0.0003);
+        assert!((bar[100] - bar[99]).abs() < 0.0003);
+    }
+}
+
+#[test]
+fn full_adds_room_brightness_and_kick_contrast_above_the_quieter_scenes() {
+    let policy = SafetyPolicy::default();
+    for count in [4, 10] {
+        let outputs = lamps(count, false);
+        let trace = |scene| {
+            scene_score(&outputs, scene, white(), 128.0, &policy)
+                .iter()
+                .map(mean_light)
+                .collect::<Vec<_>>()
+        };
+        let full = trace(Scene::Full);
+        for scene in [Scene::Calm, Scene::Afterglow, Scene::Sparse] {
+            let quiet = trace(scene);
+            assert!(
+                full.iter().sum::<f32>() > quiet.iter().sum::<f32>() * 1.12,
+                "{scene:?} {count}: {} vs {}",
+                full.iter().sum::<f32>(),
+                quiet.iter().sum::<f32>()
+            );
+            for beat in 0..4 {
+                let start = (beat as f32 * 60_000.0 / 128.0 / 20.0).floor() as usize;
+                let end = ((beat + 1) as f32 * 60_000.0 / 128.0 / 20.0).floor() as usize;
+                let rise = |trace: &[f32]| {
+                    trace[start..end].iter().copied().fold(0.0, f32::max) - trace[start]
+                };
+                assert!(
+                    rise(&full) > rise(&quiet) + 0.018,
+                    "{scene:?} {count} beat {beat}: {} vs {}",
+                    rise(&full),
+                    rise(&quiet)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn colored_full_stays_inside_both_budgets_at_live_tempo() {
+    let is_red = |[r, g, b]: [f32; 3]| r > 0.0 && r >= 0.8 * (r + g + b);
+    for brightness_limit in [0.30, 1.0] {
+        let policy = SafetyPolicy {
+            brightness_limit,
+            ..SafetyPolicy::default()
+        };
+        for bpm in [120.0, 128.0, 150.0, 174.0, 180.0, 181.0, 240.0] {
+            let interval = 60_000.0 / bpm;
+            for count in [1, 2, 4, 10] {
+                let mut show = ShowEngine::new(&lamps(count, true), Scene::Full, |_| hardstyle());
+                let mut individual: Vec<_> = (0..count).map(|_| BinaryCounter::default()).collect();
+                let mut area = BinaryCounter::default();
+                let mut next = 0;
+                let mut peaks = [0.0_f32; 32];
+                let mut floors = [1.0_f32; 32];
+                for now in (0..(32.0 * interval) as u64).step_by(17) {
+                    let due = (next as f32 * interval).round() as u64;
+                    if next < 32 && now >= due {
+                        show.ingest(&update(due, bpm, next % 4 == 0), now, &policy);
+                        next += 1;
+                    }
+                    let frame = show.tick(now, &policy, false);
+                    assert!(
+                        !frame.general_limited && !frame.red_limited,
+                        "{brightness_limit} {bpm} {count} {now}"
+                    );
+                    let mut average = [0.0; 3];
+                    for (lamp, counter) in frame.frame.channels.iter().zip(&mut individual) {
+                        counter.observe(now, is_red(lamp.rgb));
+                        for (sum, value) in average.iter_mut().zip(lamp.rgb) {
+                            *sum += value / f32::from(count);
+                        }
+                    }
+                    area.observe(now, is_red(average));
+                    let value = mean_light(&frame.frame);
+                    peaks[next - 1] = peaks[next - 1].max(value);
+                    floors[next - 1] = floors[next - 1].min(value);
+                }
+                assert!(
+                    individual[0].total_cycles > 0,
+                    "red/non-red switching must exercise the counter"
+                );
+                if count == 1 {
+                    assert!(
+                        area.total_cycles > 0,
+                        "the single-lamp area must also cross the red threshold"
+                    );
+                }
+                if bpm <= 180.0 {
+                    for (beat, (peak, floor)) in peaks.into_iter().zip(floors).enumerate() {
+                        assert!(
+                            peak - floor > 0.015,
+                            "lost kick {beat}: {brightness_limit} {bpm} {count}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn hardstyle() -> Palette {
+    Palette {
+        name: "Hardstyle fixture".into(),
+        colors: vec![
+            Color::new(255, 0, 51),
+            Color::new(41, 41, 255),
+            Color::new(255, 102, 0),
+            Color::new(224, 224, 255),
+        ],
+    }
+}
+
+#[test]
+fn full_and_calm_preserve_palette_chroma_during_live_rendering() {
+    let ambient = Palette {
+        name: "Ambient fixture".into(),
+        colors: vec![
+            Color::new(77, 208, 225),
+            Color::new(178, 235, 242),
+            Color::new(159, 168, 218),
+            Color::new(232, 234, 246),
+        ],
+    };
+    let unit_chroma = |rgb: [f32; 3]| {
+        let peak = rgb.into_iter().fold(0.0_f32, f32::max);
+        rgb.map(|value| value / peak)
+    };
+    let decode = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    for (scene, palette) in [(Scene::Full, hardstyle()), (Scene::Calm, ambient)] {
+        let expected: Vec<_> = palette
+            .colors
+            .iter()
+            .map(|color| unit_chroma([color.r, color.g, color.b].map(decode)))
+            .collect();
+        for brightness_limit in [0.30, 1.0] {
+            let policy = SafetyPolicy {
+                brightness_limit,
+                ..SafetyPolicy::default()
+            };
+            for count in [4, 10] {
+                let samples =
+                    scene_score(&lamps(count, false), scene, palette.clone(), 128.0, &policy);
+                let mut used = [false; 4];
+                for lamp in samples.iter().flat_map(|frame| &frame.channels) {
+                    let rgb = unit_chroma(lamp.rgb);
+                    let match_index = expected
+                        .iter()
+                        .position(|color| {
+                            color
+                                .iter()
+                                .zip(rgb)
+                                .all(|(want, got)| (want - got).abs() < 1e-5)
+                        })
+                        .expect("rendered color kept the palette's linear RGB ratios");
+                    used[match_index] = true;
+                }
+                if scene == Scene::Full {
+                    assert!(
+                        used[0] && used[2] && used[3],
+                        "expected saturated red, amber and white"
+                    );
+                } else {
+                    assert_eq!(
+                        used,
+                        [true, false, false, false],
+                        "use the first Ambient cyan"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn all_kicks_survive_and_fast_beats_are_thinned_before_render() {
     let policy = SafetyPolicy::default();
     for bpm in [120.0, 128.0, 174.0, 180.0, 181.0, 240.0] {
         let interval = 60_000.0 / bpm;
         for count in [1, 2, 4, 10] {
-            for scene in Scene::ALL {
+            for scene in Scene::ALL.into_iter().filter(|&scene| scene != Scene::Calm) {
                 let mut show = ShowEngine::new(&lamps(count, true), scene, |_| white());
                 let mut ranges = [(1.0_f32, 0.0_f32); 16];
                 let mut next = 0;
@@ -318,6 +537,7 @@ struct BinaryCounter {
     high: bool,
     paired_edge: bool,
     completions: VecDeque<u64>,
+    total_cycles: usize,
 }
 
 impl BinaryCounter {
@@ -325,6 +545,7 @@ impl BinaryCounter {
         if high != self.high {
             if self.paired_edge {
                 self.completions.push_back(now);
+                self.total_cycles += 1;
             }
             self.high = high;
             self.paired_edge = !self.paired_edge;
