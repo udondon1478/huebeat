@@ -23,7 +23,7 @@ pub fn defaults() -> SettingsState {
                 "initial_scene_id": "calm", "scene_pad_ids": effects::Scene::ALL.map(effects::Scene::id), "color_pad_ids": [],
                 "initial_color": {"kind": "scene"}, "scenes": crate::adapters::show::scenes(), "palettes": crate::adapters::show::palettes(), "auto_sections": false
             },
-            "keyboard": [], "midi": [], "osc": {"target": null}, "ui": {"reduce_motion": false}
+            "keyboard": [], "midi": [], "osc": {"target": null}, "ui": {"reduce_motion": false, "master_side": "right"}
         }
     })).expect("valid mock defaults")
 }
@@ -82,7 +82,13 @@ impl Store {
         }
 
         let mut merged = serde_json::to_value(&self.state.settings).expect("serializable settings");
-        let patch = serde_json::to_value(args.patch).expect("serializable patch");
+        let mut patch = serde_json::to_value(args.patch).expect("serializable patch");
+        if let Some(ui) = patch.as_object_mut().unwrap().remove("ui") {
+            merged["ui"]
+                .as_object_mut()
+                .unwrap()
+                .extend(ui.as_object().unwrap().clone());
+        }
         merged
             .as_object_mut()
             .unwrap()

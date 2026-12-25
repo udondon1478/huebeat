@@ -967,23 +967,13 @@ impl Session {
             state.snapshot.hold = None;
             state.snapshot.freeze = false;
         } else if state.snapshot.state == SessionState::Degraded {
-            let window = state
-                .output
-                .reconnect_window_ms
-                .as_f64()
-                .unwrap()
-                .min(30_000.0) as u64;
-            if state.auto_rearm
-                && can_rearm(&state.snapshot)
-                && state
-                    .degraded_since
-                    .is_some_and(|since| now.saturating_sub(since) <= window)
-            {
+            if recovery(state, now).is_some() && can_rearm(&state.snapshot) {
                 self.arm(state);
             } else {
                 state.auto_rearm = false;
             }
         }
+        state.snapshot.recovery = recovery(state, now);
         if previous != state.snapshot {
             self.publish(state);
         }
@@ -991,7 +981,9 @@ impl Session {
 
     fn publish(&self, state: &mut State) -> Snapshot {
         state.snapshot.seq = (state.snapshot.seq.as_u64().unwrap() + 1).into();
-        state.snapshot.t_ms = self.clock.now_ms().into();
+        let now = self.clock.now_ms();
+        state.snapshot.t_ms = now.into();
+        state.snapshot.recovery = recovery(state, now);
         let snapshot = state.snapshot.clone();
         tracing::debug!(session_id = snapshot.session_id.as_deref(), state = ?snapshot.state, armed = snapshot.armed, blackout = snapshot.blackout, "Session state updated");
         (self.emit)(Event::State(snapshot.clone()));
@@ -1670,6 +1662,25 @@ fn can_rearm(snapshot: &Snapshot) -> bool {
         && snapshot.output_state == OutputState::Ready
 }
 
+fn recovery(state: &State, now: u64) -> Option<Recovery> {
+    if state.snapshot.state != SessionState::Degraded
+        || !state.auto_rearm
+        || state.snapshot.blackout
+    {
+        return None;
+    }
+    let window = state
+        .output
+        .reconnect_window_ms
+        .as_f64()
+        .unwrap()
+        .min(30_000.0) as u64;
+    let deadline = state.degraded_since?.saturating_add(window);
+    (now <= deadline).then_some(Recovery {
+        deadline_ms: deadline.into(),
+    })
+}
+
 fn unknown_delivery() -> core_types::Submission {
     core_types::Submission {
         delivery: core_types::Delivery::Unknown,
@@ -1734,6 +1745,7 @@ fn idle(blackout: bool) -> Snapshot {
         target: None,
         input_state: AudioState::Off,
         output_state: OutputState::Off,
+        recovery: None,
         armed: false,
         blackout,
         freeze: false,

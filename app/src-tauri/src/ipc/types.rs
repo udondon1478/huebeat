@@ -606,9 +606,18 @@ pub struct PublicSettingsOsc {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PublicSettingsUiMasterSide {
+    #[serde(rename = "left")]
+    Left,
+    #[serde(rename = "right")]
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PublicSettingsUi {
     pub reduce_motion: bool,
+    pub master_side: PublicSettingsUiMasterSide,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -636,9 +645,18 @@ pub struct SettingsPatchOsc {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SettingsPatchUiMasterSide {
+    #[serde(rename = "left")]
+    Left,
+    #[serde(rename = "right")]
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettingsPatchUi {
     pub reduce_motion: bool,
+    pub master_side: SettingsPatchUiMasterSide,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -844,6 +862,12 @@ pub enum SessionMode {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Recovery {
+    pub deadline_ms: serde_json::Number,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Snapshot {
     pub version: super::Constant<1>,
     pub seq: serde_json::Number,
@@ -857,6 +881,8 @@ pub struct Snapshot {
     pub target: Option<Target>,
     pub input_state: AudioState,
     pub output_state: OutputState,
+    #[serde(deserialize_with = "super::required_nullable")]
+    pub recovery: Option<Recovery>,
     pub armed: bool,
     pub blackout: bool,
     pub freeze: bool,

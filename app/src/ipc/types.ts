@@ -67,7 +67,7 @@ export type ShowSettings = { initial_scene_id: Id; scene_pad_ids: Id[]; color_pa
 export type PublicSettings = { schema_version: 1; input: Input; target: Target | null;
   analyzer: AnalyzerSettings; output: OutputSettings; layout: LayoutSettings;
   show: ShowSettings; keyboard: KeyboardBinding[]; midi: MidiBinding[];
-  osc: { target: string | null }; ui: { reduce_motion: boolean } }
+  osc: { target: string | null }; ui: { reduce_motion: boolean; master_side?: 'left' | 'right' } }
 export type SettingsPatch = Partial<Omit<PublicSettings, 'schema_version'>>
 export type SettingsState = { revision: number; saved_revision: number; dirty: boolean; settings: PublicSettings }
 export type Fault = { code: 'invalid_argument' | 'busy' | 'stale_session' | 'stale_revision' |
@@ -84,9 +84,10 @@ export type OutputState = 'off' | 'connecting' | 'ready' | 'lost' | 'restore_pen
 export type AudioState = 'off' | 'opening' | 'signal' | 'silent' | 'lost'
 export type TestPattern = { kind: 'rainbow' } | { kind: 'identify'; lamp_id: Id }
 export type SessionMode = { kind: 'show' } | { kind: 'test'; pattern: TestPattern }
+export type Recovery = { deadline_ms: number }
 export type Snapshot = { version: 1; seq: number; t_ms: number; session_id: Id | null;
   state: SessionState; mode: SessionMode | null; target: Target | null;
-  input_state: AudioState; output_state: OutputState; armed: boolean; blackout: boolean;
+  input_state: AudioState; output_state: OutputState; recovery: Recovery | null; armed: boolean; blackout: boolean;
   freeze: boolean; hold: Hold | null; master: number; grid: Grid; faults: Fault[];
   area: Area | null; settings_revision: number; restore: Restore | null;
   active_scene_id: Id | null; pending_cue: Cue | null; transition_until_ms: number | null;
