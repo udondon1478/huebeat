@@ -2036,11 +2036,15 @@ name = "hue-client"
 version = "0.1.0"
 dependencies = [
  "mdns-sd",
+ "rcgen",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.19",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "windows",
 ]
