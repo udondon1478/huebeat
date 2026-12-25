@@ -11,6 +11,7 @@ use crate::{Analyzer, AnalyzerConfig, HOP_SIZE};
 const MIN_PERIOD: f64 = 300.0;
 const MAX_PERIOD: f64 = 1000.0;
 const ONSET_HISTORY: usize = 24;
+const SWITCH_EVENTS: usize = 7;
 
 #[derive(Debug, Clone)]
 pub struct BeatClockConfig {
@@ -40,10 +41,11 @@ struct Onset {
     previous: f64,
     level: f64,
     last: Option<f64>,
+    pending: Option<(f64, f64)>,
 }
 
 impl Onset {
-    fn push(&mut self, sample: f32, rate: u32, time: f64) -> Option<f64> {
+    fn push(&mut self, sample: f32, rate: u32, time: f64) -> Option<(f64, f64)> {
         let alpha = 1.0 - (-std::f64::consts::TAU * 150.0 / rate as f64).exp();
         let mut value = sample as f64;
         for stage in &mut self.stages {
@@ -67,10 +69,15 @@ impl Onset {
         if attack {
             let onset = time - 3.0;
             self.last = Some(onset);
-            Some(onset)
-        } else {
-            None
+            self.pending = Some((onset, level));
         }
+        // Measure the bass attack, not just its first threshold crossing.
+        let (at, peak) = self.pending.as_mut()?;
+        *peak = peak.max(level);
+        if time - *at < 19.0 {
+            return None;
+        }
+        self.pending.take()
     }
 }
 
@@ -98,6 +105,8 @@ pub struct AudioBeatClock {
     frame: Option<AnalysisFrame>,
     onset: Onset,
     history: VecDeque<f64>,
+    strong: VecDeque<f64>,
+    reference_peak: f64,
     matched: VecDeque<(f64, f64)>,
     detected: Option<Lattice>,
     last_match: Option<f64>,
@@ -133,6 +142,8 @@ impl AudioBeatClock {
             frame: None,
             onset: Onset::default(),
             history: VecDeque::new(),
+            strong: VecDeque::new(),
+            reference_peak: 0.0,
             matched: VecDeque::new(),
             detected: None,
             last_match: None,
@@ -169,8 +180,7 @@ impl AudioBeatClock {
         })
     }
 
-    fn initial_grid(&self) -> Option<Lattice> {
-        let events: Vec<_> = self.history.iter().copied().collect();
+    fn initial_grid(events: &[f64]) -> Option<Lattice> {
         let mut best: Option<(f64, Lattice)> = None;
         for (i, &anchor) in events.iter().enumerate() {
             for &other in &events[i + 1..] {
@@ -185,7 +195,7 @@ impl AudioBeatClock {
                     let mut adjacent = 0;
                     let mut residual = 0.0;
                     let mut previous = None;
-                    for &event in &events {
+                    for &event in events {
                         let index = grid.index(event);
                         let rounded = index.round();
                         let error = (index - rounded).abs() * period;
@@ -219,13 +229,23 @@ impl AudioBeatClock {
         })
     }
 
-    fn observe_onset(&mut self, at: f64) {
+    fn observe_onset(&mut self, at: f64, peak: f64) {
         self.history.push_back(at);
         if self.history.len() > ONSET_HISTORY {
             self.history.pop_front();
         }
+        // Keep the reference through a break. Weak offbeats must not become
+        // the new kick merely because the kick has been absent for a while.
+        let strong = peak >= self.reference_peak * 0.20;
+        if strong {
+            self.reference_peak = peak.max(self.reference_peak * 0.94);
+            self.strong.push_back(at);
+            if self.strong.len() > SWITCH_EVENTS {
+                self.strong.pop_front();
+            }
+        }
         let Some(grid) = self.detected else {
-            if let Some(grid) = self.initial_grid() {
+            if let Some(grid) = Self::initial_grid(self.history.make_contiguous()) {
                 self.detected = Some(grid);
                 let events = self.history.clone();
                 for event in events {
@@ -236,9 +256,56 @@ impl AudioBeatClock {
             }
             return;
         };
-        if self.match_onset(grid, at) {
+        // Two strong attacks closer than a playable beat suggest overlapping
+        // tracks. Don't pull the fit towards a near miss from the other deck.
+        let overlap = self
+            .strong
+            .iter()
+            .zip(self.strong.iter().skip(1))
+            .any(|(a, b)| b - a < MIN_PERIOD - 17.0);
+        let residual = (grid.time(grid.index(at).round()) - at).abs();
+        if (!overlap || residual <= 15.0) && self.match_onset(grid, at) {
             self.fit(grid);
         }
+        if strong && self.strong.len() == SWITCH_EVENTS {
+            self.try_switch(grid);
+        }
+    }
+
+    fn try_switch(&mut self, old: Lattice) {
+        let events = self.strong.make_contiguous();
+        let near = |grid: Lattice, t: f64, tolerance: f64| {
+            (grid.time(grid.index(t).round()) - t).abs() <= tolerance
+        };
+        // Prefer the incumbent in a mix, including occasional coincidences.
+        if events.iter().filter(|&&t| near(old, t, 45.0)).count() > 2 {
+            return;
+        }
+        let Some(next) = Self::initial_grid(events) else {
+            return;
+        };
+        // Require a single recent train, allowing weak/missing kicks, but
+        // neither a competing second train nor a pair spanning a long break.
+        if !events.iter().all(|&t| near(next, t, 17.0))
+            || events
+                .windows(2)
+                .any(|w| !(0.9..=2.1).contains(&((w[1] - w[0]) / next.period)))
+        {
+            return;
+        }
+        let events = self.strong.clone();
+        self.matched.clear();
+        self.detected = Some(next);
+        if self.manual.is_none() {
+            // A downbeat or phase correction for the old song is no longer valid.
+            self.bar_index = None;
+            self.nudge = 0.0;
+            self.scale = 1.0;
+        }
+        for event in events {
+            self.match_onset(next, event);
+        }
+        self.fit(next);
     }
 
     fn match_onset(&mut self, grid: Lattice, at: f64) -> bool {
@@ -286,7 +353,7 @@ impl AudioBeatClock {
             .sum::<f64>();
         let period = (numerator / denominator).clamp(MIN_PERIOD, MAX_PERIOD);
         if (period - old.period).abs() < old.period * 0.035 {
-            let anchor = if self.bar_index.is_some() {
+            let anchor = if self.manual.is_none() && self.bar_index.is_some() {
                 let i = self.bar_index.unwrap_or(0.0);
                 old.time(i) - i * period
             } else {
@@ -317,6 +384,8 @@ impl AudioBeatClock {
         }
         self.detected = None;
         self.history.clear();
+        self.strong.clear();
+        self.reference_peak = 0.0;
         self.matched.clear();
         self.last_match = None;
         self.onset = Onset::default();
@@ -354,8 +423,8 @@ impl AudioBeatClock {
                 .copied()
                 .max_by(|a, b| a.abs().total_cmp(&b.abs()))
                 .unwrap_or(0.0);
-            if let Some(onset) = self.onset.push(attack_sample, self.rate, time) {
-                self.observe_onset(onset);
+            if let Some((onset, peak)) = self.onset.push(attack_sample, self.rate, time) {
+                self.observe_onset(onset, peak);
             }
             mono.push(frame.iter().sum::<f32>() / channels as f32);
         }
@@ -565,8 +634,13 @@ impl BeatClock for AudioBeatClock {
                 if self.manual.is_some() {
                     self.remember_mark();
                     self.manual = None;
-                    if self.detected.is_some() {
-                        self.restore_mark();
+                    self.scale = 1.0;
+                    self.nudge = 0.0;
+                    // Keep the nearest bar number, but don't move the audio
+                    // phase to the timing of an earlier manual tap.
+                    if let Some(grid) = self.detected {
+                        self.bar_index =
+                            self.mark_to_restore.take().map(|at| grid.index(at).round());
                     }
                 }
                 self.last_tap = None;

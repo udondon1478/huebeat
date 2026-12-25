@@ -26,6 +26,71 @@ fn start_args() -> StartArgs {
 }
 
 #[tokio::test]
+async fn stale_candidate_is_discarded_but_black_is_sent() {
+    struct Delay {
+        clock: Arc<ManualClock>,
+        tx: tokio::sync::mpsc::UnboundedSender<(bool, bool)>,
+        black: bool,
+    }
+    impl FrameGovernor for Delay {
+        fn apply(
+            &mut self,
+            now: u64,
+            policy: &core_types::SafetyPolicy,
+            mode: FrameMode,
+            frame: LightFrame,
+        ) -> core_types::GovernedFrame {
+            self.black = mode == FrameMode::ForcedBlack;
+            self.clock.advance(200);
+            effects::OutputGovernor::default().apply(now, policy, mode, frame)
+        }
+        fn finish_submission(&mut self, sent: bool) {
+            self.tx.send((self.black, sent)).unwrap();
+        }
+        fn reset(&mut self) {}
+    }
+    let clock = Arc::new(ManualClock::default());
+    let delayed = clock.clone();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut adapters = SessionAdapters::simulation();
+    adapters.open = Box::new(move |clock, _, _, _| {
+        let mut ports = SessionPorts::simulation(clock);
+        ports.governor = Box::new(Delay {
+            clock: delayed.clone(),
+            tx: tx.clone(),
+            black: false,
+        });
+        Ok(ports)
+    });
+    let session = Session::with_adapters(clock, |_| {}, adapters, None);
+    session.start(start_args()).unwrap();
+    let running = wait_state(&session, SessionState::Running).await;
+    time::timeout(Duration::from_secs(2), async {
+        while let Some((black, sent)) = rx.recv().await {
+            if !black {
+                assert!(!sent, "submitted a stale light frame");
+                break;
+            }
+        }
+        session
+            .blackout(BlackoutArgs {
+                enabled: true,
+                session_id: running.session_id,
+            })
+            .unwrap();
+        while let Some((black, sent)) = rx.recv().await {
+            if black && sent {
+                return;
+            }
+        }
+        panic!("missing blackout");
+    })
+    .await
+    .unwrap();
+    session.stop().await;
+}
+
+#[tokio::test]
 async fn grid_ticks_between_audio_blocks_but_does_not_replay_stale_beats() {
     struct Pending;
     impl AudioSource for Pending {

@@ -1576,11 +1576,11 @@ impl Session {
                     state.in_flight_frame.clone(),
                 )
             };
-            let sent_at = self.clock.now_ms();
+            let render_at = self.clock.now_ms();
             #[cfg(test)]
             let detected = beat.beats.first().copied();
             let forced_black = mode == FrameMode::ForcedBlack;
-            if ready && !forced_black && !ports.sink.can_submit(sent_at) {
+            if ready && !forced_black && !ports.sink.can_submit(render_at) {
                 pacing_skips += 1;
                 pending_beats.append(&mut beat.beats);
                 pending_downbeats.append(&mut beat.downbeats);
@@ -1648,9 +1648,8 @@ impl Session {
                 if let Some(frozen) = &last_frame {
                     frame = LightFrame::clone(frozen);
                 }
-            } else {
-                last_frame = Some(frame.clone());
             }
+            let freeze_candidate = (!snapshot.freeze && !forced_black).then(|| frame.clone());
             if snapshot.hold.is_some() {
                 for channel in &mut frame.channels {
                     channel.rgb = [1.0; 3];
@@ -1668,7 +1667,9 @@ impl Session {
             };
             #[cfg(test)]
             let raw = level(&frame);
-            let mut governed = ports.governor.apply(sent_at, &policy, mode, frame);
+            let mut governed = ports
+                .governor
+                .apply(self.clock.now_ms(), &policy, mode, frame);
             if mode == FrameMode::ForcedBlack {
                 governed.frame = governed.frame.black();
             }
@@ -1678,6 +1679,12 @@ impl Session {
                 && !operation.cancellation.is_cancelled()
                 && !crate::platform::suspend_state().0
             {
+                let sent_at = self.clock.now_ms();
+                if !forced_black && sent_at.saturating_sub(render_at) > TICK.as_millis() as u64 {
+                    ports.governor.finish_submission(false);
+                    frame_drops += 1;
+                    continue;
+                }
                 match ports
                     .sink
                     .submit_at(&governed.frame, sent_at, forced_black, &operation)
@@ -1700,6 +1707,9 @@ impl Session {
             };
             ports.governor.finish_submission(was_sent(&delivery));
             if was_sent(&delivery) {
+                if freeze_candidate.is_some() {
+                    last_frame = freeze_candidate;
+                }
                 tick.reset_at(time::Instant::now() + TICK);
             } else if delivery.delivery == core_types::Delivery::NotSent {
                 pacing_skips += 1;

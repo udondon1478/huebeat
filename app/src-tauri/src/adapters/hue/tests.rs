@@ -667,6 +667,116 @@ async fn wire_flash_budget_and_blackout_latency() {
     assert_eq!(session.stop().await.state, SessionState::Idle);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "30 minutes of synthetic tempo changes through loopback DTLS"]
+async fn tempo_change_soak() {
+    use core_types::{AudioRead, AudioSource, InputSelection};
+    const TRACKS: [u64; 6] = [120, 128, 126, 140, 120, 174];
+    const TRACK_MS: u64 = 300_000;
+    struct Tracks(core_types::sim::ClickSource, Arc<AtomicU64>);
+    impl AudioSource for Tracks {
+        fn open(&mut self, input: &InputSelection, operation: &Operation) -> Result<(), PortError> {
+            self.0.open(input, operation)
+        }
+        fn read(&mut self, now: u64) -> Result<AudioRead, PortError> {
+            let mut read = self.0.read(now)?;
+            if let AudioRead::Block(block) = &mut read {
+                self.1.fetch_min(block.captured_at_ms, Ordering::Relaxed);
+                let track = (block.first_sample / (TRACK_MS * 48)) as usize % TRACKS.len();
+                let bpm = TRACKS[track];
+                for (i, sample) in block.interleaved.iter_mut().enumerate() {
+                    let n = (block.first_sample + i as u64) % (TRACK_MS * 48);
+                    let age = ((n * bpm) % 2_880_000) as f32 / (48 * bpm) as f32;
+                    *sample = if age < 110. {
+                        0.7 * (age * 0.055 * std::f32::consts::TAU).sin() * (-age / 28.).exp()
+                    } else {
+                        0.
+                    };
+                }
+            }
+            Ok(read)
+        }
+        fn close(&mut self) -> Result<(), PortError> {
+            self.0.close()
+        }
+    }
+    let fixture = Fixture::new().await;
+    let bridge = fixture.register_legacy().await;
+    let mut adapters = adapters::production(fixture.service.clone());
+    let open = adapters.open;
+    let origin = Arc::new(AtomicU64::new(u64::MAX));
+    let marker = origin.clone();
+    adapters.open = Box::new(move |clock, selected, target, analyzer| {
+        let mut ports = open(clock, selected, target, analyzer)?;
+        ports.input = Box::new(Tracks(Default::default(), marker.clone()));
+        Ok(ports)
+    });
+    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    let session = Session::with_adapters(
+        fixture.clock.clone(),
+        move |event| {
+            if let Event::Telemetry(t) = event {
+                tx.try_send(t).unwrap();
+            }
+        },
+        adapters,
+        None,
+    );
+    session.apply_settings(&crate::settings::Store::open(&fixture.dir).state());
+    let id = start(&session, &bridge);
+    state(&session, SessionState::Running).await;
+    session
+        .live(LiveArgs {
+            session_id: id,
+            action: LiveAction::Cue {
+                scene_id: effects::Scene::Unison.id().into(),
+                when: CueWhen::Now,
+            },
+        })
+        .unwrap();
+    let start = wait(|| {
+        let at = origin.load(Ordering::Relaxed);
+        (at != u64::MAX).then_some(at)
+    })
+    .await;
+    let mut locked = [None; TRACKS.len()];
+    let mut frames = 0;
+    let mut wrong = 0;
+    let mut report = 60_000;
+    let mut late = 0;
+    let mut peak_rss = 0;
+    loop {
+        let t = timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let elapsed = t.t_ms.as_u64().unwrap().saturating_sub(start);
+        let i = (elapsed / TRACK_MS) as usize;
+        if i >= TRACKS.len() {
+            break;
+        }
+        let age = elapsed % TRACK_MS;
+        let bpm = t.grid.bpm.and_then(|n| n.as_f64()).unwrap_or_default();
+        if (bpm - TRACKS[i] as f64).abs() <= 0.3 {
+            locked[i].get_or_insert(age);
+        } else if age > 8000 {
+            wrong += 1;
+        }
+        late = late.max(t.scheduler_late_ms.as_u64().unwrap());
+        frames += fixture.frames.lock().unwrap().drain(..).count();
+        if elapsed >= report {
+            peak_rss = peak_rss.max(rss());
+            println!("ms={elapsed} bpm={bpm:.2} lock_ms={locked:?} wrong={wrong} wire={frames} peak_rss={peak_rss} late={late} audio_drops={} frame_drops={}",t.meter.audio_drops,t.frame_drops);
+            report += 60_000;
+        }
+    }
+    assert_eq!(session.stop().await.state, SessionState::Idle);
+    println!("lock_ms={locked:?} wrong={wrong} frames={frames} peak_rss={peak_rss} late={late}");
+    assert!(locked.iter().all(|t| t.is_some_and(|ms| ms <= 8000)));
+    assert_eq!(wrong, 0);
+    assert!(frames > 1800 * 25);
+}
+
 // Millisecond histogram keeps the soak independent of the number of frames.
 #[derive(Default)]
 struct Latencies(BTreeMap<u64, usize>);

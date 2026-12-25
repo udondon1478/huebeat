@@ -96,6 +96,9 @@ export function useControls(console: Console, performing: boolean, scenes: strin
       case 'freeze':
         if (!state.blackout && state.armed) void run('v1_live', { session_id, action: { kind: 'freeze', enabled: !state.freeze } })
         break
+      case 'auto_tempo':
+        void run('v1_live', { session_id, action: { kind: 'tempo_override', bpm: null } })
+        break
       case 'tap':
       case 'mark_downbeat':
       case 'rearm':

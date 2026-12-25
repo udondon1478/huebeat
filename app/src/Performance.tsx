@@ -66,6 +66,7 @@ export function Performance({ console, controls, side, motion, sceneIds, colors,
   const frames = motion && ready && s?.armed && !s.blackout ? (telemetry?.lamps ?? []) : []
   const lamps = s?.area?.lamps
   const grid = telemetry?.grid ?? s?.grid
+  const manual = grid?.source === 'manual'
   const disabled = !canPlay(s)
   const delivery = telemetry?.lamps.some(lamp => lamp.delivery === 'sent_unconfirmed')
   const unknown = telemetry?.lamps.some(lamp => lamp.delivery === 'unknown')
@@ -108,9 +109,12 @@ export function Performance({ console, controls, side, motion, sceneIds, colors,
           </div>
         </Room>
         <section className="beat" aria-label="拍">
-          {grid?.bpm == null
-            ? <div className="bpm unresolved"><small>BPM</small><span>未確定</span></div>
-            : <div className="bpm"><span>{grid.bpm.toFixed(1)}</span><small>BPM</small></div>}
+          <div className={grid?.bpm == null ? 'bpm unresolved' : 'bpm'}>
+            <span>{grid?.bpm?.toFixed(1) ?? '未確定'}</span>
+            <small>BPM<span role="status" className={'tempo-source' + (manual ? ' manual' : '')}>
+              {manual ? '手動' : grid?.source === 'external' ? '外部' : '自動'}
+            </span></small>
+          </div>
           {grid?.beat_in_bar && motion
             ? <div className="beat-cells" aria-label={'第' + grid.beat_in_bar + '拍'}>
               {[1, 2, 3, 4].map(beat => <span key={beat} className={beat === grid.beat_in_bar ? 'on' : ''}>
@@ -124,6 +128,7 @@ export function Performance({ console, controls, side, motion, sceneIds, colors,
             <button disabled={disabled} onClick={() => controls.dispatch({ kind: 'tap' })}>タップ <kbd>T</kbd></button>
             <button disabled={disabled} onClick={() => controls.dispatch({ kind: 'mark_downbeat' })}>1拍目に合わせる <kbd>Y</kbd></button>
             <button onClick={() => controls.dispatch({ kind: 'switch_mode' })}>切替は{controls.mode === 'bar' ? '次の小節' : 'すぐ'} <kbd>U</kbd></button>
+            <button disabled={disabled || !manual} onClick={() => controls.dispatch({ kind: 'auto_tempo' })}>自動に戻す <kbd>I</kbd></button>
           </div>
         </section>
         <section className="scenes" aria-label="シーン · 見本の1小節">

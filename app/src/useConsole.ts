@@ -61,7 +61,7 @@ export function useConsole(transport: Transport) {
           const previous = latestFrame.current
           const received = performance.now()
           latestFrame.current = { frame, received }
-          if (!previous || previous.frame.monitor_id !== frame.monitor_id ||
+          if (!previous || previous.frame.grid.source !== frame.grid.source || previous.frame.monitor_id !== frame.monitor_id ||
               previous.frame.session_id !== frame.session_id || received - previous.received >= 1000) {
             setTelemetry(frame)
           }
