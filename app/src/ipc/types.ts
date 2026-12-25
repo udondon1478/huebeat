@@ -96,7 +96,7 @@ export type Meter = { input_state: AudioState; rms_dbfs: number | null; peak_dbf
   clipping: boolean; energy: Four; audio_drops: number }
 export type Telemetry = { version: 1; seq: number; t_ms: number; session_id: Id | null;
   monitor_id: Id | null; meter: Meter; grid: Grid; lamps: LampFrame[];
-  frame_drops: number; scheduler_late_ms: number; limited: boolean;
+  frame_drops: number; pacing_skips: number; scheduler_late_ms: number; limited: boolean;
   section: 'unknown' | 'build' | 'drop' | 'break'; section_confidence: number }
 export type AnalysisDetail = { version: 1; seq: number; t_ms: number;
   session_id: Id | null; monitor_id: Id | null;

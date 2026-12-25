@@ -567,9 +567,7 @@ impl Session {
                 restore::mark_pending(&mut state.snapshot, Some(pending));
             }
         }
-        if !matches!(cleanup, Ok(Completed { result: Ok(()), .. }))
-            && state.snapshot.restore.is_none()
-        {
+        if !matches!(cleanup, Ok(Completed { result: Ok(()), .. })) {
             state.snapshot.state = SessionState::Faulted;
             let problem = match cleanup {
                 Ok(Completed {
@@ -1287,6 +1285,10 @@ impl Session {
         let mut silence_since: Option<u64> = None;
         let mut submit_failed = false;
         let mut frame_drops = 0_u64;
+        let mut pacing_skips = 0_u64;
+        let mut pending_beats = Vec::new();
+        let mut pending_downbeats = Vec::new();
+        let mut pending_band_hits = Vec::new();
         let mut audio_drops = 0_u64;
         let mut next_output_retry = 0_u64;
         let mut osc = crate::adapters::osc::Output::default();
@@ -1562,9 +1564,18 @@ impl Session {
             let sent_at = self.clock.now_ms();
             let forced_black = mode == FrameMode::ForcedBlack;
             if ready && !forced_black && !ports.sink.can_submit(sent_at) {
-                frame_drops += 1;
+                pacing_skips += 1;
+                pending_beats.append(&mut beat.beats);
+                pending_downbeats.append(&mut beat.downbeats);
+                pending_band_hits.append(&mut beat.band_hits);
                 continue;
             }
+            pending_beats.append(&mut beat.beats);
+            pending_downbeats.append(&mut beat.downbeats);
+            pending_band_hits.append(&mut beat.band_hits);
+            beat.beats = std::mem::take(&mut pending_beats);
+            beat.downbeats = std::mem::take(&mut pending_downbeats);
+            beat.band_hits = std::mem::take(&mut pending_band_hits);
             let mut frame = if forced_black {
                 lamp_frame(lamps, [0.0; 3], None)
             } else {
@@ -1660,7 +1671,11 @@ impl Session {
                 unknown_delivery()
             };
             ports.governor.finish_submission(was_sent(&delivery));
-            if matches!(delivery.delivery, core_types::Delivery::Unknown) {
+            if was_sent(&delivery) {
+                tick.reset_at(time::Instant::now() + TICK);
+            } else if delivery.delivery == core_types::Delivery::NotSent {
+                pacing_skips += 1;
+            } else if submit_failed {
                 frame_drops += 1;
             }
             #[cfg(test)]
@@ -1733,6 +1748,7 @@ impl Session {
                 },
                 lamps: wire_lamps,
                 frame_drops: frame_drops.into(),
+                pacing_skips: pacing_skips.into(),
                 scheduler_late_ms: late.into(),
                 limited: governed.general_limited || governed.red_limited,
                 section: TelemetrySection::Unknown,

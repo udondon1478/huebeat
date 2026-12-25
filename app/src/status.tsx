@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { Fault, Snapshot } from './ipc/types'
 import type { Console } from './useConsole'
 
@@ -30,7 +31,7 @@ export function Faults({ console }: { console: Console }) {
   const unique = new Map(faults.map(fault => [[fault.code, fault.message, ...fault.lamp_ids].join('|'), fault]))
   if (!unique.size) return null
   return <ul className="faults" aria-live="polite">{[...unique].map(([key, fault]) =>
-    <li key={key}><strong>{faultNames[fault.code]}</strong> <small>{nextSteps[fault.code] ?? fault.message}</small></li>)}</ul>
+    <li key={key}><strong>{faultNames[fault.code]}</strong> <small>{/[ぁ-んァ-ヶ一-龯]/.test(fault.message) && nextSteps[fault.code] ? `${fault.message} ` : ''}{nextSteps[fault.code] ?? fault.message}</small></li>)}</ul>
 }
 
 export function audioStatus(snapshot?: Snapshot) {
@@ -57,6 +58,7 @@ export function outputStatus(snapshot?: Snapshot) {
 }
 
 export function RestorePanel({ console }: { console: Console }) {
+  const [confirmation, setConfirmation] = useState<string>()
   const restore = console.snapshot?.restore
   if (!restore) return null
   return <section className="restore">
@@ -68,5 +70,10 @@ export function RestorePanel({ console }: { console: Console }) {
       button.disabled = true
       void console.run('v1_restore', { restore_id: restore.id, action: 'retry' }).finally(() => { button.disabled = false })
     }}>復元を再試行</button>
+    {confirmation === restore.id ? <>
+      <p>未復元の照明は現在の状態に残り、この記録からの再試行はできなくなります。</p>
+      <button onClick={() => void console.run('v1_restore', { restore_id: restore.id, action: 'dismiss' })}>了承して閉じる</button>
+      <button onClick={() => setConfirmation(undefined)}>取消</button>
+    </> : <button onClick={() => setConfirmation(restore.id)}>未復元を了承して閉じる</button>}
   </section>
 }

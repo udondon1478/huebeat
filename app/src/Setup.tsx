@@ -31,6 +31,7 @@ export function Setup({ console, side, perform }: {
   const [ip, setIp] = useState('')
   const [addressOpen, setAddressOpen] = useState(false)
   const [moveBridge, setMoveBridge] = useState(false)
+  const [forgetBridge, setForgetBridge] = useState<string>()
   const [trust, setTrust] = useState<Trust>()
   const [trustBridge, setTrustBridge] = useState<string>()
   const [accepted, setAccepted] = useState(false)
@@ -342,6 +343,21 @@ export function Setup({ console, side, perform }: {
                 if (value) setBridges(list => list.map(item => item.bridge.id === value.bridge.id ? value : item))
               })}>接続を確認</button>}
           </div>
+          {selectedBridge && (forgetBridge === bridgeId ? <div role="group" aria-label="登録削除の確認">
+            <p>保存済みの登録を削除します。再接続にはペアリングが必要です。</p>
+            <button disabled={locked} onClick={async () => {
+              const result = await transport.call('v1_forget_bridge', { bridge_id: bridgeId })
+              report('v1_forget_bridge', result.ok ? undefined : result.error)
+              if (!result.ok) return
+              setBridges(list => list.filter(item => item.bridge.id !== bridgeId))
+              setBridgeSelection('')
+              setAreas([])
+              setArea(undefined)
+              setForgetBridge(undefined)
+              if (output?.kind === 'hue' && output.bridge_id === bridgeId) await save({ target: null })
+            }}>確認して登録を削除</button>
+            <button onClick={() => setForgetBridge(undefined)}>取消</button>
+          </div> : <button disabled={locked} onClick={() => setForgetBridge(bridgeId)}>登録を削除</button>)}
           {discoverDone && !discoveries.length && <p>ブリッジが見つかりませんでした。</p>}
           {discoveries.map(item => <button className={nextStep === 1 && !addressOpen ? 'next-control' : undefined} key={item.ip} disabled={locked} onClick={() => {
             setIp(item.ip)

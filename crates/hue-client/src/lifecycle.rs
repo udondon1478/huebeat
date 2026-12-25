@@ -362,7 +362,17 @@ impl AreaLease {
             save(self.journal())?;
             return Ok(Vec::new());
         }
-        let status = bounded(deadline, clip.status(&self.area)).await?;
+        let mut status = bounded(deadline, clip.status(&self.area)).await?;
+        if self.phase == Phase::StartIssued && !self.ever_owned {
+            let quiet_until = Instant::now() + Duration::from_secs(3);
+            while status == AreaStatus::Inactive && Instant::now() < quiet_until {
+                bounded(deadline, async {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    Ok(())
+                }).await?;
+                status = bounded(deadline, clip.status(&self.area)).await?;
+            }
+        }
         if self.phase != Phase::Released && self.owns(status.clone()) {
             // A lost STOP response may still have released the area.
             let result = bounded(deadline, clip.action(&self.area, false)).await;
@@ -371,11 +381,6 @@ impl AreaLease {
             let _ = result;
         } else {
             require_inactive(status)?;
-            if self.phase == Phase::StartIssued && !self.ever_owned {
-                // No observed ownership. Retain the ambiguous start for a
-                // later reconciliation rather than assuming it never arrived.
-                return Err(HueError::Bridge("start outcome is unresolved".into()));
-            }
             self.phase = Phase::Released;
         }
         save(self.journal())?;

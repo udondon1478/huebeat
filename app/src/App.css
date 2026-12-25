@@ -62,6 +62,8 @@ small { font-size: .85em; }
   grid-template-rows: minmax(234px, 1fr) auto minmax(232px, 30dvh) auto auto;
 }
 .room {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
   position: relative;
   min-width: 0;
   overflow: hidden;
@@ -69,7 +71,8 @@ small { font-size: .85em; }
   background: #000;
   border-radius: 2px;
 }
-.room::after { content: ''; position: absolute; inset: auto 0 11% 0; border-top: 1px solid #363636; z-index: -2; }
+.room-lamps { position: relative; grid-row: 2; overflow: clip; }
+.room-lamps::after { content: ''; position: absolute; inset: auto 0 11% 0; border-top: 1px solid #363636; pointer-events: none; }
 .room.interrupted { background: repeating-linear-gradient(132deg, #111 0 8px, #242424 8px 10px); }
 .room-copy { position: relative; z-index: 2; padding: 15px 20px; pointer-events: none; text-shadow: 0 2px 4px #000; }
 .room-copy button { pointer-events: auto; margin-top: 8px; }

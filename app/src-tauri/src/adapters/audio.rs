@@ -182,6 +182,7 @@ impl MonitorSlot {
                         },
                         lamps: Vec::new(),
                         frame_drops: 0.into(),
+                        pacing_skips: 0.into(),
                         scheduler_late_ms: 0.into(),
                         limited: false,
                         section: TelemetrySection::Unknown,

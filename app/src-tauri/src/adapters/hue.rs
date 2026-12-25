@@ -324,30 +324,30 @@ impl Service {
             entry.bridge.id == id
                 || entry.bridge.ip == ip
                 || entry.hardware_id.as_deref() == Some(hardware.as_str())
-        }) || self.legacy()?.is_some_and(|(_, legacy, _)| legacy.ip == ip)
-        {
+        }) || self.legacy().ok().flatten().is_some_and(|(_, legacy, _)| legacy.ip == ip) {
             return Err(failure(
                 FaultCode::TrustRequired,
                 "Use certificate confirmation for a saved bridge",
             ));
         }
         let mut keys = self.vault()?;
-        if keys.get(&id).map_err(|_| credential_fault())?.is_some() {
-            return Err(credential_fault());
-        }
+        let previous = keys.get(&id).map_err(|_| credential_fault())?;
         let value = hue_client::pair_trusted(trust, "huebeat#desktop")
             .await
             .map_err(wire_error)?;
-        keys.put(&id, value.clone())
-            .map_err(|_| credential_fault())?;
         let result = (|| {
+            keys.put(&id, value.clone()).map_err(|_| credential_fault())?;
             if keys.get(&id).map_err(|_| credential_fault())?.as_ref() != Some(&value) {
                 return Err(credential_fault());
             }
             self.upsert(id.clone(), trust, hardware.clone())
         })();
         if result.is_err() {
-            let _ = keys.remove(&id);
+            if let Some(previous) = previous {
+                keys.put(&id, previous).map_err(|_| credential_fault())?;
+            } else {
+                keys.remove(&id).map_err(|_| credential_fault())?;
+            }
         } else {
             self.known.lock().unwrap().probes.remove(probe_id);
         }
@@ -361,7 +361,7 @@ impl Service {
         let ip = trust.endpoint.ip().to_string();
         let saved = self.known.lock().unwrap().entries.get(id).cloned();
         let legacy = self
-            .legacy()?
+            .legacy().ok().flatten()
             .filter(|(_, bridge, _)| bridge_id(&bridge.ip) == id);
         if saved.is_none() && legacy.as_ref().is_none_or(|(_, bridge, _)| bridge.ip != ip) {
             return Err(failure(
@@ -757,7 +757,7 @@ impl Service {
                     })
                     .collect())
             }
-            Err(_) => Err(port_error("Bridge restoration is unresolved")),
+            Err(error) => Err(port_fault(wire_error(error))),
         }
     }
 
@@ -834,6 +834,17 @@ fn wire_error(error: HueError) -> Fault {
             FaultCode::AreaMissing,
             "The requested bridge resource was not found",
         ),
+        HueError::HttpStatus(status) => failure(
+            FaultCode::BridgeUnavailable,
+            &format!("ブリッジが HTTP {} を返しました。", status.as_u16()),
+        ),
+        HueError::Transport => failure(FaultCode::BridgeUnavailable, "ブリッジから応答を確認できませんでした。"),
+        HueError::Bridge(ref message) if message == "entertainment area occupied" =>
+            failure(FaultCode::AreaBusy, "エリアは別の配信が使用中です。"),
+        HueError::Bridge(ref message) if message == "entertainment area missing" =>
+            failure(FaultCode::AreaMissing, "エリアが見つかりません。"),
+        HueError::Bridge(ref message) if message == "CLIP did not confirm stream ownership" =>
+            failure(FaultCode::BridgeUnavailable, "開始要求後に配信の所有を確認できませんでした。"),
         _ => failure(FaultCode::BridgeUnavailable, "The bridge request failed"),
     }
 }

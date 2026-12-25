@@ -596,7 +596,7 @@
           "last_sent_at_ms": 480
         }
       ],
-      "frame_drops": 0,
+      "frame_drops": 0, "pacing_skips": 0,
       "scheduler_late_ms": 0,
       "limited": false,
       "section": "unknown",

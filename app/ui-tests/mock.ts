@@ -240,7 +240,7 @@ export function mockTransport(scenario: string, ticking: boolean, recordCalls = 
           channels: [{ channel_id: lamp.channels[0], rgb: state.blackout || !identified ? [0, 0, 0] :
             multiply(state.hold ? [255, 255, 255] : hex(lampTints[index]), state.master * (scenario === 'silent' ? .2 : 1)) }] }
       }),
-      frame_drops: 0, scheduler_late_ms: 0, limited: false, section: 'unknown', section_confidence: 0,
+      frame_drops: 0, pacing_skips: 0, scheduler_late_ms: 0, limited: false, section: 'unknown', section_confidence: 0,
     })
     if (monitor && detail && telemetrySeq % 2 === 0) emit('huebeat:v1:analysis_detail', {
       version: 1, seq: telemetrySeq, t_ms: now(), session_id: null, monitor_id: monitor.id,

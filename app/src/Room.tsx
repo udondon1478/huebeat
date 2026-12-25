@@ -19,6 +19,8 @@ export function Room({ lamps, frames, selected, onSelect, onMove, children, inte
   }
 
   return <section aria-label="部屋の正面図" className={'room' + (interrupted ? ' interrupted' : '')}>
+    {children}
+    <div className="room-lamps">
     {lamps.map(lamp => {
       const position = lampPosition(lamp)
       if (!position) return null
@@ -38,6 +40,6 @@ export function Room({ lamps, frames, selected, onSelect, onMove, children, inte
             onPointerMove={event => drag(event, lamp)}><span>{lamp.name}</span></button>
         : <span key={lamp.id} data-lamp-id={lamp.id} style={style} className={className} aria-hidden="true"/>
     })}
-    {children}
+    </div>
   </section>
 }

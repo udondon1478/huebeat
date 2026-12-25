@@ -28,6 +28,102 @@ const BRIDGE_ID: &str = "001788fffeabcdef";
 const APP_KEY: &str = "fixture-secret-application-key";
 const CLIENT_KEY: &str = "000102030405060708090a0b0c0d0e0f";
 
+#[tokio::test]
+async fn pairing_replaces_orphaned_fixture_key_with_corrupt_legacy_file() {
+    let fixture = Fixture::new().await;
+    let id = fixture.register_legacy().await;
+    fs::write(fixture.service.registry_path(), b"{broken").unwrap();
+    let legacy = crate::config::config_path(&fixture.dir);
+    fs::write(&legacy, b"bridge = [broken").unwrap();
+    let mut reopened = Service::new(fixture.dir.clone(), fixture.clock.clone());
+    reopened.fixture_keys = fixture.service.fixture_keys.clone();
+    reopened.repair_registry().unwrap();
+    let trust = reopened.probe_endpoint(fixture.endpoint).await.unwrap();
+    assert_eq!(reopened.pair(&trust.probe_id, &trust.fingerprint_sha256).await.unwrap().id, id);
+    assert_eq!(reopened.vault().unwrap().get(&id).unwrap().unwrap().application_key, "replacement-fixture-key");
+    assert_eq!(fs::read(legacy).unwrap(), b"bridge = [broken");
+    for file in fs::read_dir(&fixture.dir).unwrap().flatten() {
+        if file.file_name().to_string_lossy().contains(".corrupt-") {
+            fs::remove_file(file.path()).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn initial_server_error_restores_after_continuous_inactivity() {
+    let fixture = Fixture::new().await;
+    let bridge = fixture.register_legacy().await;
+    let session = fixture.session();
+    fixture.clip.next_start_status.store(502, Ordering::Relaxed);
+    start(&session, &bridge);
+    let after = state(&session, SessionState::Faulted).await;
+    assert!(after.restore.is_none(), "{after:?}");
+    assert_eq!(fixture.clip.starts.load(Ordering::Relaxed), 0);
+    assert_eq!(fixture.clip.stops.load(Ordering::Relaxed), 0);
+    assert_eq!(fixture.clip.restored.lock().unwrap().len(), 3);
+    start(&session, &bridge);
+    state(&session, SessionState::Running).await;
+    session.stop().await;
+}
+
+#[derive(Default)]
+struct WirePulses {
+    low: Option<f32>,
+    high: f32,
+    rising: bool,
+    count: u64,
+}
+
+impl WirePulses {
+    fn observe(&mut self, packet: &[u8]) {
+        let level = packet[53..59].chunks_exact(2)
+            .map(|value| linear(u16::from_be_bytes([value[0], value[1]])))
+            .fold(0.0, f32::max);
+        if self.rising {
+            self.high = self.high.max(level);
+            if level < self.high - 0.04 {
+                self.rising = false;
+                self.low = Some(level);
+            }
+        } else {
+            let low = self.low.map_or(level, |low| low.min(level));
+            self.low = Some(low);
+            if level > low + 0.04 {
+                self.rising = true;
+                self.high = level;
+                self.count += 1;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn unison_sends_sixty_pulses_in_thirty_seconds() {
+    let fixture = Fixture::new().await;
+    let bridge = fixture.register_legacy().await;
+    let session = fixture.session();
+    let id = start(&session, &bridge);
+    state(&session, SessionState::Running).await;
+    session.live(LiveArgs { session_id: id, action: LiveAction::Cue {
+        scene_id: effects::Scene::Unison.id().into(), when: CueWhen::Now,
+    }}).unwrap();
+    sleep(Duration::from_secs(8)).await;
+    let from = fixture.clock.now_ms();
+    let until = from + 30_000;
+    let mut pulses = WirePulses::default();
+    while fixture.clock.now_ms() < until + 60 {
+        sleep(Duration::from_millis(200)).await;
+        for (at, packet) in fixture.frames.lock().unwrap().drain(..) {
+            if at >= from.saturating_sub(400) && at < until {
+                pulses.observe(&packet);
+            }
+            if at < from { pulses.count = 0; }
+        }
+    }
+    session.stop().await;
+    assert_eq!(pulses.count, 60);
+}
+
 struct FixtureClock {
     start: Instant,
     offset: AtomicU64,
@@ -432,9 +528,15 @@ async fn stage2_soak() {
     let runtime = tokio::runtime::Handle::current().metrics();
     let initial_tasks = runtime.num_alive_tasks();
     let initial_rss = rss();
-    start(&session, &bridge);
+    let id = start(&session, &bridge);
     state(&session, SessionState::Running).await;
+    session.live(LiveArgs { session_id: id, action: LiveAction::Cue {
+        scene_id: effects::Scene::Unison.id().into(), when: CueWhen::Now,
+    }}).unwrap();
     let began = Instant::now();
+    let wire_start = fixture.clock.now_ms() + 8_000;
+    let wire_end = wire_start + seconds * 1_000;
+    let mut pulses = WirePulses::default();
     let mut samples = Vec::new();
     let mut wire_samples = Vec::new();
     let mut capture_by_sequence = BTreeMap::new();
@@ -445,9 +547,10 @@ async fn stage2_soak() {
     let mut wire_frames = 0;
     let mut wire_high_water = 0;
     let mut frame_drops = 0;
+    let mut pacing_skips = 0;
     let mut audio_drops = 0;
     let mut worst_scheduler_late = 0;
-    while began.elapsed() < Duration::from_secs(seconds) {
+    while fixture.clock.now_ms() < wire_end + 60 {
         sleep(Duration::from_millis(250)).await;
         high_water = high_water.max(telemetry.len());
         while let Ok(event) = telemetry.try_recv() {
@@ -461,6 +564,7 @@ async fn stage2_soak() {
                 }
                 Event::Telemetry(telemetry) => {
                     frame_drops = telemetry.frame_drops.as_u64().unwrap_or_default();
+                    pacing_skips = telemetry.pacing_skips.as_u64().unwrap_or_default();
                     audio_drops = telemetry.meter.audio_drops.as_u64().unwrap_or_default();
                     worst_scheduler_late = worst_scheduler_late
                         .max(telemetry.scheduler_late_ms.as_u64().unwrap_or_default());
@@ -472,6 +576,8 @@ async fn stage2_soak() {
         wire_high_water = wire_high_water.max(frames.len());
         wire_frames += frames.len();
         for (at, bytes) in frames.drain(..) {
+            if at < wire_end { pulses.observe(&bytes); }
+            if at < wire_start { pulses.count = 0; }
             arrival_by_sequence.insert(bytes[11], at);
         }
         capture_by_sequence.retain(|sequence, sample| {
@@ -492,6 +598,8 @@ async fn stage2_soak() {
     let end_tasks = runtime.num_alive_tasks();
     let latency = summarize(&mut samples);
     let wire_latency = summarize(&mut wire_samples);
+    println!("wire_pulses={} expected={} pacing_skips={pacing_skips}", pulses.count, seconds * 2);
+    assert_eq!(pulses.count, seconds * 2);
     println!("elapsed_seconds={:.2} rss_bytes_start_peak_end=[{initial_rss},{peak_rss},{end_rss}] diagnostic_queue_peak={high_water} receiver_queue_peak={wire_high_water} diagnostic_drops={} audio_drops={audio_drops} frame_drops={frame_drops} wire_frames={wire_frames} scheduler_max_late_ms={worst_scheduler_late} capture_to_dtls_submit_p50_p95_p99_ms={latency:?} capture_to_receiver_p50_p95_p99_ms={wire_latency:?} tasks_before_start_after_stop=[{initial_tasks},{end_tasks}]", began.elapsed().as_secs_f64(), drops.load(Ordering::Relaxed));
     assert!(wire_frames > 0 && wire_latency[1] <= 100);
     assert_eq!(drops.load(Ordering::Relaxed), 0);
@@ -977,6 +1085,7 @@ async fn request(
     let mut status = 200;
     let response = match (method, path) {
         ("GET", "/") | ("GET", "/auth/v2") => json!({}),
+        ("POST", "/api") => json!([{"success":{"username":"replacement-fixture-key","clientkey":CLIENT_KEY}}]),
         ("GET", "/api/config") => {
             assert!(!header.contains(APP_KEY), "hardware identity must be requested without credentials");
             json!({"bridgeid": BRIDGE_ID})
