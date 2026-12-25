@@ -113,6 +113,23 @@ async fn initial_server_error_restores_after_continuous_inactivity() {
     session.stop().await;
 }
 
+#[tokio::test]
+async fn late_initial_start_is_stopped_before_restoration() {
+    let fixture = Fixture::new().await;
+    let bridge = fixture.register_legacy().await;
+    let session = fixture.session();
+    fixture
+        .clip
+        .initial_start_delay_ms
+        .store(2_600, Ordering::Relaxed);
+    start(&session, &bridge);
+    let after = state(&session, SessionState::Faulted).await;
+    assert!(after.restore.is_none(), "{after:?}");
+    assert_eq!(fixture.clip.starts.load(Ordering::Relaxed), 1);
+    assert_eq!(fixture.clip.stops.load(Ordering::Relaxed), 1);
+    assert_eq!(fixture.clip.restored.lock().unwrap().len(), 3);
+}
+
 #[derive(Default)]
 struct WirePulses {
     low: Option<f32>,
@@ -241,6 +258,7 @@ struct MockClip {
     warn_restore: AtomicBool,
     request_delay_ms: AtomicU64,
     transition_delay_ms: AtomicU64,
+    initial_start_delay_ms: AtomicU64,
     next_start_status: AtomicU64,
     drop_dtls: AtomicBool,
     owner: Mutex<Option<String>>,
@@ -1253,7 +1271,12 @@ async fn request(
             if path == format!("/clip/v2/resource/entertainment_configuration/{AREA}") =>
         {
             let mut owner = fixture.owner.lock().unwrap();
-            let delay = fixture.transition_delay_ms.load(Ordering::Relaxed);
+            let delay = fixture.transition_delay_ms.load(Ordering::Relaxed)
+                + if body["action"] == "start" {
+                    fixture.initial_start_delay_ms.swap(0, Ordering::Relaxed)
+                } else {
+                    0
+                };
             let authorize = |desired: Option<String>| {
                 let fixture = fixture.clone();
                 tokio::spawn(async move {
