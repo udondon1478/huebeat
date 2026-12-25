@@ -223,6 +223,13 @@ pub enum Event {
     Analysis(AnalysisDetail),
     #[cfg(test)]
     FrameTiming {
+        now: u64,
+        late: u64,
+        click: Option<u64>,
+        detected: Option<u64>,
+        rendered: Option<u64>,
+        levels: [f32; 2],
+        limited: bool,
         sample_ms: Option<u64>,
         sent_ms: u64,
     },
@@ -1338,13 +1345,15 @@ impl Session {
             let mut samples = 0;
             #[cfg(test)]
             let mut sample_at_ms = None;
+            #[cfg(test)]
+            let mut click = None;
             let mut beat = BeatUpdate {
                 grid: ports.beat.snapshot(now),
                 beats: Vec::new(),
                 downbeats: Vec::new(),
                 band_hits: Vec::new(),
             };
-            for _ in 0..if capture.is_some() { 8 } else { 0 } {
+            for index in 0..if capture.is_some() { 8 } else { 0 } {
                 let block = capture.as_mut().unwrap().read(now);
                 match &block {
                     AudioRead::Block(_) => {
@@ -1358,7 +1367,10 @@ impl Session {
                     AudioRead::Lost { .. } => audio = AudioState::Lost,
                     AudioRead::Pending => {}
                 }
-                if block == AudioRead::Pending {
+                // A locked grid can have a cue due between two capture callbacks.
+                // Poll it once even on an empty queue, without inventing samples.
+                let pending = block == AudioRead::Pending;
+                if pending && index > 0 {
                     break;
                 }
                 let lost = matches!(block, AudioRead::Lost { .. });
@@ -1371,6 +1383,9 @@ impl Session {
                     #[cfg(test)]
                     {
                         sample_at_ms = Some(block.captured_at_ms);
+                        if block.interleaved.first().is_some_and(|v| *v > 0.5) {
+                            click = sample_at_ms;
+                        }
                     }
                     audio_drops = block.dropped_blocks;
                 }
@@ -1378,7 +1393,7 @@ impl Session {
                 beat.beats.append(&mut update.beats);
                 beat.downbeats.append(&mut update.downbeats);
                 beat.band_hits.append(&mut update.band_hits);
-                if lost {
+                if lost || pending {
                     break;
                 }
             }
@@ -1562,6 +1577,8 @@ impl Session {
                 )
             };
             let sent_at = self.clock.now_ms();
+            #[cfg(test)]
+            let detected = beat.beats.first().copied();
             let forced_black = mode == FrameMode::ForcedBlack;
             if ready && !forced_black && !ports.sink.can_submit(sent_at) {
                 pacing_skips += 1;
@@ -1643,6 +1660,14 @@ impl Session {
             for channel in &mut frame.channels {
                 channel.rgb = channel.rgb.map(|value| value * scale);
             }
+            #[cfg(test)]
+            let level = |f: &LightFrame| {
+                f.channels
+                    .first()
+                    .map_or(0.0, |c| c.rgb.into_iter().fold(0.0, f32::max))
+            };
+            #[cfg(test)]
+            let raw = level(&frame);
             let mut governed = ports.governor.apply(sent_at, &policy, mode, frame);
             if mode == FrameMode::ForcedBlack {
                 governed.frame = governed.frame.black();
@@ -1685,6 +1710,13 @@ impl Session {
                 core_types::Delivery::SentUnconfirmed | core_types::Delivery::Simulated
             ) {
                 (self.emit)(Event::FrameTiming {
+                    now,
+                    late,
+                    click,
+                    detected,
+                    rendered: beat.beats.first().copied(),
+                    levels: [raw, level(&governed.frame)],
+                    limited: governed.general_limited || governed.red_limited,
                     sample_ms: sample_at_ms,
                     sent_ms: self.clock.now_ms(),
                 });

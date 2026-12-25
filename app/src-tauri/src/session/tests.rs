@@ -26,6 +26,68 @@ fn start_args() -> StartArgs {
 }
 
 #[tokio::test]
+async fn grid_ticks_between_audio_blocks_but_does_not_replay_stale_beats() {
+    struct Pending;
+    impl AudioSource for Pending {
+        fn open(&mut self, _: &InputSelection, _: &Operation) -> Result<(), PortError> {
+            Ok(())
+        }
+        fn read(&mut self, _: u64) -> Result<AudioRead, PortError> {
+            Ok(AudioRead::Pending)
+        }
+        fn close(&mut self) -> Result<(), PortError> {
+            Ok(())
+        }
+    }
+    let mut adapters = SessionAdapters::simulation();
+    adapters.open = Box::new(|clock, _, _, analyzer| {
+        let mut ports = SessionPorts::simulation(clock);
+        ports.input = Box::new(Pending);
+        ports.beat = Box::new(crate::adapters::audio::beat_clock(analyzer));
+        ports
+            .beat
+            .control(core_types::BeatControl::Override(Some(120.0)), 0)
+            .unwrap();
+        Ok(ports)
+    });
+    let clock = Arc::new(ManualClock::default());
+    let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+    let session = Session::with_adapters(
+        clock.clone(),
+        move |event| {
+            if let Event::FrameTiming { now, rendered, .. } = event {
+                let _ = send.send((now, rendered));
+            }
+        },
+        adapters,
+        None,
+    );
+    session.start(start_args()).unwrap();
+    wait_state(&session, SessionState::Running).await;
+    for (now, expected) in [
+        (500, Some(500)),
+        (520, None),
+        (900, None),
+        (1150, None),
+        (1500, Some(1500)),
+    ] {
+        clock.advance(now - clock.now_ms());
+        let beat = time::timeout(Duration::from_secs(2), async {
+            loop {
+                let (at, beat) = receive.recv().await.unwrap();
+                if at == now {
+                    break beat;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(beat, expected, "at {now} ms");
+    }
+    session.stop().await;
+}
+
+#[tokio::test]
 async fn unselected_line_input_never_constructs_ports() {
     let mut adapters = SessionAdapters::simulation();
     adapters.open = Box::new(|_, _, _, _| panic!("unselected input must not open a device"));

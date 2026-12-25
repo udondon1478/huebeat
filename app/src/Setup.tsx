@@ -216,7 +216,7 @@ export function Setup({ console, side, perform }: {
   return <main className={'setup' + (areaReady ? ' area-ready' : '')}>
     <header className="setup-header">
       <h1>準備</h1>
-      <span>{active ? 'セッション実行中' : canStart ? '演奏を開始できます' : '音声入力とエリアを選んでください'}</span>
+      <span>{active ? 'セッション実行中' : snapshot?.restore ? '演奏を開始できません' : canStart ? '演奏を開始できます' : '音声入力とエリアを選んでください'}</span>
       <button onClick={() => {
         if (console.monitor) void monitorInput(null)
         perform()
@@ -228,12 +228,13 @@ export function Setup({ console, side, perform }: {
     <nav className="setup-progress" aria-label="準備の手順">
       <ol>{setupSteps.map(([id, label], index) => <li key={id}>
         <a href={'#' + id} aria-current={index === nextStep ? 'step' : undefined}>
-          <span>{index + 1}</span> {simulationInput && index === 2 ? '出力先' : label}<small>{index === nextStep ? '次へ'
+          <span>{index + 1}</span> {simulationInput && index === 2 ? '出力先' : label}<small>{index === 4 && snapshot?.restore ? '保留' : index === nextStep ? '次へ'
             : simulationInput && (index === 1 || index === 3) ? '省略'
             : index < nextStep ? '準備済み' : '未完了'}</small>
         </a>
       </li>)}</ol>
       <p>{active ? 'セッションを停止すると準備を変更できます。'
+        : snapshot?.restore ? '照明の復元を再試行するか、未復元を了承して閉じてください。'
         : simulationInput && nextStep === 2 ? '模擬出力を選びます。' : nextInstructions[nextStep]}</p>
     </nav>
     <Faults console={console}/>

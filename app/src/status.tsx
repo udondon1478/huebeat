@@ -28,6 +28,7 @@ const nextSteps: Partial<Record<Fault['code'], string>> = {
 
 export function Faults({ console }: { console: Console }) {
   const faults = [...(console.snapshot?.faults ?? []), ...Object.values(console.faults)]
+    .filter(fault => !console.snapshot?.restore || fault.code !== 'restore_pending')
   const unique = new Map(faults.map(fault => [[fault.code, fault.message, ...fault.lamp_ids].join('|'), fault]))
   if (!unique.size) return null
   return <ul className="faults" aria-live="polite">{[...unique].map(([key, fault]) =>

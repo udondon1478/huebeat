@@ -583,6 +583,31 @@ async fn wire_flash_budget_and_blackout_latency() {
     assert_eq!(session.stop().await.state, SessionState::Idle);
 }
 
+// Millisecond histogram keeps the soak independent of the number of frames.
+#[derive(Default)]
+struct Latencies(BTreeMap<u64, usize>);
+
+impl Latencies {
+    fn push(&mut self, ms: u64) {
+        *self.0.entry(ms).or_default() += 1;
+    }
+
+    fn percentiles(&self) -> [u64; 3] {
+        let n = self.0.values().sum::<usize>();
+        assert!(n > 0);
+        [50, 95, 99].map(|p| {
+            let mut rank = (n * p).div_ceil(100);
+            for (&ms, &count) in &self.0 {
+                if rank <= count {
+                    return ms;
+                }
+                rank -= count;
+            }
+            unreachable!()
+        })
+    }
+}
+
 #[cfg(windows)]
 fn rss() -> usize {
     use windows::Win32::System::{
@@ -625,7 +650,26 @@ async fn stage2_soak() {
     let (publish, mut telemetry) = tokio::sync::mpsc::channel(128);
     let drops = Arc::new(AtomicU64::new(0));
     let diagnostics_drops = drops.clone();
+    // Pause only the session task, leaving input capture and DTLS reception live.
+    let stall = std::env::var("HUEBEAT_STALL_PHASE_MS")
+        .ok()
+        .map(|s| s.parse::<u64>().unwrap());
+    let origin = Arc::new(AtomicU64::new(u64::MAX));
+    let first_click = origin.clone();
+    let injected = AtomicBool::new(false);
     let session = fixture.session_with(move |event| {
+        if let Event::FrameTiming { now, click, .. } = &event {
+            if let Some(at) = click {
+                origin.fetch_min(*at, Ordering::Relaxed);
+            }
+            let start = origin.load(Ordering::Relaxed);
+            if stall.is_some_and(|phase| start != u64::MAX && *now >= start + 9000 + phase)
+                && !injected.swap(true, Ordering::Relaxed)
+            {
+                println!("inject at={now} origin={start}");
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
         if matches!(event, Event::FrameTiming { .. } | Event::Telemetry(_))
             && publish.try_send(event).is_err()
         {
@@ -647,11 +691,21 @@ async fn stage2_soak() {
         })
         .unwrap();
     let began = Instant::now();
-    let wire_start = fixture.clock.now_ms() + 8_000;
+    // Put both edges halfway between clicks, independent of handshake duration.
+    let wire_start = wait(|| {
+        let at = first_click.load(Ordering::Relaxed);
+        (at != u64::MAX).then_some(at)
+    })
+    .await
+        + 8_250;
     let wire_end = wire_start + seconds * 1_000;
     let mut pulses = WirePulses::default();
-    let mut samples = Vec::new();
-    let mut wire_samples = Vec::new();
+    let mut samples = Latencies::default();
+    let mut wire_samples = Latencies::default();
+    let mut next_report = 60;
+    let mut clicks = 0;
+    let mut detections = 0;
+    let mut renders = 0;
     let mut capture_by_sequence = BTreeMap::new();
     let mut arrival_by_sequence = BTreeMap::new();
     let mut next_sequence = 0_u8;
@@ -668,7 +722,26 @@ async fn stage2_soak() {
         high_water = high_water.max(telemetry.len());
         while let Ok(event) = telemetry.try_recv() {
             match event {
-                Event::FrameTiming { sample_ms, sent_ms } => {
+                Event::FrameTiming {
+                    sample_ms,
+                    sent_ms,
+                    now,
+                    late,
+                    click,
+                    detected,
+                    rendered,
+                    levels,
+                    limited,
+                } => {
+                    worst_scheduler_late = worst_scheduler_late.max(late);
+                    if now >= wire_start && now < wire_end {
+                        clicks += usize::from(click.is_some());
+                        detections += usize::from(detected.is_some());
+                        renders += usize::from(rendered.is_some());
+                    }
+                    if click.is_some() || detected.is_some() || rendered.is_some() || late >= 50 {
+                        println!("tick={now} late={late} click={click:?} detected={detected:?} render={rendered:?} raw_governed={levels:?} limited={limited} sent={sent_ms} seq={next_sequence}");
+                    }
                     if let Some(sample_ms) = sample_ms {
                         samples.push(sent_ms.saturating_sub(sample_ms));
                     }
@@ -690,7 +763,11 @@ async fn stage2_soak() {
         wire_frames += frames.len();
         for (at, bytes) in frames.drain(..) {
             if at < wire_end {
+                let before = pulses.count;
                 pulses.observe(at, &bytes);
+                if before != pulses.count {
+                    println!("rise={at} seq={} level={:.3}", bytes[11], pulses.high);
+                }
             }
             if at < wire_start {
                 pulses.count = 0;
@@ -709,14 +786,23 @@ async fn stage2_soak() {
             false
         });
         assert!(arrival_by_sequence.len() < 32 && capture_by_sequence.len() < 32);
-        peak_rss = peak_rss.max(rss());
+        drop(frames);
+        let current = rss();
+        peak_rss = peak_rss.max(current);
+        if began.elapsed().as_secs() >= next_report {
+            println!("seconds={next_report} rss={current} bins=[{},{}] clicks={clicks} detections={detections} renders={renders} rises={}", samples.0.len(), wire_samples.0.len(), pulses.count);
+            next_report += 60;
+        }
     }
     assert_eq!(session.stop().await.state, SessionState::Idle);
     sleep(Duration::from_millis(1_200)).await;
     let end_rss = rss();
     let end_tasks = runtime.num_alive_tasks();
-    let latency = summarize(&mut samples);
-    let wire_latency = summarize(&mut wire_samples);
+    let latency = samples.percentiles();
+    let wire_latency = wire_samples.percentiles();
+    println!(
+        "window={wire_start}..{wire_end} clicks={clicks} detections={detections} renders={renders}"
+    );
     println!(
         "wire_pulses={} expected={} pacing_skips={pacing_skips} beat_gap_min_max_ms=[{:?},{}]",
         pulses.count,
@@ -726,9 +812,9 @@ async fn stage2_soak() {
     );
     println!("elapsed_seconds={:.2} rss_bytes_start_peak_end=[{initial_rss},{peak_rss},{end_rss}] diagnostic_queue_peak={high_water} receiver_queue_peak={wire_high_water} diagnostic_drops={} audio_drops={audio_drops} frame_drops={frame_drops} wire_frames={wire_frames} scheduler_max_late_ms={worst_scheduler_late} capture_to_dtls_submit_p50_p95_p99_ms={latency:?} capture_to_receiver_p50_p95_p99_ms={wire_latency:?} tasks_before_start_after_stop=[{initial_tasks},{end_tasks}]", began.elapsed().as_secs_f64(), drops.load(Ordering::Relaxed));
     assert!(wire_frames > 0 && wire_latency[1] <= 100);
-    // A wall-clock window can straddle one pulse whose peak is delayed by pacing.
-    // Check the intervals too so this tolerance cannot hide a missing beat.
-    assert!(pulses.count.abs_diff(seconds * 2) <= 1);
+    assert_eq!(pulses.count, seconds * 2);
+    assert_eq!(frame_drops, 0);
+    assert_eq!(audio_drops, 0);
     assert!(pulses.shortest_gap_ms.is_some_and(|gap| gap >= 350) && pulses.longest_gap_ms <= 650);
     assert_eq!(drops.load(Ordering::Relaxed), 0);
     assert!(end_tasks <= initial_tasks);

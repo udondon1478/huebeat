@@ -158,6 +158,8 @@ small { font-size: .85em; }
 .blackout[aria-pressed=true] { border-color: #e5e5e5; }
 .faults, .restore { padding: 8px 16px 8px 28px; margin-block: 6px; border: 1px solid var(--edge); background: #222; overflow-wrap: anywhere; }
 .restore ul { padding-inline-start: 1.2em; margin-block: 4px 8px; }
+.setup .restore { display: flex; flex-wrap: wrap; gap: 8px; padding: 16px; margin-block: 20px; }
+.setup .restore > :is(strong, p, ul) { flex-basis: 100%; margin: 0; }
 .demo-flag { padding: 3px 16px; border-bottom: 1px dashed #777; color: var(--muted); font-size: 13px; line-height: 18px; }
 .demo-flag + .performance { min-height: calc(100dvh - 25px); }
 html:has(.setup) { scrollbar-gutter: stable both-edges; }
