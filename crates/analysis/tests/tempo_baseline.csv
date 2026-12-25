@@ -1,0 +1,53 @@
+scenario,e18ef1f_end,48650c2_end,48650c2_false
+16th rolling bass+kick,6,2,0
+2step garage,5,3,0
+3-3-2 bass solo 8bars,0,0,0
+3-3-2 kick (2x per bar),6,9,0
+8th triplet kick/bass,2,1,0
+amen break,12,0,0
+both +30ms 124->124,2,3,0
+both 120->128,12,12,0
+both 122->126,9,12,0
+both 124->124,2,2,0
+both half beat 124->124,12,12,0
+cut 120->128,16,18,0
+cut 126->140,15,18,0
+cut half beat 126->126,18,17,0
+cutK 120->128,18,12,0
+cutK 120->174,18,12,0
+cutK 126->140,18,12,0
+cutK 140->70,0,0,0
+cutK 174->87,3,0,0
+cutK 87->174,6,0,0
+cutK half beat 126->126,18,12,0
+dembow,0,0,0
+dembow tresillo bass only 8bars,3,0,0
+dembow+tresillo bass,6,0,0
+dnb 2step,6,0,0
+dnb 2step+sub,6,0,0
+dotted 8th bass over kick,3,2,0
+dotted 8th bass solo 6bars,2,4,6
+dotted 8th kick run 3bars,3,0,6
+half-time drop kick+snare 16bars,1,0,0
+jersey club kick,0,3,0
+jungle 2bar kick,9,0,0
+kick in/out offbeat gaps,0,3,0
+offbass solo 2bars then kick+bass,4,11,11
+offbass solo 4bars then kick+bass,4,12,12
+offbass solo 8bars then kick only,4,9,12
+offbass solo 8bars then kick+bass,4,12,12
+offbass+kick,4,1,0
+offbeat kick 4bars,0,0,6
+qtr triplet kick 2bars,6,6,3
+shuffle bass solo 8bars,0,4,6
+snare roll build x3,9,0,0
+straight kick control,0,0,0
+swap +30ms 124->124,6,3,0
+swap 120->128,15,18,0
+swap 122->126,8,18,0
+swap 124->124,6,2,0
+swap half beat 124->124,18,17,0
+synco bass solo 8bars,2,4,0
+synco bass+kick,6,3,0
+tom fill + kick 16ths x3,0,0,0
+trap 808,10,0,0

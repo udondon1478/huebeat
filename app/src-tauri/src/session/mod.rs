@@ -28,6 +28,7 @@ use crate::{
 
 const PREPARE_DELAY: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 700 });
 const TICK: Duration = Duration::from_millis(20);
+const SLOW_RENDER: &str = "描画が遅れ、照明に送信できていません。ほかの重い処理を止めてください。";
 
 pub struct SessionPorts {
     pub input: Box<dyn AudioSource>,
@@ -1292,6 +1293,7 @@ impl Session {
         let mut silence_since: Option<u64> = None;
         let mut submit_failed = false;
         let mut frame_drops = 0_u64;
+        let mut consecutive_stale = 0_u64;
         let mut pacing_skips = 0_u64;
         let mut pending_beats = Vec::new();
         let mut pending_downbeats = Vec::new();
@@ -1683,6 +1685,16 @@ impl Session {
                 if !forced_black && sent_at.saturating_sub(render_at) > TICK.as_millis() as u64 {
                     ports.governor.finish_submission(false);
                     frame_drops += 1;
+                    consecutive_stale += 1;
+                    if consecutive_stale == 5 {
+                        let mut state = self.state.lock().unwrap();
+                        state.snapshot.faults.push(fault(
+                            FaultCode::SceneFailed,
+                            FaultSource::Session,
+                            SLOW_RENDER,
+                        ));
+                        self.publish(&mut state);
+                    }
                     continue;
                 }
                 match ports
@@ -1707,6 +1719,12 @@ impl Session {
             };
             ports.governor.finish_submission(was_sent(&delivery));
             if was_sent(&delivery) {
+                if consecutive_stale >= 5 {
+                    let mut state = self.state.lock().unwrap();
+                    state.snapshot.faults.retain(|f| f.message != SLOW_RENDER);
+                    self.publish(&mut state);
+                }
+                consecutive_stale = 0;
                 if freeze_candidate.is_some() {
                     last_frame = freeze_candidate;
                 }

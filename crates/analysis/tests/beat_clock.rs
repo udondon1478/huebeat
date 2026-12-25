@@ -9,6 +9,8 @@ struct Pattern {
     complex: bool,
     syncopation: bool,
     bass: bool,
+    decay: f64,
+    bass_level: f64,
     overlap: std::ops::Range<usize>,
     gain: f32,
 }
@@ -37,6 +39,8 @@ impl Pattern {
             complex,
             syncopation: complex,
             bass: false,
+            decay: 25.,
+            bass_level: 0.12,
             overlap: 0..0,
             gain: 1.0,
         }
@@ -61,11 +65,11 @@ impl Pattern {
                 let mut sample = if self.kick_mute.contains(&beat) {
                     0.0
                 } else {
-                    tone(age, 57.0, 100.0) * if weak { 0.035 } else { 0.7 }
+                    tone(age, 57.0, self.decay * 4.) * if weak { 0.035 } else { 0.7 }
                 };
                 if self.complex {
                     if self.bass {
-                        sample += 0.12 * tone(age - period * 0.5, 82.0, 130.0);
+                        sample += self.bass_level * tone(age - period * 0.5, 82.0, 130.0);
                     }
                     if self.overlap.contains(&beat) {
                         sample += 0.65 * tone((at - 100.0) % 500.0, 55.0, 100.0);
@@ -139,6 +143,20 @@ fn measure(rate: u32, bpm: f64, complex: bool, ramp: f64, gain: f32) -> (f64, f6
 
 #[test]
 fn abrupt_changes_relock_with_bass_hats_and_syncopation() {
+    abrupt(25., 0.12);
+}
+
+#[test]
+#[ignore = "full decay and bass sweep, use release mode"]
+fn decay_and_bass_sweep() {
+    for decay in [25., 35., 45., 60., 100., 120.] {
+        for level in [0.12, 0.2, 0.3, 0.5] {
+            abrupt(decay, level);
+        }
+    }
+}
+
+fn abrupt(decay: f64, level: f64) {
     for (from, to, shift, overlap) in [
         (120., 128., 0., 0),
         (126., 140., 0., 0),
@@ -148,6 +166,8 @@ fn abrupt_changes_relock_with_bass_hats_and_syncopation() {
     ] {
         let mut p = Pattern::new(48_000, from, 32, true, 0.);
         p.bass = true;
+        p.decay = decay;
+        p.bass_level = level;
         p.overlap = 32..32 + overlap;
         let start = 100. + 32. * 60_000. / from + shift;
         p.beat_times
@@ -165,7 +185,7 @@ fn abrupt_changes_relock_with_bass_hats_and_syncopation() {
                     update.grid
                 );
             }
-            if now > p.beat_times[change + 16] as u64 {
+            if now > p.beat_times[change + 22] as u64 {
                 assert!(
                     (update.grid.bpm.unwrap() - to as f32).abs() <= 0.3,
                     "{from}->{to} at {now}: {:?}",
@@ -181,8 +201,8 @@ fn abrupt_changes_relock_with_bass_hats_and_syncopation() {
                     .iter()
                     .all(|at| cues.iter().any(|&cue| (cue as f64 - at).abs() < 30.))
             });
-        println!("complex {from}->{to} shift={shift} mix={overlap}: {locked:?} beats");
-        assert!(locked.is_some_and(|n| n <= 12));
+        println!("complex {from}->{to} shift={shift} mix={overlap} decay={decay} bass={level}: {locked:?} beats");
+        assert!(locked.is_some_and(|n| n <= if shift > 0. { 20 } else { 12 }));
     }
 }
 

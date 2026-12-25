@@ -66,12 +66,21 @@ async fn stale_candidate_is_discarded_but_black_is_sent() {
     session.start(start_args()).unwrap();
     let running = wait_state(&session, SessionState::Running).await;
     time::timeout(Duration::from_secs(2), async {
+        let mut drops = 0;
         while let Some((black, sent)) = rx.recv().await {
             if !black {
                 assert!(!sent, "submitted a stale light frame");
-                break;
+                drops += 1;
+                if drops == 6 {
+                    break;
+                }
             }
         }
+        assert!(session
+            .snapshot()
+            .faults
+            .iter()
+            .any(|f| f.message == SLOW_RENDER));
         session
             .blackout(BlackoutArgs {
                 enabled: true,
@@ -87,6 +96,11 @@ async fn stale_candidate_is_discarded_but_black_is_sent() {
     })
     .await
     .unwrap();
+    assert!(!session
+        .snapshot()
+        .faults
+        .iter()
+        .any(|f| f.message == SLOW_RENDER));
     session.stop().await;
 }
 

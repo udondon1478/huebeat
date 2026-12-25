@@ -38,10 +38,12 @@ struct Onset {
     stages: [f64; 4],
     power: f64,
     count: u32,
-    previous: f64,
+    envelope: [f64; 12],
+    cursor: usize,
+    attack_power: f64,
     level: f64,
     last: Option<f64>,
-    pending: Option<(f64, f64)>,
+    pending: Option<(f64, f64, f64)>,
 }
 
 impl Onset {
@@ -52,6 +54,9 @@ impl Onset {
             *stage += alpha * (value - *stage);
             value = *stage;
         }
+        // The fast component of the attack is stronger for a pitched drum
+        // sweep than a sustained sub at the same bass level.
+        self.attack_power += (self.stages[0] - value).powi(2) + self.stages[1].powi(2);
         self.power += value * value;
         self.count += 1;
         let window = (rate / 500).max(1);
@@ -59,25 +64,38 @@ impl Onset {
             return None;
         }
         let level = (self.power / window as f64).sqrt();
+        let edge = (self.attack_power / window as f64).sqrt();
+        self.attack_power = 0.;
         self.power = 0.0;
         self.count = 0;
         self.level = (self.level * 0.996).max(level);
+        // Compare against a full bass cycle, not the trough immediately
+        // before this sample. A ringing drum cannot retrigger on every crest.
+        let floor = self.envelope.iter().copied().fold(0., f64::max);
         let attack = level > 0.00035_f64.max(self.level * 0.075)
-            && level > self.previous * 1.7
+            && level > floor * 1.3
             && self.last.is_none_or(|last| time - last >= 65.0);
-        self.previous = level;
+        self.envelope[self.cursor] = level;
+        self.cursor = (self.cursor + 1) % self.envelope.len();
         if attack {
             let onset = time - 3.0;
             self.last = Some(onset);
-            self.pending = Some((onset, level));
+            self.pending = Some((onset, level, edge));
         }
         // Measure the bass attack, not just its first threshold crossing.
-        let (at, peak) = self.pending.as_mut()?;
+        let (at, peak, transient) = self.pending.as_mut()?;
         *peak = peak.max(level);
-        if time - *at < 19.0 {
+        if time - *at <= 9. {
+            *transient = transient.max(edge);
+        }
+        if time - *at < 25.0 {
             return None;
         }
-        self.pending.take()
+        // A kick has both an immediate attack in the wider band and a
+        // low-frequency body. Slow subs and bright clicks score less.
+        self.pending
+            .take()
+            .map(|(at, body, attack)| (at, (body * attack).sqrt()))
     }
 }
 
@@ -105,7 +123,7 @@ pub struct AudioBeatClock {
     frame: Option<AnalysisFrame>,
     onset: Onset,
     history: VecDeque<f64>,
-    strong: VecDeque<f64>,
+    strong: VecDeque<(f64, f64)>,
     reference_peak: f64,
     matched: VecDeque<(f64, f64)>,
     detected: Option<Lattice>,
@@ -236,11 +254,21 @@ impl AudioBeatClock {
         }
         // Keep the reference through a break. Weak offbeats must not become
         // the new kick merely because the kick has been absent for a while.
-        let strong = peak >= self.reference_peak * 0.20;
+        let strong = peak >= self.reference_peak * 0.76;
         if strong {
-            self.reference_peak = peak.max(self.reference_peak * 0.94);
-            self.strong.push_back(at);
-            if self.strong.len() > SWITCH_EVENTS {
+            // A competing stream must not gradually lower its own threshold.
+            if self
+                .detected
+                .is_none_or(|g| (g.time(g.index(at).round()) - at).abs() <= 17.)
+            {
+                self.reference_peak = if self.reference_peak == 0. {
+                    peak
+                } else {
+                    self.reference_peak * 0.9 + 0.1 * peak.min(self.reference_peak * 1.25)
+                };
+            }
+            self.strong.push_back((at, peak));
+            if self.strong.len() > ONSET_HISTORY {
                 self.strong.pop_front();
             }
         }
@@ -258,22 +286,30 @@ impl AudioBeatClock {
         };
         // Two strong attacks closer than a playable beat suggest overlapping
         // tracks. Don't pull the fit towards a near miss from the other deck.
+        if !strong {
+            return;
+        }
         let overlap = self
             .strong
             .iter()
             .zip(self.strong.iter().skip(1))
-            .any(|(a, b)| b - a < MIN_PERIOD - 17.0);
+            .rev()
+            .take(SWITCH_EVENTS - 1)
+            .any(|(a, b)| b.0 - a.0 < MIN_PERIOD - 17.0);
         let residual = (grid.time(grid.index(at).round()) - at).abs();
         if (!overlap || residual <= 15.0) && self.match_onset(grid, at) {
             self.fit(grid);
         }
-        if strong && self.strong.len() == SWITCH_EVENTS {
+        if self.strong.len() >= SWITCH_EVENTS {
             self.try_switch(grid);
         }
     }
 
     fn try_switch(&mut self, old: Lattice) {
-        let events = self.strong.make_contiguous();
+        let history = self.strong.make_contiguous();
+        let recent = &history[history.len() - SWITCH_EVENTS..];
+        let times: [f64; SWITCH_EVENTS] = std::array::from_fn(|i| recent[i].0);
+        let events = &times;
         let near = |grid: Lattice, t: f64, tolerance: f64| {
             (grid.time(grid.index(t).round()) - t).abs() <= tolerance
         };
@@ -293,7 +329,35 @@ impl AudioBeatClock {
         {
             return;
         }
-        let events = self.strong.clone();
+        // A displaced kick pattern, dotted rhythm or triplet can be a
+        // temporary fill. Demand more than four bars of consistent evidence
+        // before treating a metrical subdivision as a new song.
+        let ratio = next.period / old.period;
+        if [1., 0.75, 2. / 3., 1.5, 4. / 3.]
+            .iter()
+            .any(|r| (ratio - r).abs() < 0.012)
+        {
+            // The bass left in a breakdown can play these patterns too.
+            // Require a majority of attacks comparable to the previous kick.
+            if recent
+                .iter()
+                .filter(|(_, peak)| *peak >= self.reference_peak * 0.9)
+                .count()
+                <= SWITCH_EVENTS / 2
+            {
+                return;
+            }
+            let mut first = events[0];
+            for &(t, _) in history.iter().rev().skip(SWITCH_EVENTS) {
+                if !near(next, t, 25.) || first - t > next.period * 2.1 {
+                    break;
+                }
+                first = t;
+            }
+            if events[SWITCH_EVENTS - 1] - first < 16.5 * next.period {
+                return;
+            }
+        }
         self.matched.clear();
         self.detected = Some(next);
         if self.manual.is_none() {
@@ -302,7 +366,7 @@ impl AudioBeatClock {
             self.nudge = 0.0;
             self.scale = 1.0;
         }
-        for event in events {
+        for event in times {
             self.match_onset(next, event);
         }
         self.fit(next);
@@ -327,7 +391,9 @@ impl AudioBeatClock {
             self.matched.clear();
         }
         self.matched.push_back((index, at));
-        if self.matched.len() > 10 {
+        // Bound the fit by elapsed beats as well as event count so skipped
+        // weak kicks don't increase lag on a gradual tempo ramp.
+        while self.matched.len() > 5 && index - self.matched[0].0 >= 10. {
             self.matched.pop_front();
         }
         self.last_match = Some(at);

@@ -687,11 +687,16 @@ async fn tempo_change_soak() {
                 for (i, sample) in block.interleaved.iter_mut().enumerate() {
                     let n = (block.first_sample + i as u64) % (TRACK_MS * 48);
                     let age = ((n * bpm) % 2_880_000) as f32 / (48 * bpm) as f32;
-                    *sample = if age < 110. {
-                        0.7 * (age * 0.055 * std::f32::consts::TAU).sin() * (-age / 28.).exp()
-                    } else {
-                        0.
+                    let offbeat = age - 30_000. / bpm as f32;
+                    let tone = |ms: f32, hz: f32, decay: f32| {
+                        if ms < 0. {
+                            return 0.;
+                        }
+                        (ms / 2.).min(1.)
+                            * (ms * hz * 0.001 * std::f32::consts::TAU).sin()
+                            * (-ms / decay).exp()
                     };
+                    *sample = 0.7 * tone(age, 57., 120.) + 0.4 * tone(offbeat, 82., 45.);
                 }
             }
             Ok(read)

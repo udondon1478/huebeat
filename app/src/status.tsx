@@ -32,7 +32,7 @@ export function Faults({ console }: { console: Console }) {
   const unique = new Map(faults.map(fault => [[fault.code, fault.message, ...fault.lamp_ids].join('|'), fault]))
   if (!unique.size) return null
   return <ul className="faults" aria-live="polite">{[...unique].map(([key, fault]) =>
-    <li key={key}><strong>{faultNames[fault.code]}</strong> <small>{/[ぁ-んァ-ヶ一-龯]/.test(fault.message) && nextSteps[fault.code] ? `${fault.message} ` : ''}{nextSteps[fault.code] ?? fault.message}</small></li>)}</ul>
+    <li key={key}><strong>{fault.code === 'scene_failed' && fault.source === 'session' ? '照明の送信待ち' : faultNames[fault.code]}</strong> <small>{/[ぁ-んァ-ヶ一-龯]/.test(fault.message) && nextSteps[fault.code] ? `${fault.message} ` : ''}{nextSteps[fault.code] ?? fault.message}</small></li>)}</ul>
 }
 
 export function audioStatus(snapshot?: Snapshot) {

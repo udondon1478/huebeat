@@ -77,7 +77,8 @@ export function Performance({ console, controls, side, motion, sceneIds, colors,
     : !s?.armed ? status
     : s.hold?.kind === 'white' ? '白を保持中'
     : s.freeze ? 'フリーズ中' : active?.name ?? '演奏'
-  const candidate = pending ? '予約 ' + pending.name + (s?.pending_cue?.due_ms === null ? ' · 位相待ち' : '') : undefined
+  const waitingForBar = s?.pending_cue?.when === 'bar' && s.pending_cue.due_ms === null
+  const candidate = pending ? '予約 ' + pending.name + (waitingForBar ? ' · 1拍目で Y を押してください' : s?.pending_cue?.due_ms === null ? ' · 位相待ち' : '') : undefined
   const nextPalette = console.palettes.find(palette => palette.id === (s?.color.kind === 'scene' ? pending?.palette_id : s?.palette_id))
 
   return <main className="performance">
