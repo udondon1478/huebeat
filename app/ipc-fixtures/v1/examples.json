@@ -1,0 +1,596 @@
+[
+  {
+    "name": "v1_snapshot",
+    "args": {},
+    "result": {
+      "ok": true,
+      "value": {
+        "version": 1,
+        "seq": 0,
+        "t_ms": 0,
+        "session_id": null,
+        "state": "idle",
+        "mode": null,
+        "target": null,
+        "input_state": "off",
+        "output_state": "off",
+        "armed": false,
+        "blackout": false,
+        "freeze": false,
+        "hold": null,
+        "master": 1,
+        "grid": {
+          "source": "audio",
+          "sync": "free",
+          "bpm": null,
+          "confidence": 0,
+          "next_beat_ms": null,
+          "next_bar_ms": null,
+          "beat_in_bar": null,
+          "phase": null,
+          "beats_per_bar": 4
+        },
+        "faults": [],
+        "area": null,
+        "settings_revision": 0,
+        "restore": null,
+        "active_scene_id": null,
+        "pending_cue": null,
+        "transition_until_ms": null,
+        "color": {
+          "kind": "scene"
+        },
+        "genre_id": null,
+        "palette_id": null
+      }
+    }
+  },
+  {
+    "name": "v1_start",
+    "args": {
+      "input": {
+        "kind": "synthetic",
+        "fixture": "click"
+      },
+      "target": {
+        "kind": "sim"
+      }
+    },
+    "result": {
+      "ok": true,
+      "value": {
+        "version": 1,
+        "seq": 1,
+        "t_ms": 100,
+        "session_id": "sim-1",
+        "state": "starting",
+        "mode": {
+          "kind": "show"
+        },
+        "target": {
+          "kind": "sim"
+        },
+        "input_state": "opening",
+        "output_state": "connecting",
+        "armed": false,
+        "blackout": false,
+        "freeze": false,
+        "hold": null,
+        "master": 1,
+        "grid": {
+          "source": "audio",
+          "sync": "free",
+          "bpm": null,
+          "confidence": 0,
+          "next_beat_ms": null,
+          "next_bar_ms": null,
+          "beat_in_bar": null,
+          "phase": null,
+          "beats_per_bar": 4
+        },
+        "faults": [],
+        "area": null,
+        "settings_revision": 0,
+        "restore": null,
+        "active_scene_id": "quiet",
+        "pending_cue": null,
+        "transition_until_ms": null,
+        "color": {
+          "kind": "scene"
+        },
+        "genre_id": null,
+        "palette_id": null
+      }
+    }
+  },
+  {
+    "name": "v1_live",
+    "args": {
+      "session_id": "old",
+      "action": {
+        "kind": "freeze",
+        "enabled": true
+      }
+    },
+    "result": {
+      "ok": false,
+      "error": {
+        "code": "stale_session",
+        "source": "session",
+        "message": "Session changed",
+        "retryable": false,
+        "lamp_ids": []
+      }
+    }
+  },
+  {
+    "name": "v1_stop",
+    "args": {},
+    "result": {
+      "ok": true,
+      "value": {
+        "version": 1,
+        "seq": 8,
+        "t_ms": 800,
+        "session_id": null,
+        "state": "idle",
+        "mode": null,
+        "target": null,
+        "input_state": "off",
+        "output_state": "off",
+        "armed": false,
+        "blackout": true,
+        "freeze": false,
+        "hold": null,
+        "master": 1,
+        "grid": {
+          "source": "audio",
+          "sync": "free",
+          "bpm": null,
+          "confidence": 0,
+          "next_beat_ms": null,
+          "next_bar_ms": null,
+          "beat_in_bar": null,
+          "phase": null,
+          "beats_per_bar": 4
+        },
+        "faults": [],
+        "area": null,
+        "settings_revision": 0,
+        "restore": null,
+        "active_scene_id": null,
+        "pending_cue": null,
+        "transition_until_ms": null,
+        "color": {
+          "kind": "scene"
+        },
+        "genre_id": null,
+        "palette_id": null
+      }
+    }
+  },
+  {
+    "name": "v1_blackout",
+    "args": {
+      "enabled": true,
+      "session_id": "old"
+    },
+    "result": {
+      "ok": true,
+      "value": {
+        "version": 1,
+        "seq": 3,
+        "t_ms": 450,
+        "session_id": "sim-1",
+        "state": "running",
+        "mode": {
+          "kind": "show"
+        },
+        "target": {
+          "kind": "sim"
+        },
+        "input_state": "signal",
+        "output_state": "ready",
+        "armed": true,
+        "blackout": true,
+        "freeze": false,
+        "hold": null,
+        "master": 1,
+        "grid": {
+          "source": "audio",
+          "sync": "locked",
+          "bpm": 120,
+          "confidence": 1,
+          "next_beat_ms": 500,
+          "next_bar_ms": 2000,
+          "beat_in_bar": 1,
+          "phase": 0.8,
+          "beats_per_bar": 4
+        },
+        "faults": [],
+        "area": null,
+        "settings_revision": 0,
+        "restore": null,
+        "active_scene_id": "quiet",
+        "pending_cue": null,
+        "transition_until_ms": null,
+        "color": {
+          "kind": "scene"
+        },
+        "genre_id": null,
+        "palette_id": null
+      }
+    }
+  },
+  {
+    "name": "huebeat:v1:state",
+    "event": {
+      "version": 1,
+      "seq": 0,
+      "t_ms": 0,
+      "session_id": null,
+      "state": "idle",
+      "mode": null,
+      "target": null,
+      "input_state": "off",
+      "output_state": "off",
+      "armed": false,
+      "blackout": false,
+      "freeze": false,
+      "hold": null,
+      "master": 1,
+      "grid": {
+        "source": "audio",
+        "sync": "free",
+        "bpm": null,
+        "confidence": 0,
+        "next_beat_ms": null,
+        "next_bar_ms": null,
+        "beat_in_bar": null,
+        "phase": null,
+        "beats_per_bar": 4
+      },
+      "faults": [],
+      "area": null,
+      "settings_revision": 0,
+      "restore": null,
+      "active_scene_id": null,
+      "pending_cue": null,
+      "transition_until_ms": null,
+      "color": {
+        "kind": "scene"
+      },
+      "genre_id": null,
+      "palette_id": null
+    }
+  },
+  {
+    "name": "huebeat:v1:state",
+    "event": {
+      "version": 1,
+      "seq": 2,
+      "t_ms": 400,
+      "session_id": "sim-1",
+      "state": "running",
+      "mode": {
+        "kind": "show"
+      },
+      "target": {
+        "kind": "sim"
+      },
+      "input_state": "signal",
+      "output_state": "ready",
+      "armed": true,
+      "blackout": false,
+      "freeze": false,
+      "hold": null,
+      "master": 1,
+      "grid": {
+        "source": "audio",
+        "sync": "locked",
+        "bpm": 120,
+        "confidence": 1,
+        "next_beat_ms": 500,
+        "next_bar_ms": 2000,
+        "beat_in_bar": 1,
+        "phase": 0.8,
+        "beats_per_bar": 4
+      },
+      "faults": [],
+      "area": null,
+      "settings_revision": 0,
+      "restore": null,
+      "active_scene_id": "quiet",
+      "pending_cue": null,
+      "transition_until_ms": null,
+      "color": {
+        "kind": "scene"
+      },
+      "genre_id": null,
+      "palette_id": null
+    }
+  },
+  {
+    "name": "huebeat:v1:state",
+    "event": {
+      "version": 1,
+      "seq": 3,
+      "t_ms": 450,
+      "session_id": "sim-1",
+      "state": "running",
+      "mode": {
+        "kind": "show"
+      },
+      "target": {
+        "kind": "sim"
+      },
+      "input_state": "signal",
+      "output_state": "ready",
+      "armed": true,
+      "blackout": true,
+      "freeze": false,
+      "hold": null,
+      "master": 1,
+      "grid": {
+        "source": "audio",
+        "sync": "locked",
+        "bpm": 120,
+        "confidence": 1,
+        "next_beat_ms": 500,
+        "next_bar_ms": 2000,
+        "beat_in_bar": 1,
+        "phase": 0.8,
+        "beats_per_bar": 4
+      },
+      "faults": [],
+      "area": null,
+      "settings_revision": 0,
+      "restore": null,
+      "active_scene_id": "quiet",
+      "pending_cue": null,
+      "transition_until_ms": null,
+      "color": {
+        "kind": "scene"
+      },
+      "genre_id": null,
+      "palette_id": null
+    }
+  },
+  {
+    "name": "huebeat:v1:state",
+    "event": {
+      "version": 1,
+      "seq": 4,
+      "t_ms": 500,
+      "session_id": "sim-1",
+      "state": "running",
+      "mode": {
+        "kind": "show"
+      },
+      "target": {
+        "kind": "sim"
+      },
+      "input_state": "signal",
+      "output_state": "ready",
+      "armed": true,
+      "blackout": false,
+      "freeze": false,
+      "hold": null,
+      "master": 1,
+      "grid": {
+        "source": "audio",
+        "sync": "locked",
+        "bpm": 120,
+        "confidence": 1,
+        "next_beat_ms": 500,
+        "next_bar_ms": 2000,
+        "beat_in_bar": 1,
+        "phase": 0.8,
+        "beats_per_bar": 4
+      },
+      "faults": [],
+      "area": null,
+      "settings_revision": 0,
+      "restore": null,
+      "active_scene_id": "quiet",
+      "pending_cue": {
+        "id": "cue-1",
+        "scene_id": "together",
+        "when": "bar",
+        "due_ms": null
+      },
+      "transition_until_ms": null,
+      "color": {
+        "kind": "scene"
+      },
+      "genre_id": null,
+      "palette_id": null
+    }
+  },
+  {
+    "name": "huebeat:v1:state",
+    "event": {
+      "version": 1,
+      "seq": 5,
+      "t_ms": 560,
+      "session_id": "sim-1",
+      "state": "degraded",
+      "mode": {
+        "kind": "show"
+      },
+      "target": {
+        "kind": "hue",
+        "bridge_id": "bridge",
+        "area_id": "area"
+      },
+      "input_state": "signal",
+      "output_state": "lost",
+      "armed": false,
+      "blackout": false,
+      "freeze": false,
+      "hold": null,
+      "master": 1,
+      "grid": {
+        "source": "audio",
+        "sync": "locked",
+        "bpm": 120,
+        "confidence": 1,
+        "next_beat_ms": 500,
+        "next_bar_ms": 2000,
+        "beat_in_bar": 1,
+        "phase": 0.8,
+        "beats_per_bar": 4
+      },
+      "faults": [
+        {
+          "code": "stream_failed",
+          "source": "hue",
+          "message": "Stream disconnected",
+          "retryable": true,
+          "lamp_ids": []
+        }
+      ],
+      "area": null,
+      "settings_revision": 0,
+      "restore": null,
+      "active_scene_id": "quiet",
+      "pending_cue": null,
+      "transition_until_ms": null,
+      "color": {
+        "kind": "scene"
+      },
+      "genre_id": null,
+      "palette_id": null
+    }
+  },
+  {
+    "name": "huebeat:v1:state",
+    "event": {
+      "version": 1,
+      "seq": 6,
+      "t_ms": 750,
+      "session_id": null,
+      "state": "faulted",
+      "mode": null,
+      "target": null,
+      "input_state": "off",
+      "output_state": "restore_pending",
+      "armed": false,
+      "blackout": false,
+      "freeze": false,
+      "hold": null,
+      "master": 1,
+      "grid": {
+        "source": "audio",
+        "sync": "free",
+        "bpm": null,
+        "confidence": 0,
+        "next_beat_ms": null,
+        "next_bar_ms": null,
+        "beat_in_bar": null,
+        "phase": null,
+        "beats_per_bar": 4
+      },
+      "faults": [
+        {
+          "code": "restore_pending",
+          "source": "hue",
+          "message": "Restoration remains pending",
+          "retryable": true,
+          "lamp_ids": [
+            "lamp1"
+          ]
+        }
+      ],
+      "area": null,
+      "settings_revision": 0,
+      "restore": {
+        "id": "restore-1",
+        "target": {
+          "kind": "hue",
+          "bridge_id": "bridge",
+          "area_id": "area"
+        },
+        "pending": [
+          {
+            "lamp_id": "lamp1",
+            "name": "Floor",
+            "fault": {
+              "code": "restore_pending",
+              "source": "hue",
+              "message": "Restoration remains pending",
+              "retryable": true,
+              "lamp_ids": [
+                "lamp1"
+              ]
+            }
+          }
+        ]
+      },
+      "active_scene_id": null,
+      "pending_cue": null,
+      "transition_until_ms": null,
+      "color": {
+        "kind": "scene"
+      },
+      "genre_id": null,
+      "palette_id": null
+    }
+  },
+  {
+    "name": "huebeat:v1:telemetry",
+    "event": {
+      "version": 1,
+      "seq": 1,
+      "t_ms": 500,
+      "session_id": "sim-1",
+      "monitor_id": null,
+      "meter": {
+        "input_state": "signal",
+        "rms_dbfs": -12.5,
+        "peak_dbfs": -3,
+        "clipping": false,
+        "energy": [
+          1,
+          0,
+          0,
+          0
+        ],
+        "audio_drops": 0
+      },
+      "grid": {
+        "source": "audio",
+        "sync": "locked",
+        "bpm": 120,
+        "confidence": 1,
+        "next_beat_ms": 500,
+        "next_bar_ms": 2000,
+        "beat_in_bar": 1,
+        "phase": 0.8,
+        "beats_per_bar": 4
+      },
+      "lamps": [
+        {
+          "lamp_id": "lamp1",
+          "channels": [
+            {
+              "channel_id": 0,
+              "rgb": [
+                20,
+                48,
+                64
+              ]
+            }
+          ],
+          "delivery": "sent_unconfirmed",
+          "last_sent_at_ms": 480
+        }
+      ],
+      "frame_drops": 0,
+      "scheduler_late_ms": 0,
+      "limited": false,
+      "section": "unknown",
+      "section_confidence": 0
+    }
+  }
+]
