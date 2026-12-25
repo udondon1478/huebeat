@@ -17,6 +17,7 @@ pub struct HueSink {
     connected: Option<Connection>,
     streamer: Option<HueStreamer>,
     monitor: Option<(JoinHandle<()>, watch::Receiver<SinkHealth>)>,
+    lease_lock: Option<fs::File>,
 }
 
 struct Connection {
@@ -37,6 +38,7 @@ impl HueSink {
             connected: None,
             streamer: None,
             monitor: None,
+            lease_lock: None,
         }
     }
 
@@ -44,6 +46,7 @@ impl HueSink {
         if !self.matches(target) {
             return Err(port_error("Output target changed"));
         }
+        self.lease_lock = Some(self.service.lease_lock().map_err(port_fault)?);
         let (entry, clip, credentials) =
             self.service.client(&self.bridge_id).map_err(port_fault)?;
         if self.service.read_journal().map_err(port_fault)?.is_some() {

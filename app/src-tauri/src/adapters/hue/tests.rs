@@ -77,6 +77,7 @@ impl Drop for Fixture {
         for name in [
             "bridges-v1.json",
             "hue-restore-v1.json",
+            "hue-session.lock",
             "config.toml",
             "settings-v1.json",
         ] {
@@ -422,6 +423,10 @@ async fn stage2_soak() {
     state(&session, SessionState::Running).await;
     let began = Instant::now();
     let mut samples = Vec::new();
+    let mut wire_samples = Vec::new();
+    let mut capture_by_sequence = BTreeMap::new();
+    let mut arrival_by_sequence = BTreeMap::new();
+    let mut next_sequence = 0_u8;
     let mut high_water = 0;
     let mut peak_rss = initial_rss;
     let mut wire_frames = 0;
@@ -435,7 +440,11 @@ async fn stage2_soak() {
         while let Ok(event) = telemetry.try_recv() {
             match event {
                 Event::FrameTiming { sample_ms, sent_ms } => {
-                    samples.push(sent_ms.saturating_sub(sample_ms))
+                    if let Some(sample_ms) = sample_ms {
+                        samples.push(sent_ms.saturating_sub(sample_ms));
+                    }
+                    capture_by_sequence.insert(next_sequence, sample_ms);
+                    next_sequence = next_sequence.wrapping_add(1);
                 }
                 Event::Telemetry(telemetry) => {
                     frame_drops = telemetry.frame_drops.as_u64().unwrap_or_default();
@@ -449,7 +458,19 @@ async fn stage2_soak() {
         let mut frames = fixture.frames.lock().unwrap();
         wire_high_water = wire_high_water.max(frames.len());
         wire_frames += frames.len();
-        frames.clear();
+        for (at, bytes) in frames.drain(..) {
+            arrival_by_sequence.insert(bytes[11], at);
+        }
+        capture_by_sequence.retain(|sequence, sample| {
+            let Some(received) = arrival_by_sequence.remove(sequence) else {
+                return true;
+            };
+            if let Some(sample) = sample {
+                wire_samples.push(received.saturating_sub(*sample));
+            }
+            false
+        });
+        assert!(arrival_by_sequence.len() < 32 && capture_by_sequence.len() < 32);
         peak_rss = peak_rss.max(rss());
     }
     assert_eq!(session.stop().await.state, SessionState::Idle);
@@ -457,9 +478,11 @@ async fn stage2_soak() {
     let end_rss = rss();
     let end_tasks = runtime.num_alive_tasks();
     let latency = summarize(&mut samples);
-    println!("elapsed_seconds={:.2} rss_bytes_start_peak_end=[{initial_rss},{peak_rss},{end_rss}] diagnostic_queue_peak={high_water} receiver_queue_peak={wire_high_water} diagnostic_drops={} audio_drops={audio_drops} frame_drops={frame_drops} wire_frames={wire_frames} scheduler_max_late_ms={worst_scheduler_late} capture_to_dtls_submit_p50_p95_p99_ms={latency:?} tasks_before_start_after_stop=[{initial_tasks},{end_tasks}]", began.elapsed().as_secs_f64(), drops.load(Ordering::Relaxed));
-    assert!(wire_frames > 0 && latency[1] <= 100);
+    let wire_latency = summarize(&mut wire_samples);
+    println!("elapsed_seconds={:.2} rss_bytes_start_peak_end=[{initial_rss},{peak_rss},{end_rss}] diagnostic_queue_peak={high_water} receiver_queue_peak={wire_high_water} diagnostic_drops={} audio_drops={audio_drops} frame_drops={frame_drops} wire_frames={wire_frames} scheduler_max_late_ms={worst_scheduler_late} capture_to_dtls_submit_p50_p95_p99_ms={latency:?} capture_to_receiver_p50_p95_p99_ms={wire_latency:?} tasks_before_start_after_stop=[{initial_tasks},{end_tasks}]", began.elapsed().as_secs_f64(), drops.load(Ordering::Relaxed));
+    assert!(wire_frames > 0 && wire_latency[1] <= 100);
     assert_eq!(drops.load(Ordering::Relaxed), 0);
+    assert!(end_tasks <= initial_tasks);
 }
 
 async fn wait<T>(mut find: impl FnMut() -> Option<T>) -> T {
@@ -682,6 +705,86 @@ async fn durable_checkpoint_restores_after_offline_startup_and_explicit_retry() 
     );
     assert!(fixture.service.pending().unwrap().is_none());
     assert_eq!(fixture.clip.restored.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn interrupted_worker_leaves_a_restartable_lease_and_identify_addresses_one_lamp() {
+    let fixture = Fixture::new().await;
+    let bridge = fixture.register_legacy().await;
+    let session = fixture.session();
+    start(&session, &bridge);
+    state(&session, SessionState::Running).await;
+    session.abort_worker_for_fixture();
+    state(&session, SessionState::Faulted).await;
+    assert_eq!(fixture.clip.stops.load(Ordering::Relaxed), 0);
+    assert!(fixture.service.pending().unwrap().is_some());
+    let reopened = fixture.session();
+    let job = reopened.snapshot().restore.unwrap();
+    assert_eq!(job.pending.len(), 3);
+    reopened
+        .restore(RestoreArgs {
+            restore_id: job.id,
+            action: RestoreArgsAction::Retry,
+        })
+        .await
+        .unwrap();
+    assert_eq!(fixture.clip.stops.load(Ordering::Relaxed), 1);
+    let before = fixture.clock.now_ms();
+    reopened
+        .test_pattern(TestPatternArgs {
+            target: Target::Hue {
+                bridge_id: bridge,
+                area_id: AREA.into(),
+            },
+            pattern: TestPattern::Identify {
+                lamp_id: LAMPS[0].into(),
+            },
+            duration_ms: 6_000.into(),
+        })
+        .unwrap();
+    state(&reopened, SessionState::Running).await;
+    let (_, packet) = fixture.frame_after(before, Some(false)).await;
+    assert_eq!(packet.len(), 52 + 7);
+    assert_eq!(packet[52], 4);
+    assert_eq!(reopened.stop().await.state, SessionState::Idle);
+}
+
+#[test]
+fn four_virtual_hours_keep_the_output_governor_bounded() {
+    use core_types::{FrameGovernor, FrameMode, LightChannel, LightFrame, SafetyPolicy};
+    let mut governor = effects::OutputGovernor::default();
+    let policy = SafetyPolicy::default();
+    let mut general = WireFlash::default();
+    let mut red = WireFlash::default();
+    let mut lit = 0;
+    let mut limited = 0;
+    for now in (0..4 * 60 * 60 * 1_000).step_by(100) {
+        let bright = (now / 100) % 2 == 0;
+        let rgb = if bright { [1.0, 0.9, 0.6] } else { [0.0; 3] };
+        let frame = LightFrame {
+            channels: vec![LightChannel {
+                lamp_id: "ribbon".into(),
+                channel_id: 4,
+                rgb,
+            }],
+        };
+        let governed = governor.apply(now, &policy, FrameMode::Standard, frame);
+        let [r, g, b] = governed.frame.channels[0].rgb;
+        general.record(now, 0.2126 * r + 0.7152 * g + 0.0722 * b, 0.10);
+        red.record(
+            now,
+            if r > 0.0 && r >= 0.8 * (r + g + b) {
+                1.0
+            } else {
+                0.0
+            },
+            0.5,
+        );
+        lit += usize::from(r > 0.0);
+        limited += usize::from(governed.general_limited);
+    }
+    assert!(lit > 0 && limited > 0);
+    assert!(general.peak <= 3 && red.peak <= 3);
 }
 
 async fn https_fixture(state: Arc<MockClip>) -> (SocketAddr, JoinHandle<()>) {

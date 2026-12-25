@@ -1,4 +1,4 @@
-use core_types::{AnalysisFrame, BandBeatEvent, BeatUpdate};
+use core_types::{AnalysisFrame, BandBeatEvent, BeatUpdate, Palette};
 use tokio::sync::mpsc;
 
 struct Packet {
@@ -6,7 +6,7 @@ struct Packet {
     intensity: Option<f32>,
     beats: Vec<BandBeatEvent>,
     genre: Option<String>,
-    palette: Option<String>,
+    palette: Option<Palette>,
 }
 
 #[derive(Default)]
@@ -26,17 +26,20 @@ impl Output {
         beat: &BeatUpdate,
         analysis: Option<&AnalysisFrame>,
         genre: Option<&str>,
-        palette: Option<&str>,
+        palette: Option<(&str, Palette)>,
     ) {
         if self.target.as_deref() != target {
             self.target = target.map(str::to_owned);
             self.packets = target.map(connect);
             self.next_update = 0;
+            self.genre = None;
+            self.palette = None;
         }
         let Some(packets) = &self.packets else { return };
         let periodic = now >= self.next_update;
         let genre_changed = self.genre.as_deref() != genre;
-        let palette_changed = self.palette.as_deref() != palette;
+        let palette_id = palette.as_ref().map(|(id, _)| (*id).to_owned());
+        let palette_changed = self.palette != palette_id;
         if !periodic && beat.band_hits.is_empty() && !genre_changed && !palette_changed {
             return;
         }
@@ -54,7 +57,7 @@ impl Output {
                 None
             },
             palette: if palette_changed {
-                palette.map(str::to_owned)
+                palette.map(|(_, value)| value)
             } else {
                 None
             },
@@ -64,7 +67,7 @@ impl Output {
                 self.next_update = now.saturating_add(250);
             }
             self.genre = genre.map(str::to_owned);
-            self.palette = palette.map(str::to_owned);
+            self.palette = palette_id;
         }
     }
 }
@@ -91,13 +94,8 @@ fn connect(target: &str) -> mpsc::Sender<Packet> {
             if let Some(genre) = packet.genre {
                 let _ = sender.send_genre(&genre);
             }
-            if let Some(palette_id) = packet.palette {
-                if let Some(genre) = core_types::Genre::ALL
-                    .iter()
-                    .find(|genre| genre.as_str() == palette_id)
-                {
-                    let _ = sender.send_palette(&palette::default_palette(*genre));
-                }
+            if let Some(palette) = packet.palette {
+                let _ = sender.send_palette(&palette);
             }
             for beat in packet.beats {
                 let _ = sender.send_beat(beat.band, beat.strength);

@@ -68,6 +68,7 @@ struct Known {
     entries: BTreeMap<Id, Entry>,
     probes: BTreeMap<Id, Probe>,
     checked: BTreeMap<Id, BridgeStatus>,
+    areas: BTreeMap<Id, Vec<Area>>,
     next_probe: u64,
 }
 
@@ -117,6 +118,24 @@ impl Service {
     }
     fn journal_path(&self) -> PathBuf {
         self.dir.join("hue-restore-v1.json")
+    }
+
+    fn lease_lock(&self) -> Result<fs::File, Fault> {
+        fs::create_dir_all(&self.dir).map_err(|_| save_fault())?;
+        let path = self.dir.join("hue-session.lock");
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .map_err(|_| save_fault())?;
+        file.try_lock().map_err(|_| {
+            failure(
+                FaultCode::AreaBusy,
+                "Another process controls the local Hue session",
+            )
+        })?;
+        Ok(file)
     }
 
     pub fn list(&self) -> Result<Vec<BridgeStatus>, Fault> {
@@ -354,6 +373,7 @@ impl Service {
         save_json(&self.registry_path(), &entries).map_err(|_| save_fault())?;
         known.entries = entries;
         known.checked.remove(&id);
+        known.areas.remove(&id);
         Ok(bridge)
     }
 
@@ -378,6 +398,7 @@ impl Service {
         save_json(&self.registry_path(), &entries).map_err(|_| save_fault())?;
         known.entries = entries;
         known.checked.remove(id);
+        known.areas.remove(id);
         self.vault()?.remove(id).map_err(|_| credential_fault())
     }
 
@@ -466,7 +487,26 @@ impl Service {
                 lamps,
             });
         }
+        self.known
+            .lock()
+            .unwrap()
+            .areas
+            .insert(id.to_owned(), areas.clone());
         Ok(areas)
+    }
+
+    pub fn cached_area(&self, target: &Target) -> Option<Area> {
+        let Target::Hue { bridge_id, area_id } = target else {
+            return None;
+        };
+        self.known
+            .lock()
+            .unwrap()
+            .areas
+            .get(bridge_id)?
+            .iter()
+            .find(|area| &area.id == area_id)
+            .cloned()
     }
 
     fn legacy(
@@ -529,6 +569,7 @@ impl Service {
     }
 
     pub fn dismiss(&self, restore: &Restore) -> Result<(), Fault> {
+        let _lock = self.lease_lock()?;
         if self.read_journal()?.is_some_and(|job| {
             job.bridge_id != restore.target.bridge_id || job.area_id != restore.target.area_id
         }) {
@@ -550,6 +591,7 @@ impl Service {
         restore: &Restore,
         operation: &Operation,
     ) -> Result<Vec<RestoreFailure>, PortError> {
+        let _lock = self.lease_lock().map_err(port_fault)?;
         let job = self
             .read_journal()
             .map_err(port_fault)?

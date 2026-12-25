@@ -1,5 +1,6 @@
 @echo off
 setlocal
+if not defined CARGO_TARGET_DIR set "CARGO_TARGET_DIR=%~dp0target"
 pushd "%~dp0app"
 if errorlevel 1 exit /b 1
 where npm.cmd >nul 2>nul
@@ -31,5 +32,5 @@ if errorlevel 1 (
 )
 popd
 echo Build complete. Double-click Start-huebeat.cmd to launch.
-echo Installer: target\release\bundle\nsis
+echo Installer: "%CARGO_TARGET_DIR%\release\bundle\nsis"
 pause

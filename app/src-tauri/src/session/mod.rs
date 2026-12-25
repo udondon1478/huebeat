@@ -16,6 +16,7 @@ use core_types::{
     FrameGovernor, FrameMode, InputSelection, LightChannel, LightFrame, LightSink, Operation,
     OutputLamp, OutputTarget, PortError,
 };
+use genre::GenreClassifier;
 use serde_json::Number;
 use tokio::{sync::watch, time};
 
@@ -218,7 +219,7 @@ pub enum Event {
     Analysis(AnalysisDetail),
     #[cfg(test)]
     FrameTiming {
-        sample_ms: u64,
+        sample_ms: Option<u64>,
         sent_ms: u64,
     },
 }
@@ -228,6 +229,8 @@ struct Active {
     cancellation: Cancellation,
     done: watch::Receiver<bool>,
     update: Arc<tokio::sync::Notify>,
+    #[cfg(test)]
+    abort: tokio::task::AbortHandle,
 }
 
 struct State {
@@ -249,6 +252,9 @@ struct State {
     analysis_enabled: bool,
     analysis_seq: u64,
     osc_target: Option<String>,
+    genre_override: Option<Id>,
+    detected_genre: Option<Id>,
+    genre_scores: Vec<AnalysisDetailGenreScoresItem>,
     base_area: Option<Area>,
     restore_busy: bool,
     journal_fault: bool,
@@ -303,6 +309,9 @@ impl Session {
                 analysis_enabled: false,
                 analysis_seq: 0,
                 osc_target: None,
+                genre_override: None,
+                detected_genre: None,
+                genre_scores: Vec::new(),
                 base_area: None,
                 restore_busy: false,
                 journal_fault,
@@ -384,6 +393,9 @@ impl Session {
         state.auto_rearm = false;
         state.used_holds.clear();
         state.beat_commands.clear();
+        state.genre_override = None;
+        state.detected_genre = None;
+        state.genre_scores.clear();
         state.desired_target_at_start = state.desired_target.clone();
         let snapshot = &mut state.snapshot;
         snapshot.session_id = Some(id.clone());
@@ -419,6 +431,8 @@ impl Session {
             cancellation,
             done,
             update,
+            #[cfg(test)]
+            abort: worker.abort_handle(),
         });
         let session = self.clone();
         tokio::spawn(async move {
@@ -426,6 +440,13 @@ impl Session {
             completed.send_replace(true);
         });
         Ok(self.publish(&mut state))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn abort_worker_for_fixture(&self) {
+        if let Some(active) = &self.state.lock().unwrap().active {
+            active.abort.abort();
+        }
     }
 
     pub async fn stop(&self) -> Snapshot {
@@ -670,7 +691,11 @@ impl Session {
                         "Genre does not exist",
                     ));
                 }
-                state.snapshot.genre_id = genre_id;
+                state.genre_override = genre_id;
+                state.snapshot.genre_id = state
+                    .genre_override
+                    .clone()
+                    .or_else(|| state.detected_genre.clone());
             }
             LiveAction::Cue { scene_id, when }
                 if state.snapshot.mode == Some(SessionMode::Show) =>
@@ -870,7 +895,11 @@ impl Session {
             band_flux_max: frame.band_flux_max.map(number),
             band_flux_mean: frame.band_flux_mean.map(number),
             band_flux_std: frame.band_flux_std.map(number),
-            genre_scores: Vec::new(),
+            genre_scores: if telemetry.monitor_id.is_none() {
+                state.genre_scores.clone()
+            } else {
+                Vec::new()
+            },
         }));
     }
 
@@ -1111,6 +1140,10 @@ impl Session {
         let mut next_input_retry = 0_u64;
         let mut next_output_retry = 0_u64;
         let mut osc = crate::adapters::osc::Output::default();
+        let mut features = crate::engine::FeatureAggregator::new();
+        let mut classifier = genre::RuleBasedClassifier::default();
+        let mut last_analysis = None;
+        let mut next_classification = 0;
         let mut tick = time::interval_at(time::Instant::now() + TICK, TICK);
         tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         loop {
@@ -1201,6 +1234,31 @@ impl Session {
             }
             beat.grid = ports.beat.snapshot(now);
             let grid = wire_grid(beat.grid.clone());
+            let mut classification = None;
+            if let Some(frame) = ports.beat.analysis_frame() {
+                if audio == AudioState::Signal && last_analysis != Some(frame.timestamp_ms) {
+                    last_analysis = Some(frame.timestamp_ms);
+                    features.push_frame(frame.clone());
+                    for hit in &beat.band_hits {
+                        features.push_beat(hit.clone());
+                    }
+                    if now >= next_classification {
+                        next_classification = now.saturating_add(1_000);
+                        features.set_tempo(beat.grid.bpm.map(|bpm| core_types::TempoEstimate {
+                            bpm,
+                            confidence: beat.grid.confidence,
+                            source: core_types::TempoSource::Detector,
+                        }));
+                        if let Some(features) = features.features() {
+                            classifier.update(&features);
+                            classification = Some((
+                                classifier.current().as_str().to_owned(),
+                                classifier.ranked(4),
+                            ));
+                        }
+                    }
+                }
+            }
             let mut operation = self.operation();
             operation.cancellation = cancellation.clone();
             if audio == AudioState::Lost && now >= next_input_retry {
@@ -1218,6 +1276,13 @@ impl Session {
             let mut recovery_fault = None;
             if !ready && !suspended && now >= next_output_retry {
                 if let Some(reconnect) = &self.adapters.reconnect {
+                    {
+                        let mut state = self.state.lock().unwrap();
+                        if state.snapshot.state == SessionState::Stopping {
+                            return Ok(());
+                        }
+                        self.observe(&mut state, audio.clone(), OutputState::Lost, resumed_at);
+                    }
                     next_output_retry = now.saturating_add(1_000);
                     match reconnect(ports.sink.as_mut(), target, &operation).await {
                         Ok(ReconnectStatus::SameTarget) => {
@@ -1240,9 +1305,6 @@ impl Session {
                 ) {
                     return Ok(());
                 }
-                let recovered_this_tick = matches!(state.snapshot.state, SessionState::Running)
-                    && ready
-                    && !matches!(health, Ok(core_types::SinkHealth::Ready));
                 self.observe(
                     &mut state,
                     audio,
@@ -1251,8 +1313,26 @@ impl Session {
                     } else {
                         OutputState::Lost
                     },
-                    resumed_at.or(recovered_this_tick.then_some(now)),
+                    resumed_at,
                 );
+                if let Some((genre, scores)) = classification {
+                    state.detected_genre = Some(genre);
+                    let selected = state
+                        .genre_override
+                        .clone()
+                        .or_else(|| state.detected_genre.clone());
+                    state.genre_scores = scores
+                        .into_iter()
+                        .map(|(genre, score)| AnalysisDetailGenreScoresItem {
+                            id: genre.as_str().to_owned(),
+                            score: number(score),
+                        })
+                        .collect();
+                    if state.snapshot.genre_id != selected {
+                        state.snapshot.genre_id = selected;
+                        self.publish(&mut state);
+                    }
+                }
                 if let Some(code) = recovery_fault {
                     state.auto_rearm = false;
                     set_runtime_fault(
@@ -1284,6 +1364,24 @@ impl Session {
                 };
                 let fade_ms = state.output.recovery_fade_ms.as_f64().unwrap().max(1_000.0);
                 let policy = crate::settings::safety_policy(&state.output);
+                if let Some(scene) = state
+                    .snapshot
+                    .active_scene_id
+                    .as_deref()
+                    .and_then(crate::adapters::show::preset)
+                {
+                    let palette = crate::adapters::show::palette_id(
+                        &state.show,
+                        scene,
+                        &state.snapshot.color,
+                        state.snapshot.genre_id.as_deref(),
+                    )
+                    .map(str::to_owned);
+                    if state.snapshot.palette_id != palette {
+                        state.snapshot.palette_id = palette;
+                        self.publish(&mut state);
+                    }
+                }
                 let fade =
                     (now.saturating_sub(state.fade_from_ms) as f32 / fade_ms as f32).min(1.0);
                 let silence = silence_since.map_or(1.0, |since| {
@@ -1409,12 +1507,10 @@ impl Session {
                 delivery.delivery,
                 core_types::Delivery::SentUnconfirmed | core_types::Delivery::Simulated
             ) {
-                if let Some(sample_ms) = sample_at_ms {
-                    (self.emit)(Event::FrameTiming {
-                        sample_ms,
-                        sent_ms: self.clock.now_ms(),
-                    });
-                }
+                (self.emit)(Event::FrameTiming {
+                    sample_ms: sample_at_ms,
+                    sent_ms: self.clock.now_ms(),
+                });
             }
             let mut state = self.state.lock().unwrap();
             if operation.cancellation.is_cancelled() {
@@ -1484,7 +1580,22 @@ impl Session {
             };
             self.publish_analysis(&mut state, &telemetry, ports.beat.analysis_frame());
             let genre = state.snapshot.genre_id.clone();
-            let palette = state.snapshot.palette_id.clone();
+            let palette = if osc_target.is_some() {
+                state.snapshot.palette_id.clone().and_then(|id| {
+                    let selected = ColorChoice::Fixed {
+                        palette_id: id.clone(),
+                    };
+                    crate::adapters::show::color_for(
+                        &state.show,
+                        effects::Scene::Calm,
+                        &selected,
+                        None,
+                    )
+                    .map(|palette| (id, palette))
+                })
+            } else {
+                None
+            };
             (self.emit)(Event::Telemetry(telemetry));
             drop(state);
             if duration_ms.is_none() {
@@ -1494,7 +1605,9 @@ impl Session {
                     &beat,
                     ports.beat.analysis_frame(),
                     genre.as_deref(),
-                    palette.as_deref(),
+                    palette
+                        .as_ref()
+                        .map(|(id, palette)| (id.as_str(), palette.clone())),
                 );
             }
         }

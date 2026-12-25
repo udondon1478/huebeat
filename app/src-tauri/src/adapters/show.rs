@@ -116,21 +116,13 @@ pub fn palettes() -> Vec<Palette> {
         .collect()
 }
 
-fn color_for(
+pub(crate) fn color_for(
     show: &ShowSettings,
     scene: Preset,
     choice: &ColorChoice,
     genre: Option<&str>,
 ) -> Option<core_types::Palette> {
-    let id = match choice {
-        ColorChoice::Scene => show
-            .scenes
-            .iter()
-            .find(|entry| entry.id == scene.id())
-            .map(|entry| entry.palette_id.as_str()),
-        ColorChoice::Genre => genre,
-        ColorChoice::Fixed { palette_id } => Some(palette_id.as_str()),
-    }?;
+    let id = palette_id(show, scene, choice, genre)?;
     let source = show.palettes.iter().find(|palette| palette.id == id);
     if let Some(source) = source {
         let colors = source
@@ -153,18 +145,59 @@ fn color_for(
         .map(palette::default_palette)
 }
 
+pub(crate) fn palette_id<'a>(
+    show: &'a ShowSettings,
+    scene: Preset,
+    choice: &'a ColorChoice,
+    genre: Option<&'a str>,
+) -> Option<&'a str> {
+    match choice {
+        ColorChoice::Scene => show
+            .scenes
+            .iter()
+            .find(|entry| entry.id == scene.id())
+            .map(|entry| entry.palette_id.as_str())
+            .or_else(|| Some(scene.default_genre().as_str())),
+        ColorChoice::Genre => genre,
+        ColorChoice::Fixed { palette_id } => Some(palette_id.as_str()),
+    }
+}
+
 pub fn previews(
     args: ScenePreviewsArgs,
     settings: &PublicSettings,
+    area: Option<&Area>,
 ) -> Result<Vec<ScenePreview>, Fault> {
-    let lamps: Vec<_> = (0..4)
-        .map(|channel| OutputLamp {
-            id: format!("preview-{channel}"),
-            name: format!("Lamp {}", channel + 1),
-            channels: vec![channel],
-            position: Some([channel as f32 / 1.5 - 1.0, 0.0, 0.0]),
-        })
-        .collect();
+    let lamps: Vec<_> = area.filter(|area| !area.lamps.is_empty()).map_or_else(
+        || {
+            (0..4)
+                .map(|channel| OutputLamp {
+                    id: format!("preview-{channel}"),
+                    name: format!("Lamp {}", channel + 1),
+                    channels: vec![channel],
+                    position: Some([channel as f32 / 1.5 - 1.0, 0.0, 0.0]),
+                })
+                .collect()
+        },
+        |area| {
+            area.lamps
+                .iter()
+                .map(|lamp| OutputLamp {
+                    id: lamp.id.clone(),
+                    name: lamp.name.clone(),
+                    channels: lamp
+                        .channels
+                        .iter()
+                        .map(|channel| channel.as_f64().unwrap() as u8)
+                        .collect(),
+                    position: lamp
+                        .position
+                        .as_ref()
+                        .map(|position| position.each_ref().map(crate::session::float)),
+                })
+                .collect()
+        },
+    );
     let policy = crate::settings::safety_policy(&settings.output);
     args.scene_ids
         .into_iter()
@@ -183,20 +216,24 @@ pub fn previews(
                 .into_iter()
                 .enumerate()
                 .map(|(step, frame)| {
-                    let lamps = frame
-                        .channels
+                    let lamps = lamps
                         .iter()
-                        .map(|channel| {
-                            let rgb = core_types::linear_to_srgb8(channel.rgb);
-                            LampFrame {
-                                lamp_id: channel.lamp_id.clone(),
-                                channels: vec![LampFrameChannelsItem {
-                                    channel_id: channel.channel_id.into(),
-                                    rgb: [rgb.r.into(), rgb.g.into(), rgb.b.into()],
-                                }],
-                                delivery: Delivery::Simulated,
-                                last_sent_at_ms: None,
-                            }
+                        .map(|lamp| LampFrame {
+                            lamp_id: lamp.id.clone(),
+                            channels: frame
+                                .channels
+                                .iter()
+                                .filter(|channel| channel.lamp_id == lamp.id)
+                                .map(|channel| {
+                                    let rgb = core_types::linear_to_srgb8(channel.rgb);
+                                    LampFrameChannelsItem {
+                                        channel_id: channel.channel_id.into(),
+                                        rgb: [rgb.r.into(), rgb.g.into(), rgb.b.into()],
+                                    }
+                                })
+                                .collect(),
+                            delivery: Delivery::Simulated,
+                            last_sent_at_ms: None,
                         })
                         .collect();
                     ScenePreviewStepsItem {
