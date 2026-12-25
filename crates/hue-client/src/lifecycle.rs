@@ -519,6 +519,8 @@ mod tests {
     use std::sync::Mutex;
 
     const AREA: &str = "01234567-89ab-cdef-0123-456789abcdef";
+    const LAMP_A: &str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    const LAMP_B: &str = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
 
     struct Mock {
         status: Mutex<AreaStatus>,
@@ -578,7 +580,7 @@ mod tests {
 
         async fn snapshot(&self, _: &str) -> Result<Vec<LampSnapshot>> {
             self.commands.lock().unwrap().push("snapshot".into());
-            ["a", "b"]
+            [LAMP_A, LAMP_B]
                 .into_iter()
                 .map(|lamp| {
                     snapshot_light(
@@ -595,7 +597,8 @@ mod tests {
                 lamp.update,
                 json!({"on":{"on":false},"dimming":{"brightness":36.0}})
             );
-            if lamp.lamp_id == "b" && std::mem::take(&mut *self.fail_second_restore.lock().unwrap())
+            if lamp.lamp_id == LAMP_B
+                && std::mem::take(&mut *self.fail_second_restore.lock().unwrap())
             {
                 return Err(HueError::Transport);
             }
@@ -670,7 +673,7 @@ mod tests {
                 })
                 .await
                 .unwrap(),
-            ["b"]
+            [LAMP_B]
         );
         let mut lease =
             AreaLease::resume(serde_json::from_slice(&serialized).unwrap(), "local".into())
@@ -682,7 +685,7 @@ mod tests {
             .is_empty());
         assert_eq!(
             *clip.commands.lock().unwrap(),
-            ["snapshot", "start", "stop", "a", "b", "b"]
+            ["snapshot", "start", "stop", LAMP_A, LAMP_B, LAMP_B]
         );
     }
 
@@ -704,7 +707,7 @@ mod tests {
             .is_empty());
         assert_eq!(
             *clip.commands.lock().unwrap(),
-            ["snapshot", "start", "stop", "a", "b"]
+            ["snapshot", "start", "stop", LAMP_A, LAMP_B]
         );
     }
 
