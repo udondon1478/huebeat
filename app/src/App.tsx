@@ -13,6 +13,7 @@ import {
   Color,
   DiscoveredBridge,
   EntertainmentConfig,
+  EngineStatus,
   GENRE_LABELS,
   GenreScore,
   LightFrame,
@@ -321,6 +322,10 @@ function App() {
   const [bridges, setBridges] = useState<DiscoveredBridge[]>([]);
   const [areas, setAreas] = useState<EntertainmentConfig[]>([]);
   const [pairing, setPairing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [discovering, setDiscovering] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [audioLevel, setAudioLevel] = useState(0);
   const [manualIp, setManualIp] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [panic, setPanicState] = useState<string | null>(null);
@@ -374,10 +379,12 @@ function App() {
   );
 
   const refreshAreas = useCallback(async () => {
+    setMessage(null);
     try {
       setAreas(await invoke<EntertainmentConfig[]>("list_entertainment_configs"));
     } catch {
-      /* bridge unreachable — leave list empty */
+      setAreas([]);
+      setMessage("エリアを取得できません。ブリッジの電源・同じネットワークへの接続を確認して「更新」で再試行してください。");
     }
   }, []);
 
@@ -387,10 +394,33 @@ function App() {
     if (cfg.bridge) refreshAreas();
   }, [refreshAreas]);
 
+  const refreshDevices = useCallback(async () => {
+    try {
+      setDevices(await invoke<AudioDeviceInfo[]>("list_audio_devices"));
+    } catch {
+      setMessage("入力一覧を取得できません。デバイスの接続を確認して再取得してください。");
+    }
+  }, []);
+
+  const initialize = useCallback(async () => {
+    setMessage(null);
+    try {
+      await loadConfig();
+      await refreshDevices();
+      setPalettes(await invoke<PaletteEntry[]>("get_palettes"));
+      const status = await invoke<EngineStatus>("engine_status");
+      setRunning(status.running);
+      setStreaming(status.streaming);
+      setBpm(status.bpm);
+      setGenre(status.genre);
+      setPalette(status.palette);
+    } catch {
+      setMessage("設定を読み込めません。「設定を再読込」で再試行してください。");
+    }
+  }, [loadConfig, refreshDevices]);
+
   useEffect(() => {
-    loadConfig();
-    invoke<AudioDeviceInfo[]>("list_audio_devices").then(setDevices);
-    invoke<PaletteEntry[]>("get_palettes").then(setPalettes);
+    initialize();
 
     const unsubs: Promise<() => void>[] = [
       listen<AnalysisFrame>("engine:analysis", (e) => {
@@ -410,9 +440,30 @@ function App() {
       listen<string>("engine:status-message", (e) => setMessage(e.payload)),
     ];
     return () => {
-      unsubs.forEach((p) => p.then((f) => f()));
+      pairingRef.current = false;
+      unsubs.forEach((p) => p.then((f) => f()).catch(() => {}));
     };
-  }, [loadConfig]);
+  }, [initialize]);
+
+  // Observe the backend flag: DTLS may connect after start or fail mid-session.
+  useEffect(() => {
+    let active = true;
+    let timer: number;
+    const poll = async () => {
+      try {
+        const status = await invoke<EngineStatus>("engine_status");
+        if (!active) return;
+        setStreaming(status.streaming);
+        setAudioLevel(status.running ? frameRef.current?.rms ?? 0 : 0);
+      } catch {
+        if (active) setMessage("状態を取得できません。停止してから再開始してください。");
+      }
+      if (active) timer = window.setTimeout(poll, 1000);
+    };
+    if (running) poll();
+    else setAudioLevel(0);
+    return () => { active = false; clearTimeout(timer); };
+  }, [running]);
 
   const clearConfigTimers = () => {
     if (configSendTimer.current !== null) {
@@ -442,7 +493,9 @@ function App() {
       setConfig(next);
       const flush = (persist: boolean) => {
         if (pendingConfigRef.current) {
-          invoke("set_config", { config: pendingConfigRef.current, persist });
+          invoke("set_config", { config: pendingConfigRef.current, persist }).catch(() =>
+            setMessage("設定の反映に失敗しました。変更をやり直してください。")
+          );
         }
       };
       if (commit) {
@@ -480,7 +533,11 @@ function App() {
     pendingConfigRef.current = null;
     const next = { ...base, ...patch };
     setConfig(next);
-    await invoke("set_config", { config: next, persist: true });
+    try {
+      await invoke("set_config", { config: next, persist: true });
+    } catch {
+      setMessage("設定の反映に失敗しました。設定を再読込して変更をやり直してください。");
+    }
   };
 
   /**
@@ -541,32 +598,43 @@ function App() {
   };
 
   const start = async () => {
+    if (busy || !config) return;
+    setBusy(true);
     setMessage(null);
     try {
       const res = await invoke<{ streaming: boolean }>("start_engine");
       setRunning(true);
       setStreaming(res.streaming);
-      if (!res.streaming) {
-        setMessage(
-          config?.bridge
-            ? "エンジン起動(Hueストリーム未接続 — 仮想プレビューのみ)"
-            : "エンジン起動(ブリッジ未設定 — 仮想プレビューのみ)"
-        );
-      }
     } catch (e) {
-      setMessage(String(e));
+      setMessage(`開始できません: ${String(e)}。入力デバイスを確認して再試行してください。`);
+    } finally {
+      setBusy(false);
     }
   };
 
   const stop = async () => {
-    await invoke("stop_engine");
-    setRunning(false);
-    setStreaming(false);
-    setPanicState(null);
-    setGenreScores([]);
+    if (busy) return;
+    setBusy(true);
+    try {
+      await invoke("stop_engine");
+      setRunning(false);
+      setStreaming(false);
+      setPanicState(null);
+      setGenreScores([]);
+      setLights(null);
+      frameRef.current = null;
+      setBpm(0);
+      setBpmConfidence(0);
+      setMessage("停止しました。入力・接続を確認して再開始できます。");
+    } catch (e) {
+      setMessage(`停止に失敗しました: ${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const discover = async () => {
+    setDiscovering(true);
     setMessage("ブリッジ検索中…");
     try {
       const found = await invoke<DiscoveredBridge[]>("discover_bridges");
@@ -574,6 +642,8 @@ function App() {
       setMessage(found.length ? null : "ブリッジが見つかりません(IP直接入力も可)");
     } catch (e) {
       setMessage(String(e));
+    } finally {
+      setDiscovering(false);
     }
   };
 
@@ -605,25 +675,36 @@ function App() {
   };
 
   const testPattern = async () => {
+    setTesting(true);
     setMessage("テストパターン送信中(5秒)…");
     try {
       await invoke("run_test_pattern", { seconds: 5 });
       setMessage("テストパターン完了");
     } catch (e) {
       setMessage(String(e));
+    } finally {
+      setTesting(false);
     }
   };
 
   const togglePanic = async (mode: string) => {
     const next = panic === mode ? null : mode;
-    setPanicState(next);
-    await invoke("set_panic", { mode: next });
+    try {
+      await invoke("set_panic", { mode: next });
+      setPanicState(next);
+    } catch {
+      setMessage("ライブ操作を反映できません。停止してから再開始してください。");
+    }
   };
 
   const setOverride = async (genreId: string) => {
     const value = genreId === "" ? null : genreId;
-    await invoke("set_palette_override", { genreId: value });
-    updateConfig({ palette_override: value });
+    try {
+      await invoke("set_palette_override", { genreId: value });
+      await updateConfig({ palette_override: value });
+    } catch {
+      setMessage("パレットを切り替えられません。設定を再読込して再試行してください。");
+    }
   };
 
   // ---- Palette editing ----------------------------------------------
@@ -642,7 +723,7 @@ function App() {
       name: entry.palette.name,
       colors: entry.palette.colors.map(colorToHex),
       persist,
-    }), []);
+    }).catch(() => setMessage("パレットの反映に失敗しました。色の変更をやり直してください。")), []);
 
   const clearPaletteTimers = useCallback(() => {
     if (paletteSendTimer.current !== null) {
@@ -716,10 +797,14 @@ function App() {
 
   const resetGenrePalette = async (genreId: string) => {
     discardPendingPalette();
-    const p = await invoke<Palette>("reset_genre_palette", { genreId });
-    const updated: PaletteEntry = { genre: genreId, palette: p };
-    setPalettes((ps) => ps.map((e) => (e.genre === genreId ? updated : e)));
-    syncActivePalette(updated);
+    try {
+      const p = await invoke<Palette>("reset_genre_palette", { genreId });
+      const updated: PaletteEntry = { genre: genreId, palette: p };
+      setPalettes((ps) => ps.map((e) => (e.genre === genreId ? updated : e)));
+      syncActivePalette(updated);
+    } catch {
+      setMessage("パレットを戻せません。設定を再読込して再試行してください。");
+    }
   };
 
   // Two-step guard: the first click arms the button, a second click
@@ -736,10 +821,14 @@ function App() {
     }
     setResetAllArmed(false);
     discardPendingPalette();
-    const entries = await invoke<PaletteEntry[]>("reset_all_palettes");
-    setPalettes(entries);
-    const active = entries.find((e) => e.genre === activePaletteId);
-    if (active) setPalette(active.palette);
+    try {
+      const entries = await invoke<PaletteEntry[]>("reset_all_palettes");
+      setPalettes(entries);
+      const active = entries.find((e) => e.genre === activePaletteId);
+      if (active) setPalette(active.palette);
+    } catch {
+      setMessage("パレットを戻せません。設定を再読込して再試行してください。");
+    }
   };
 
   const editEntry = palettes.find((p) => p.genre === editGenreId) ?? null;
@@ -780,19 +869,26 @@ function App() {
           </div>
         </div>
         <div className="topbar-right">
-          <span className={`stream-dot ${streaming ? "on" : ""}`} title="Hue streaming" />
-          <button className={`run-btn ${running ? "stop" : "start"}`} onClick={running ? stop : start}>
-            {running ? "STOP" : "START"}
+          <span className={`stream-dot ${streaming ? "on" : ""}`} aria-hidden="true" />
+          <span className="connection-label">{running ? streaming ? "Hue送信中" : "プレビューのみ" : "停止中"}</span>
+          <button disabled={busy || testing || pairing || !config} className={`run-btn ${running ? "stop" : "start"}`} onClick={running ? stop : start}>
+            {busy ? "処理中…" : running ? "停止" : "開始"}
           </button>
         </div>
       </header>
 
-      {message && <div className="message">{message}</div>}
+      <div className="session-summary">
+        <span>入力: {config?.audio_device ? devices.find((d) => d.id === config.audio_device)?.name ?? "選択したデバイス（一覧を再取得してください）" : "既定の再生音声"}</span>
+        <span>ブリッジ: {config?.bridge ? "ペアリング済み" : "未設定"}</span>
+        <span>エリア: {areas.find((a) => a.id === config?.entertainment_config_id)?.name ?? (config?.entertainment_config_id ? "保存済み（接続を確認）" : "未選択")}</span>
+      </div>
+      {running && !streaming && <div className="message" role="status">照明への送信は停止中です。仮想プレビューは動作します。Hueを使う場合は停止 → 接続・エリアを確認 → 開始してください。</div>}
+      {message && <div className="message" role="status" aria-live="polite"><span>{message}</span><button onClick={() => setMessage(null)} aria-label="通知を閉じる">閉じる</button></div>}
 
       <div className="grid">
         <section className="panel viz">
           <div className="panel-head">
-            <h2>Analyzer</h2>
+            <h2>音声解析</h2>
             <label className="check inline">
               <input
                 type="checkbox"
@@ -802,6 +898,7 @@ function App() {
               詳細設定モード
             </label>
           </div>
+          <div className="input-monitor"><span>{running ? audioLevel > 0.001 ? "音声入力を検出" : "音声待ち — 音楽と再生先を確認" : "開始すると音声入力を表示"}</span><meter min={0} max={1} value={Math.min(1, audioLevel)} aria-label="音声入力レベル" /></div>
           <Spectrum frameRef={frameRef} />
           {config && (
             <BandMeters
@@ -917,7 +1014,7 @@ function App() {
               ))}
             </div>
           )}
-          <h2>Lights</h2>
+          <h2>ライトプレビュー</h2>
           <div className="lights-row">
             {(lights?.channels ?? []).map(([id, c]) => (
               <div
@@ -931,23 +1028,25 @@ function App() {
             {!lights && <div className="lights-placeholder">エンジン起動でプレビュー表示</div>}
           </div>
           <div className="panic-row">
-            <button className={`panic ${panic === "blackout" ? "active" : ""}`} onClick={() => togglePanic("blackout")}>
-              BLACKOUT
+            <button className={`panic ${panic === "blackout" ? "active" : ""}`} disabled={!running || busy} aria-pressed={panic === "blackout"} onClick={() => togglePanic("blackout")}>
+              消灯
             </button>
-            <button className={`panic ${panic === "white_flash" ? "active" : ""}`} onClick={() => togglePanic("white_flash")}>
-              WHITE
+            <button className={`panic ${panic === "white_flash" ? "active" : ""}`} disabled={!running || busy} aria-pressed={panic === "white_flash"} onClick={() => togglePanic("white_flash")}>
+              白色
             </button>
-            <button className={`panic ${panic === "freeze" ? "active" : ""}`} onClick={() => togglePanic("freeze")}>
-              FREEZE
+            <button className={`panic ${panic === "freeze" ? "active" : ""}`} disabled={!running || busy} aria-pressed={panic === "freeze"} onClick={() => togglePanic("freeze")}>
+              固定
             </button>
           </div>
         </section>
 
         <section className="panel setup">
-          <h2>Setup</h2>
+          <div className="panel-head"><h2>入力・接続</h2><button disabled={running || busy || pairing || testing} onClick={initialize}>設定を再読込</button></div>
+          <p className="hint">① 入力 → ② ブリッジ・エリア → ③ 開始。ブリッジなしでもプレビューできます。</p>
           <label>
             オーディオ入力
             <select
+              disabled={running || busy || !config}
               value={config?.audio_device ?? ""}
               onChange={(e) => updateConfig({ audio_device: e.target.value || null })}
             >
@@ -961,10 +1060,13 @@ function App() {
             </select>
           </label>
 
+          <div className="row"><button onClick={refreshDevices}>入力一覧を再取得</button></div>
+          <p className="hint">LOOP = PCの再生音 / IN = マイク・ライン入力。入力・エリア・OSCの変更は停止してから行ってください。</p>
+
           <div className="bridge-block">
             <div className="row">
               <span className="field-label">Hueブリッジ</span>
-              <button onClick={discover}>検索</button>
+              <button disabled={discovering || pairing || running || busy} onClick={discover}>{discovering ? "検索中…" : "検索"}</button>
             </div>
             {config?.bridge ? (
               <div className="bridge-paired">{config.bridge.ip} とペアリング済み</div>
@@ -973,7 +1075,7 @@ function App() {
                 {bridges.map((b) => (
                   <div key={b.ip} className="row">
                     <span>{b.ip}</span>
-                    <button disabled={pairing} onClick={() => pair(b.ip)}>
+                    <button disabled={pairing || running || busy || !config} onClick={() => pair(b.ip)}>
                       ペアリング
                     </button>
                   </div>
@@ -984,7 +1086,7 @@ function App() {
                     value={manualIp}
                     onChange={(e) => setManualIp(e.target.value)}
                   />
-                  <button disabled={pairing || !manualIp} onClick={() => pair(manualIp)}>
+                  <button disabled={pairing || !manualIp || running || busy || !config} onClick={() => pair(manualIp)}>
                     ペアリング
                   </button>
                 </div>
@@ -995,10 +1097,14 @@ function App() {
                 エンタメエリア
                 <div className="row">
                   <select
+                    disabled={running || busy}
                     value={config?.entertainment_config_id ?? ""}
                     onChange={(e) => updateConfig({ entertainment_config_id: e.target.value || null })}
                   >
                     <option value="">未選択</option>
+                    {config.entertainment_config_id && !areas.some((a) => a.id === config.entertainment_config_id) && (
+                      <option value={config.entertainment_config_id}>保存済みエリア（更新で接続確認）</option>
+                    )}
                     {areas.map((a) => (
                       <option key={a.id} value={a.id}>
                         {a.name} ({a.channels.length}ch)
@@ -1010,8 +1116,8 @@ function App() {
               </label>
             )}
             {config?.bridge && config?.entertainment_config_id && (
-              <button onClick={testPattern} disabled={running}>
-                テストパターン(5秒)
+              <button onClick={testPattern} disabled={running || busy || testing}>
+                {testing ? "照明テスト中…" : "実照明を点灯テスト（5秒）"}
               </button>
             )}
           </div>
@@ -1020,6 +1126,8 @@ function App() {
             OSC送信先 (host:port / 空欄で無効)
             <input
               placeholder="127.0.0.1:9000"
+              key={config?.osc_target ?? ""}
+              disabled={running || busy || !config}
               defaultValue={config?.osc_target ?? ""}
               onBlur={(e) => updateConfig({ osc_target: e.target.value || null })}
             />
@@ -1027,7 +1135,7 @@ function App() {
 
           <label>
             パレット
-            <select value={config?.palette_override ?? ""} onChange={(e) => setOverride(e.target.value)}>
+            <select disabled={!config} value={config?.palette_override ?? ""} onChange={(e) => setOverride(e.target.value)}>
               <option value="">自動(ジャンル追従)</option>
               {palettes.map((p) => (
                 <option key={p.genre} value={p.genre}>
@@ -1086,7 +1194,8 @@ function App() {
         </section>
 
         <section className="panel effects">
-          <h2>Effects</h2>
+          <h2>リアクティブ設定</h2>
+          <p className="hint">輝度・フェード・反応確率は動作中も反映され、自動保存されます。</p>
           {config && (
             <>
               <label>

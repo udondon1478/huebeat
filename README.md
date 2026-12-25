@@ -31,6 +31,16 @@ crates/
 app/             Tauri v2 + React UI
 ```
 
+## WindowsでCLI入力なしで起動
+
+1. **Start-huebeat.cmd** をダブルクリックします。リリース実行ファイルが生成済みなら、開発サーバーやCLI入力は不要です。
+2. 実行ファイルがない場合や更新するときだけ、ルートの **Build-huebeat.cmd** をダブルクリックします。ビルドにはRust・Visual Studio C++ビルドツール・Node.jsと、appの依存関係（npm ci）が必要で、時間がかかります。
+3. コンソールを一切表示せず開くには、**target\release\app.exe** を直接開くか、右クリックしてショートカットを作成してください。ショートカットのリンク先はリポジトリ内の実行ファイルにします。更新時は再度ビルドします。
+
+実行ファイル: `D:\Personal_Project\huebeat\target\release\app.exe`（Cargoワークスペースの出力先）。インストーラーは `target\release\bundle\nsis\huebeat_0.1.0_x64-setup.exe`。インストール後はスタートメニューのhuebeatから起動できます。通常起動には開発用Node.js/Rustは不要ですが、WindowsのWebView2ランタイムが必要です。
+
+保存先の識別子は `pw.hue2.app` のままなので、開発版からリリース版でも既存のペアリング・設定・パレットを使用します。起動だけでは照明への送信を開始しません。「開始」や実照明テストは照明を変更します。開発版とリリース版は同時起動せず、先に停止・終了してください。
+
 ## 開発
 
 要件: Rust (stable), Node.js 20+, gen2 Hue ブリッジ + エンタメエリア(実機連携時)
@@ -39,7 +49,8 @@ app/             Tauri v2 + React UI
 cd app
 npm install
 npm run tauri dev    # 開発起動
-npm run tauri build  # 配布ビルド
+npm run release      # Windows NSISインストーラー付きリリース
+npm run typecheck    # 型チェック
 ```
 
 テスト:
@@ -56,11 +67,13 @@ cargo run -p diag -- <bridge_ip> <app_key> <client_key> <entertainment_config_id
 
 ## 使い方
 
-1. START の前に **Setup** でオーディオ入力(既定=再生デバイスのループバック)を選択
+1. 「開始」の前に **入力・接続** でオーディオ入力(既定=再生デバイスのループバック)を選択
 2. Hue ブリッジを「検索」→「ペアリング」(本体のリンクボタンを押す)
 3. エンタメエリアを選択(Hue 公式アプリで事前作成)→「テストパターン」で疎通確認
-4. START — 音楽を再生すると BPM / ジャンル / パレットが追従
+4. 「開始」— 音楽を再生すると BPM / ジャンル / パレットが追従
 5. OSC 送信先を設定すると Resolume / TouchDesigner 等と連携可能
+
+入力・エリア・OSCを変更する場合は先に停止します。動作中の輝度・フェード・反応確率などは即時反映・自動保存されます。Hue未接続でも仮想プレビューは利用でき、ヘッダーに送信状態が表示されます。音声が反応しない場合は入力一覧を再取得し、音楽の再生先を確認してください。接続が切れた場合は停止 → エリア更新 → 開始で再試行できます。
 
 ## 互換性メモ
 
