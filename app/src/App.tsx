@@ -14,10 +14,32 @@ export function App({ transport = desktop, initialPage = 'performance', demo = f
 }) {
   const console = useConsole(transport)
   const [page, setPage] = useState(initialPage)
-  const [side, setSide] = useState<'left' | 'right'>(() => {
-    try { return localStorage.getItem(sideKey) === 'left' ? 'left' : 'right' }
-    catch { return 'right' }
+  const [legacySide, setLegacySide] = useState<'left' | 'right' | null>(() => {
+    try {
+      const value = localStorage.getItem(sideKey)
+      return value === 'left' || value === 'right' ? value : null
+    } catch { return null }
   })
+  const { settings, request, setSettings } = console
+  const side = legacySide ?? settings?.settings.ui.master_side ?? 'right'
+  useEffect(() => {
+    if (!settings || !legacySide || console.snapshot?.session_id) return
+    let current = true
+    async function migrate() {
+      if (!settings || !legacySide) return
+      if (settings.settings.ui.master_side !== legacySide) {
+        const result = await request('v1_update_settings', {
+          expected_rev: settings.revision, patch: { ui: { ...settings.settings.ui, master_side: legacySide } }, persist: true,
+        })
+        if (!result || !current) return
+        setSettings(previous => previous && previous.revision > result.revision ? previous : result)
+      }
+      try { localStorage.removeItem(sideKey) } catch { /* the saved setting takes precedence */ }
+      setLegacySide(null)
+    }
+    void migrate()
+    return () => { current = false }
+  }, [settings, legacySide, request, setSettings, console.snapshot?.session_id])
   const [reduced, setReduced] = useState(motionQuery.matches)
   const show = console.settings?.settings.show
   const configured = show?.scene_pad_ids ?? []
@@ -42,15 +64,6 @@ export function App({ transport = desktop, initialPage = 'performance', demo = f
     {page === 'performance'
       ? <Performance console={console} controls={controls} sceneIds={sceneIds} colors={colors} side={side}
           motion={!reduced && !console.settings?.settings.ui.reduce_motion} openSetup={() => setPage('setup')}/>
-      : <Setup console={console} side={side} setSide={value => {
-          setSide(value)
-          try { localStorage.setItem(sideKey, value) }
-          catch {
-            console.report('control-side', { code: 'save_failed', source: 'settings', retryable: true,
-              message: 'マスターと消灯の位置を保存できませんでした。', lamp_ids: [] })
-            return
-          }
-          console.report('control-side')
-        }} perform={() => setPage('performance')}/>}
+      : <Setup console={console} side={side} perform={() => setPage('performance')}/>}
   </>
 }

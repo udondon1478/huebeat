@@ -36,7 +36,7 @@ export function outputStatus(snapshot?: Snapshot) {
   if (snapshot.restore) return '復元未完'
   if (snapshot.state === 'starting') return '開始中'
   if (snapshot.state === 'stopping') return '停止中'
-  if (snapshot.state === 'degraded' && snapshot.output_state === 'connecting') return '自動復帰中'
+  if (snapshot.recovery) return '自動復帰中'
   if (snapshot.output_state === 'lost') return '通信断'
   if (snapshot.input_state === 'lost') return '入力切れ'
   if (snapshot.state === 'degraded' && snapshot.output_state === 'ready') return '再開待ち'

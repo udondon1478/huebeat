@@ -64,6 +64,7 @@ export function mockTransport(scenario: string, ticking: boolean, recordCalls = 
   if (scenario === 'blackout') state.blackout = true
   if (scenario === 'lost' || scenario === 'recovering') Object.assign(state, {
     state: 'degraded', armed: false, output_state: scenario === 'lost' ? 'lost' : 'connecting',
+    recovery: scenario === 'recovering' ? { deadline_ms: 30000 } : null,
     faults: [fault('stream_failed', 'hue', 'Hue Bridgeとの通信が途切れました。')],
   } satisfies Partial<Snapshot>)
   if (scenario === 'silent') Object.assign(state, { input_state: 'silent', grid: { ...grid, sync: 'holding' } } satisfies Partial<Snapshot>)
@@ -86,7 +87,7 @@ export function mockTransport(scenario: string, ticking: boolean, recordCalls = 
       strobe_max_hold_ms: 5000, white_max_hold_ms: 5000, reconnect_window_ms: 30000, recovery_fade_ms: 1000 },
     layout: { lamps: [] }, show: { initial_scene_id: 'by_height', scene_pad_ids: scenes.map(scene => scene.id),
       color_pad_ids: palettes.slice(0, 6).map(palette => palette.id), initial_color: { kind: 'scene' }, scenes, palettes, auto_sections: false },
-    keyboard: [], midi: [], osc: { target: null }, ui: { reduce_motion: false },
+    keyboard: [], midi: [], osc: { target: null }, ui: { reduce_motion: false, master_side: 'right' },
   } }
   let monitor: Monitor | null = null
   let detail = false
@@ -118,7 +119,7 @@ export function mockTransport(scenario: string, ticking: boolean, recordCalls = 
       case 'freeze': return update({ freeze: value.enabled })
       case 'hold': return value.phase === 'start' ? update({ hold: { kind: value.effect, hold_id: value.hold_id, expires_at_ms: now() + 5000 } }) :
         value.phase === 'end' && value.hold_id === state.hold?.hold_id ? update({ hold: null }) : state
-      case 'rearm': return update({ armed: !state.blackout, state: 'running', output_state: 'ready', input_state: 'signal', faults: [] })
+      case 'rearm': return update({ armed: !state.blackout, state: 'running', output_state: 'ready', input_state: 'signal', faults: [], recovery: null })
       case 'mark_downbeat': return update({ grid: { ...grid, beat_in_bar: 1, phase: 0 } })
       case 'tap': return update({ grid: { ...grid, bpm: 128, source: 'manual' } })
       default: return state

@@ -18,8 +18,8 @@ const setupText = {
   waiting_for_button: 'ブリッジのボタンを押してください', loading_areas: 'エリアを取得中', idle: '',
 }
 
-export function Setup({ console, side, setSide, perform }: {
-  console: Console; side: 'left' | 'right'; setSide: (side: 'left' | 'right') => void; perform: () => void
+export function Setup({ console, side, perform }: {
+  console: Console; side: 'left' | 'right'; perform: () => void
 }) {
   const { request, run, transport, report, refreshSettings, monitorInput, settings, setSettings, area, setArea } = console
   const saved = settings?.settings
@@ -189,12 +189,13 @@ export function Setup({ console, side, setSide, perform }: {
   const shownLamp = overlayLamps.find(lamp => lamp.id === selectedLamp?.id)
   const location = shownLamp ? lampPosition(shownLamp) ?? [0, 0, 0] : [0, 0, 0]
   const inputReady = Boolean(saved && inputSelected(saved.input))
+  const simulationInput = currentInput.kind === 'synthetic'
   const simulationReady = output?.kind === 'sim' && saved?.input.kind === 'synthetic'
   const areaReady = chosenArea?.availability === 'available'
   const layoutReady = Boolean(chosenArea?.lamps.length && overlayLamps.every(lampPosition) && !position && role === undefined)
   const canStart = inputReady && !snapshot?.restore &&
-    (output?.kind === 'hue' && saved.input.kind !== 'synthetic' ? areaReady : simulationReady)
-  const nextStep = !inputReady ? 0 : simulationReady ? 4 : !selectedBridge ? 1 : !areaReady ? 2 : !layoutReady ? 3 : 4
+    (output?.kind === 'hue' && saved?.input.kind !== 'synthetic' ? areaReady : simulationReady)
+  const nextStep = !inputReady ? 0 : simulationReady ? 4 : simulationInput ? 2 : !selectedBridge ? 1 : !areaReady ? 2 : !layoutReady ? 3 : 4
   const nextInstructions = ['入力機器とチャンネル対を選びます。', '照明を使うブリッジを探します。',
     '演奏に使うエリアを選びます。', '灯具を選んで配置を確認します。', '準備がそろいました。']
   const meterStatus = monitor?.clipping ? '音割れ' : monitor?.input_state === 'signal' ? '信号あり'
@@ -217,11 +218,13 @@ export function Setup({ console, side, setSide, perform }: {
     <nav className="setup-progress" aria-label="準備の手順">
       <ol>{setupSteps.map(([id, label], index) => <li key={id}>
         <a href={'#' + id} aria-current={index === nextStep ? 'step' : undefined}>
-          <span>{index + 1}</span> {label}<small>{index === nextStep ? '次へ' : index < nextStep
-            ? simulationReady && index > 0 ? '省略' : '準備済み' : '未完了'}</small>
+          <span>{index + 1}</span> {simulationInput && index === 2 ? '出力先' : label}<small>{index === nextStep ? '次へ'
+            : simulationInput && (index === 1 || index === 3) ? '省略'
+            : index < nextStep ? '準備済み' : '未完了'}</small>
         </a>
       </li>)}</ol>
-      <p>{active ? 'セッションを停止すると準備を変更できます。' : nextInstructions[nextStep]}</p>
+      <p>{active ? 'セッションを停止すると準備を変更できます。'
+        : simulationInput && nextStep === 2 ? '模擬出力を選びます。' : nextInstructions[nextStep]}</p>
     </nav>
     <Faults console={console}/>
     <RestorePanel console={console}/>
@@ -347,8 +350,8 @@ export function Setup({ console, side, setSide, perform }: {
           </div>}
         </section>
         <section id="setup-area" className="setup-step">
-          <h2>エリア</h2>
-          {!bridgeId && <p>ブリッジを登録するとエリアを選べます。</p>}
+          <h2>{simulationInput ? '出力先' : 'エリア'}</h2>
+          {!bridgeId && !simulationInput && <p>ブリッジを登録するとエリアを選べます。</p>}
           {bridgeId && <>
             <label>エンターテインメントエリア<select className={nextStep === 2 && areas.length ? 'next-control' : undefined} disabled={locked || !areas.length} value={areaId}
               onChange={event => {
@@ -389,12 +392,13 @@ export function Setup({ console, side, setSide, perform }: {
             onChange={event => saved && void save({ output: { ...saved.output, low_stimulation: event.currentTarget.checked } })}/>おだやか出力を使う</label>
           <p>明滅を控え、照明の変化をおだやかにします。</p>
           <label className="check"><input type="checkbox" disabled={locked} checked={saved?.ui.reduce_motion ?? false}
-            onChange={event => void save({ ui: { reduce_motion: event.currentTarget.checked } })}/>画面の動きを減らす</label>
+            onChange={event => saved && void save({ ui: { ...saved.ui, master_side: side, reduce_motion: event.currentTarget.checked } })}/>画面の動きを減らす</label>
         </section>
         <section>
           <h2>マスターと消灯の位置</h2>
           <div className="button-row">{(['left', 'right'] as const).map(value =>
-            <button key={value} aria-pressed={side === value} onClick={() => setSide(value)}>{value === 'left' ? '左' : '右'}</button>)}</div>
+            <button key={value} aria-pressed={side === value} disabled={locked}
+              onClick={() => saved && void save({ ui: { ...saved.ui, master_side: value } })}>{value === 'left' ? '左' : '右'}</button>)}</div>
           <label className="check"><input type="checkbox" disabled={locked} checked={globalBlackout}
             onChange={event => {
               if (!saved) return
