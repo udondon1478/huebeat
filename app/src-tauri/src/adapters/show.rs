@@ -97,7 +97,7 @@ pub fn scenes() -> Vec<Scene> {
                 } else {
                     Group::All
                 },
-                crossfade_ms: 300.into(),
+                crossfade_ms: 250.into(),
                 builtin: true,
                 brightness_min: crate::session::number(low),
                 brightness_max: crate::session::number(high),

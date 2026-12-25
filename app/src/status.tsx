@@ -5,7 +5,7 @@ const faultNames: Record<Fault['code'], string> = {
   invalid_argument: '設定値を確認してください', busy: '処理中', stale_session: '演奏が切り替わりました',
   stale_revision: '設定が別の操作で更新されました', input_lost: '入力切れ',
   bridge_unavailable: 'ブリッジに接続できません', area_missing: 'エリアが見つかりません',
-  area_busy: 'エリアを別のアプリが使用中', authentication: 'ペアリングできませんでした',
+  area_busy: 'エリアを別のアプリが使用中', authentication: 'ブリッジの認証に失敗しました',
   trust_required: 'ブリッジの指紋を確認してください', trust_changed: 'ブリッジの指紋が変わりました',
   stream_failed: '通信断', restore_pending: '復元未完', save_failed: '保存失敗',
   settings_corrupt: '設定破損', shortcut_conflict: '消灯キーが競合しています',
@@ -13,12 +13,24 @@ const faultNames: Record<Fault['code'], string> = {
   unsupported: 'この機能はまだ利用できません', transport: 'アプリとの通信に失敗しました',
 }
 
+const nextSteps: Partial<Record<Fault['code'], string>> = {
+  input_lost: '機器の接続を確認し、準備画面で入力を選び直してください。',
+  bridge_unavailable: 'ブリッジの電源とネットワークを確認してください。',
+  area_missing: '準備画面でエリア一覧を更新し、出力先を選び直してください。',
+  area_busy: '他のアプリの Hue 同期を終了してから、もう一度開始してください。',
+  authentication: '準備画面でブリッジを登録し直してください。',
+  trust_required: '準備画面で、ブリッジの指紋を確認してから承認してください。',
+  trust_changed: '準備画面で、以前の指紋と実際のブリッジを確認してください。',
+  stream_failed: '入力と出力の接続を確認し、復元が残っている場合は先に完了してください。',
+  restore_pending: '準備画面から照明の復元を再試行してください。',
+}
+
 export function Faults({ console }: { console: Console }) {
   const faults = [...(console.snapshot?.faults ?? []), ...Object.values(console.faults)]
   const unique = new Map(faults.map(fault => [[fault.code, fault.message, ...fault.lamp_ids].join('|'), fault]))
   if (!unique.size) return null
   return <ul className="faults" aria-live="polite">{[...unique].map(([key, fault]) =>
-    <li key={key}><strong>{faultNames[fault.code]}</strong> <small>{fault.message}</small></li>)}</ul>
+    <li key={key}><strong>{faultNames[fault.code]}</strong> <small>{nextSteps[fault.code] ?? fault.message}</small></li>)}</ul>
 }
 
 export function audioStatus(snapshot?: Snapshot) {

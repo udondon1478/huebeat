@@ -43,6 +43,7 @@ export function Setup({ console, side, perform }: {
   const [monitoring, setMonitoring] = useState(false)
   const [discoverDone, setDiscoverDone] = useState(false)
   const [retryPatch, setRetryPatch] = useState<SettingsPatch>()
+  const [repair, setRepair] = useState<'settings' | 'bridges' | 'restore'>()
   const currentInput = input ?? saved?.input ?? initialInput
   const device = currentInput.kind === 'synthetic' ? undefined : devices.find(d => d.id === currentInput.device_id)
   const pairs: ChannelPair[] = []
@@ -64,6 +65,12 @@ export function Setup({ console, side, perform }: {
   const corrupt = snapshot?.faults.some(fault => fault.code === 'settings_corrupt') ||
     Object.values(console.faults).some(fault => fault.code === 'settings_corrupt')
   const locked = processing || operation !== 'idle' || active || !settings || corrupt
+  const repairable = [
+    ...(snapshot?.faults.some(fault => fault.code === 'settings_corrupt') ? ['settings' as const] : []),
+    ...(console.faults.v1_list_saved_bridges?.code === 'settings_corrupt' ? ['bridges' as const] : []),
+    ...(snapshot?.output_state === 'restore_pending' && !snapshot.restore ? ['restore' as const] : []),
+  ]
+  const repairNames = { settings: 'アプリ設定', bridges: '保存済みブリッジ一覧', restore: '照明の復元記録' }
   const monitor = console.telemetry?.monitor_id ? console.telemetry.meter : undefined
   const monitorId = console.monitor?.id
   const [detail, setDetail] = useState<AnalysisDetail>()
@@ -228,6 +235,29 @@ export function Setup({ console, side, perform }: {
     </nav>
     <Faults console={console}/>
     <RestorePanel console={console}/>
+    {!active && !repair && repairable.map(kind =>
+      <button key={kind} onClick={() => setRepair(kind)}>{repairNames[kind]}を修復</button>
+    )}
+    {!active && repair && <section role="group" aria-label="修復の確認">
+      <p>{repairNames[repair]}の壊れたファイルを退避し、その項目を初期状態に戻します。</p>
+      <button disabled={processing} onClick={async () => {
+        setProcessing(true)
+        try {
+          if (await request('v1_repair_files', { kind: repair, confirmed: true })) {
+            if (repair === 'settings') {
+              const next = await request('v1_get_settings', {})
+              if (next) setSettings(next)
+              setInput(undefined)
+            }
+            if (repair === 'bridges') setBridges(await request('v1_list_saved_bridges', {}) ?? [])
+            setRepair(undefined)
+          }
+        } finally {
+          setProcessing(false)
+        }
+      }}>確認して修復</button>
+      <button disabled={processing} onClick={() => setRepair(undefined)}>取消</button>
+    </section>}
     {settings?.dirty && <p role="status">設定に保存されていない変更があります。</p>}
     {(retryPatch || settings?.dirty) && <button disabled={locked} onClick={() => void save(retryPatch ?? {})}>保存を再試行</button>}
     <div className="setup-grid">

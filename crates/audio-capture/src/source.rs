@@ -174,6 +174,7 @@ impl CpalAudioSource {
 
 fn port_error(message: impl ToString, retryable: bool) -> PortError {
     PortError {
+        kind: core_types::PortErrorKind::InputLost,
         message: message.to_string(),
         retryable,
     }

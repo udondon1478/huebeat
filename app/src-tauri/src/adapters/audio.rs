@@ -1,5 +1,5 @@
 use audio_capture::{CpalAudioSource, DeviceKind as CaptureKind};
-use core_types::{AudioRead, AudioSource, BeatClock, Clock, InputSelection, Operation};
+use core_types::{AudioRead, AudioSource, BeatClock, Clock, InputSelection};
 use std::{sync::Arc, time::Duration};
 use tokio::{
     sync::{watch, Mutex},
@@ -8,7 +8,7 @@ use tokio::{
 
 use crate::{
     ipc::{types::*, Constant},
-    session::{dbfs, fault, float, input_selection, number, wire_grid, Session},
+    session::{dbfs, fault, float, input::Capture, input_selection, number, wire_grid, Session},
 };
 
 pub fn devices() -> Vec<Device> {
@@ -106,18 +106,20 @@ impl MonitorSlot {
             input: input.clone(),
         };
         let selection = input_selection(input);
-        let mut source = source(clock.clone(), &selection, &analyzer);
-        let operation = Operation {
-            deadline_ms: clock.now_ms().saturating_add(2_000),
-            cancellation: Default::default(),
-        };
-        source.open(&selection, &operation).map_err(|_| {
-            fault(
-                FaultCode::InputLost,
-                FaultSource::Input,
-                "Unable to open the selected input",
-            )
-        })?;
+        let source = source(clock.clone(), &selection, &analyzer);
+        let (mut capture, opened) = Capture::launch(source, selection, clock.clone());
+        tokio::time::timeout(Duration::from_secs(2), opened)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .and_then(Result::ok)
+            .ok_or_else(|| {
+                fault(
+                    FaultCode::InputLost,
+                    FaultSource::Input,
+                    "Unable to open the selected input",
+                )
+            })?;
         let mut beat = beat_clock(&analyzer);
         let (stop, mut stopped) = watch::channel(false);
         let id = monitor.id.clone();
@@ -134,14 +136,11 @@ impl MonitorSlot {
                 let now = clock.now_ms();
                 let (mut peak, mut square, mut samples, mut drops) = (0.0_f32, 0.0_f32, 0, 0);
                 for _ in 0..8 {
-                    let read = match source.read(now) {
-                        Ok(AudioRead::Pending) => break,
-                        Ok(read) => read,
-                        Err(_) => AudioRead::Lost {
-                            at_ms: now,
-                            reason: "input unavailable".into(),
-                        },
-                    };
+                    let read = capture.read(now);
+                    if matches!(read, AudioRead::Pending) {
+                        break;
+                    }
+                    let lost = matches!(read, AudioRead::Lost { .. });
                     match &read {
                         AudioRead::Block(block) => {
                             input_state = AudioState::Signal;
@@ -157,6 +156,9 @@ impl MonitorSlot {
                         AudioRead::Pending => {}
                     }
                     beat.feed(read, now);
+                    if lost {
+                        break;
+                    }
                 }
                 let frame = beat.analysis_frame();
                 session.publish_monitor(
@@ -188,7 +190,6 @@ impl MonitorSlot {
                     frame,
                 );
             }
-            let _ = source.close();
         });
         self.task = Some((stop, task));
         Ok(Some(monitor))

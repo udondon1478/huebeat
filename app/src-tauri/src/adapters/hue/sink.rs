@@ -49,27 +49,50 @@ impl HueSink {
         self.lease_lock = Some(self.service.lease_lock().map_err(port_fault)?);
         let (entry, clip, credentials) =
             self.service.client(&self.bridge_id).map_err(port_fault)?;
+        let trust = entry.trust().map_err(port_fault)?;
+        let observed = pin::probe(trust.endpoint).await.map_err(|_| {
+            port_fault(failure(
+                FaultCode::BridgeUnavailable,
+                "The bridge certificate could not be checked",
+            ))
+        })?;
+        if observed != trust.fingerprint {
+            return Err(port_fault(failure(
+                FaultCode::TrustChanged,
+                "The bridge certificate changed",
+            )));
+        }
         if self.service.read_journal().map_err(port_fault)?.is_some() {
             return Err(port_error("Previous restoration is unresolved"));
         }
         match clip
             .status(&self.area_id)
             .await
-            .map_err(|_| port_error("Area query failed"))?
+            .map_err(|error| port_fault(wire_error(error)))?
         {
             AreaStatus::Inactive => {}
-            AreaStatus::Missing => return Err(port_error("The selected area was not found")),
-            AreaStatus::Active { .. } => return Err(port_error("The selected area is occupied")),
+            AreaStatus::Missing => {
+                return Err(port_fault(failure(
+                    FaultCode::AreaMissing,
+                    "The selected area was not found",
+                )))
+            }
+            AreaStatus::Active { .. } => {
+                return Err(port_fault(failure(
+                    FaultCode::AreaBusy,
+                    "The selected area is occupied",
+                )))
+            }
         }
         let lamps = clip
             .area_lamps(&self.area_id)
             .await
             .map(output_lamps)
-            .map_err(|_| port_error("Area lamps are unavailable"))?;
+            .map_err(|error| port_fault(wire_error(error)))?;
         let owner = clip
             .application_id()
             .await
-            .map_err(|_| port_error("Bridge authentication failed"))?;
+            .map_err(|error| port_fault(wire_error(error)))?;
         let lease = AreaLease::new(self.area_id.clone(), owner.clone())
             .map_err(|_| port_error("Invalid output lease"))?;
         let connected = self.connected.insert(Connection {
@@ -87,7 +110,7 @@ impl HueSink {
                     .checkpoint(&connected.entry, &self.area_id, &connected.owner, journal)
             })
             .await
-            .map_err(|_| port_error("Unable to acquire the lighting area"))?;
+            .map_err(|error| port_fault(wire_error(error)))?;
         self.open_stream().await?;
         Ok(lamps)
     }

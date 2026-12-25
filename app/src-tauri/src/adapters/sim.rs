@@ -143,6 +143,7 @@ impl FrameGovernor for SimGovernor {
 
 fn error(message: &str) -> PortError {
     PortError {
+        kind: core_types::PortErrorKind::Stream,
         message: message.into(),
         retryable: false,
     }

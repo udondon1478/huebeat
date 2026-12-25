@@ -76,7 +76,7 @@ pub struct Service {
     dir: PathBuf,
     pub clock: Arc<dyn Clock>,
     known: Mutex<Known>,
-    registry_writable: bool,
+    registry_writable: std::sync::atomic::AtomicBool,
     mutations: tokio::sync::Mutex<()>,
     #[cfg(test)]
     fixture_keys: Option<Arc<std::sync::Mutex<credentials::MemoryCredentials>>>,
@@ -103,7 +103,7 @@ impl Service {
                 entries: entries.ok().flatten().unwrap_or_default(),
                 ..Known::default()
             }),
-            registry_writable,
+            registry_writable: registry_writable.into(),
             mutations: Default::default(),
             #[cfg(test)]
             fixture_keys: None,
@@ -139,7 +139,10 @@ impl Service {
     }
 
     pub fn list(&self) -> Result<Vec<BridgeStatus>, Fault> {
-        if !self.registry_writable {
+        if !self
+            .registry_writable
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
             return Err(failure(
                 FaultCode::SettingsCorrupt,
                 "Saved bridge settings are unreadable",
@@ -350,7 +353,10 @@ impl Service {
     }
 
     fn require_writable(&self) -> Result<(), Fault> {
-        if !self.registry_writable {
+        if !self
+            .registry_writable
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
             return Err(save_fault());
         }
         Ok(())
@@ -569,6 +575,30 @@ impl Service {
         }))
     }
 
+    pub fn repair_registry(&self) -> Result<(), Fault> {
+        let _mutation = self
+            .mutations
+            .try_lock()
+            .map_err(|_| failure(FaultCode::Busy, "A bridge setup operation is active"))?;
+        if !self
+            .registry_writable
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            crate::settings::archive_corrupt(&self.registry_path()).map_err(|_| save_fault())?;
+            self.registry_writable
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        Ok(())
+    }
+
+    pub fn repair_journal(&self) -> Result<(), Fault> {
+        let _lock = self.lease_lock()?;
+        if self.read_journal().is_err() {
+            crate::settings::archive_corrupt(&self.journal_path()).map_err(|_| save_fault())?;
+        }
+        Ok(())
+    }
+
     pub fn dismiss(&self, restore: &Restore) -> Result<(), Fault> {
         let _lock = self.lease_lock()?;
         if self.read_journal()?.is_some_and(|job| {
@@ -693,10 +723,25 @@ fn save_fault() -> Fault {
     failure(FaultCode::SaveFailed, "Bridge settings could not be saved")
 }
 fn port_fault(fault: Fault) -> PortError {
-    port_error(&fault.message)
+    use core_types::PortErrorKind::*;
+    PortError {
+        kind: match fault.code {
+            FaultCode::AreaBusy => AreaBusy,
+            FaultCode::AreaMissing => AreaMissing,
+            FaultCode::Authentication => Authentication,
+            FaultCode::TrustRequired => TrustRequired,
+            FaultCode::TrustChanged => TrustChanged,
+            FaultCode::BridgeUnavailable => BridgeUnavailable,
+            FaultCode::RestorePending => RestorePending,
+            _ => Stream,
+        },
+        message: fault.message,
+        retryable: fault.retryable,
+    }
 }
 fn port_error(message: &str) -> PortError {
     PortError {
+        kind: core_types::PortErrorKind::Stream,
         message: message.into(),
         retryable: true,
     }

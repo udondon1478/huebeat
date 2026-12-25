@@ -2,6 +2,7 @@
 
 use core_types::sim::{ClickGrid, ClickSource};
 
+pub(crate) mod input;
 mod restore;
 
 use std::{
@@ -131,6 +132,7 @@ pub struct SessionAdapters {
     pub open: Box<OpenPorts>,
     pub retry_restore: Box<RetryRestore>,
     pub dismiss_restore: Option<Box<dyn Fn(&Restore) -> Result<(), Fault> + Send + Sync>>,
+    pub pending_restore: Option<Box<dyn Fn() -> Result<Option<Restore>, Fault> + Send + Sync>>,
     pub reconnect: Option<Box<Reconnect>>,
 }
 
@@ -154,6 +156,7 @@ impl SessionAdapters {
             retry_restore: Box::new(|_, _| {
                 Box::pin(async {
                     Err(PortError {
+                        kind: core_types::PortErrorKind::RestorePending,
                         message: "The Hue restoration adapter is unavailable".into(),
                         retryable: true,
                     })
@@ -161,6 +164,7 @@ impl SessionAdapters {
             }),
             reconnect: None,
             dismiss_restore: None,
+            pending_restore: None,
         }
     }
 }
@@ -237,7 +241,9 @@ struct State {
     snapshot: Snapshot,
     active: Option<Active>,
     next_id: u64,
+    stop_generation: u64,
     telemetry_seq: u64,
+    last_telemetry_ms: Option<u64>,
     fade_from_ms: u64,
     degraded_since: Option<u64>,
     auto_rearm: bool,
@@ -251,6 +257,7 @@ struct State {
     beat_commands: Vec<core_types::BeatControl>,
     analysis_enabled: bool,
     analysis_seq: u64,
+    last_analysis_ms: Option<u64>,
     osc_target: Option<String>,
     genre_override: Option<Id>,
     detected_genre: Option<Id>,
@@ -270,6 +277,7 @@ pub struct Session {
     emit: Arc<dyn Fn(Event) + Send + Sync>,
     adapters: Arc<SessionAdapters>,
     journal: Option<PathBuf>,
+    settings_gate: Arc<Mutex<()>>,
 }
 
 impl Session {
@@ -289,12 +297,15 @@ impl Session {
         let journal_fault = restore::load(journal.as_deref(), &mut snapshot);
         Self {
             adapters: Arc::new(adapters),
+            settings_gate: Arc::new(Mutex::new(())),
             journal,
             state: Arc::new(Mutex::new(State {
                 snapshot,
                 active: None,
                 next_id: 0,
+                stop_generation: 0,
                 telemetry_seq: 0,
+                last_telemetry_ms: None,
                 fade_from_ms: 0,
                 degraded_since: None,
                 auto_rearm: false,
@@ -308,6 +319,7 @@ impl Session {
                 beat_commands: Vec::new(),
                 analysis_enabled: false,
                 analysis_seq: 0,
+                last_analysis_ms: None,
                 osc_target: None,
                 genre_override: None,
                 detected_genre: None,
@@ -333,7 +345,16 @@ impl Session {
         snapshot
     }
 
+    pub fn stop_generation(&self) -> u64 {
+        self.state.lock().unwrap().stop_generation
+    }
+
+    #[cfg(test)]
     pub fn start(&self, args: StartArgs) -> Result<Snapshot, Fault> {
+        self.start_if_current(args, self.stop_generation())
+    }
+
+    pub fn start_if_current(&self, args: StartArgs, generation: u64) -> Result<Snapshot, Fault> {
         if matches!(
             &args.input,
             Input::Line {
@@ -347,7 +368,13 @@ impl Session {
                 "Select a device and channel pair for line input",
             ));
         }
-        self.begin(args.target, SessionMode::Show, Some(args.input), None)
+        self.begin(
+            args.target,
+            SessionMode::Show,
+            Some(args.input),
+            None,
+            generation,
+        )
     }
 
     pub fn test_pattern(&self, args: TestPatternArgs) -> Result<Snapshot, Fault> {
@@ -358,6 +385,7 @@ impl Session {
             },
             None,
             args.duration_ms.as_f64().map(|ms| ms as u64),
+            self.stop_generation(),
         )
     }
 
@@ -367,8 +395,17 @@ impl Session {
         mode: SessionMode,
         input: Option<Input>,
         duration_ms: Option<u64>,
+        stop_generation: u64,
     ) -> Result<Snapshot, Fault> {
+        let _settings = self.settings_gate.lock().unwrap();
         let mut state = self.state.lock().unwrap();
+        if state.stop_generation != stop_generation {
+            return Err(fault(
+                FaultCode::Busy,
+                FaultSource::Session,
+                "Start was cancelled by STOP",
+            ));
+        }
         if !matches!(
             state.snapshot.state,
             SessionState::Idle | SessionState::Faulted
@@ -391,6 +428,8 @@ impl Session {
             &state.analyzer,
         )?;
         state.next_id += 1;
+        state.last_telemetry_ms = None;
+        state.last_analysis_ms = None;
         let id = format!("session-{}", state.next_id);
         state.degraded_since = None;
         state.auto_rearm = false;
@@ -455,6 +494,7 @@ impl Session {
     pub async fn stop(&self) -> Snapshot {
         let mut done = {
             let mut state = self.state.lock().unwrap();
+            state.stop_generation += 1;
             let Some(active) = state.active.as_ref() else {
                 return state.snapshot.clone();
             };
@@ -475,6 +515,10 @@ impl Session {
     }
 
     fn finish(&self, id: &Id, cleanup: Result<Completed, tokio::task::JoinError>) {
+        let durable = cleanup
+            .is_err()
+            .then(|| self.adapters.pending_restore.as_ref().map(|load| load()))
+            .flatten();
         let mut state = self.state.lock().unwrap();
         if state.snapshot.session_id.as_ref() != Some(id) {
             return;
@@ -491,10 +535,21 @@ impl Session {
             .collect();
         let seq = state.snapshot.seq.clone();
         let settings_revision = state.snapshot.settings_revision.clone();
+        let master = state.snapshot.master.clone();
         state.snapshot = idle(state.snapshot.blackout);
+        state.snapshot.master = master;
         state.snapshot.seq = seq;
         state.snapshot.settings_revision = settings_revision;
         state.snapshot.faults = control_faults;
+        match durable {
+            Some(Ok(Some(pending))) => restore::mark_pending(&mut state.snapshot, Some(pending)),
+            Some(Err(error)) => {
+                state.journal_fault = true;
+                restore::mark_pending(&mut state.snapshot, None);
+                state.snapshot.faults.push(error);
+            }
+            _ => {}
+        }
         if let (Some(Target::Hue { bridge_id, area_id }), Ok(completed)) = (&target, &cleanup) {
             if !completed.failures.is_empty() {
                 let pending = Restore {
@@ -516,11 +571,17 @@ impl Session {
             && state.snapshot.restore.is_none()
         {
             state.snapshot.state = SessionState::Faulted;
-            state.snapshot.faults.push(fault(
-                FaultCode::StreamFailed,
-                FaultSource::Session,
-                "Session preparation, streaming or cleanup failed",
-            ));
+            let problem = match cleanup {
+                Ok(Completed {
+                    result: Err(error), ..
+                }) => session_fault(error),
+                _ => fault(
+                    FaultCode::StreamFailed,
+                    FaultSource::Session,
+                    "The session worker failed",
+                ),
+            };
+            state.snapshot.faults.push(problem);
         }
         self.publish(&mut state);
     }
@@ -842,6 +903,76 @@ impl Session {
         self.publish(&mut state);
     }
 
+    pub fn update_settings(
+        &self,
+        store: &mut crate::settings::Store,
+        args: UpdateSettingsArgs,
+    ) -> Result<SettingsState, Fault> {
+        let _settings = self.settings_gate.lock().unwrap();
+        if self.state.lock().unwrap().active.is_some() {
+            let current = store.state().settings;
+            let patch = &args.patch;
+            if patch
+                .input
+                .as_ref()
+                .is_some_and(|value| value != &current.input)
+                || patch
+                    .target
+                    .as_ref()
+                    .is_some_and(|value| value != &current.target)
+                || patch
+                    .analyzer
+                    .as_ref()
+                    .is_some_and(|value| value != &current.analyzer)
+                || patch
+                    .output
+                    .as_ref()
+                    .is_some_and(|value| value != &current.output)
+            {
+                return Err(fault(
+                    FaultCode::Busy,
+                    FaultSource::Settings,
+                    "Stop output before changing the input, target or safety settings",
+                ));
+            }
+        }
+        let result = store.update(args);
+        self.apply_settings(&store.state());
+        result
+    }
+
+    pub fn repair_files(
+        &self,
+        reset_journal: bool,
+        repair: impl FnOnce() -> Result<(), Fault>,
+    ) -> Result<bool, Fault> {
+        let _settings = self.settings_gate.lock().unwrap();
+        {
+            let state = self.state.lock().unwrap();
+            if state.active.is_some() || state.restore_busy {
+                return Err(fault(
+                    FaultCode::Busy,
+                    FaultSource::Settings,
+                    "Stop output before repairing local files",
+                ));
+            }
+        }
+        repair()?;
+        if reset_journal {
+            let mut state = self.state.lock().unwrap();
+            if state.journal_fault && state.snapshot.restore.is_none() {
+                state.journal_fault = false;
+                state.snapshot.state = SessionState::Idle;
+                state.snapshot.output_state = OutputState::Off;
+                state.snapshot.faults.retain(|fault| {
+                    fault.code != FaultCode::RestorePending && fault.code != FaultCode::SaveFailed
+                });
+                self.publish(&mut state);
+            }
+        }
+        Ok(true)
+    }
+
     pub fn release_hold(&self) {
         let mut state = self.state.lock().unwrap();
         if state.snapshot.hold.take().is_some() {
@@ -880,10 +1011,21 @@ impl Session {
         if state.active.is_some() {
             return;
         }
+        self.publish_analysis(&mut state, &telemetry, frame);
+        self.publish_telemetry(&mut state, &mut telemetry);
+    }
+
+    fn publish_telemetry(&self, state: &mut State, telemetry: &mut Telemetry) {
+        if !publication_due(
+            &mut state.last_telemetry_ms,
+            telemetry.t_ms.as_u64().unwrap(),
+            40,
+        ) {
+            return;
+        }
         state.telemetry_seq += 1;
         telemetry.seq = state.telemetry_seq.into();
-        self.publish_analysis(&mut state, &telemetry, frame);
-        (self.emit)(Event::Telemetry(telemetry));
+        (self.emit)(Event::Telemetry(telemetry.clone()));
     }
 
     fn publish_analysis(
@@ -895,6 +1037,13 @@ impl Session {
         let Some(frame) = frame.filter(|_| state.analysis_enabled) else {
             return;
         };
+        if !publication_due(
+            &mut state.last_analysis_ms,
+            telemetry.t_ms.as_u64().unwrap(),
+            67,
+        ) {
+            return;
+        }
         state.analysis_seq += 1;
         (self.emit)(Event::Analysis(AnalysisDetail {
             version: Constant,
@@ -1007,36 +1156,30 @@ impl Session {
         let mut lamps = Vec::new();
         let result = self.stream(&mut run, &mut lamps).await;
         if !lamps.is_empty() {
-            let black = LightFrame {
-                channels: lamps
-                    .iter()
-                    .flat_map(|lamp| {
-                        lamp.channels.iter().map(|&channel_id| LightChannel {
-                            lamp_id: lamp.id.clone(),
-                            channel_id,
-                            rgb: [0.0; 3],
-                        })
-                    })
-                    .collect(),
-            };
+            let black = lamp_frame(&lamps, [0.0; 3], None);
             let policy = crate::settings::safety_policy(&self.state.lock().unwrap().output);
-            let black = run
-                .ports
-                .governor
-                .apply(self.clock.now_ms(), &policy, FrameMode::ForcedBlack, black)
-                .frame;
-            let _ = run.ports.sink.submit(&black, &self.operation()).await;
+            for _ in 0..3 {
+                time::sleep(TICK).await;
+                let frame = run.ports.governor.apply(
+                    self.clock.now_ms(),
+                    &policy,
+                    FrameMode::ForcedBlack,
+                    black.clone(),
+                );
+                let sent = run
+                    .ports
+                    .sink
+                    .submit(&frame.frame, &self.operation())
+                    .await
+                    .is_ok_and(|result| was_sent(&result));
+                run.ports.governor.finish_submission(sent);
+            }
         }
         let cleanup = run
             .ports
             .sink
             .stop_restore(&self.operation_for(8_000))
             .await;
-        let closed = if run.selection.is_some() {
-            run.ports.input.close()
-        } else {
-            Ok(())
-        };
         let failures = match cleanup {
             Ok(failures) => failures,
             Err(error) => {
@@ -1054,9 +1197,9 @@ impl Session {
         };
         Completed {
             result: if run.cancellation.is_cancelled() {
-                closed
+                Ok(())
             } else {
-                result.and(closed)
+                result
             },
             failures,
             lamps,
@@ -1082,16 +1225,19 @@ impl Session {
         }
         let mut operation = self.operation();
         operation.cancellation = cancellation.clone();
-        if let Some(selection) = selection {
-            ports.input.open(selection, &operation)?;
-            if let (
-                Some(id),
-                InputSelection::Loopback { device_id, .. } | InputSelection::Line { device_id, .. },
-            ) = (ports.input.selected_device_id(), selection)
-            {
-                *device_id = Some(id);
+        let mut capture = if let Some(selection) = selection {
+            let source = std::mem::replace(&mut ports.input, Box::<ClickSource>::default());
+            let (capture, opened) =
+                input::Capture::launch(source, selection.clone(), self.clock.clone());
+            tokio::select! {
+                biased;
+                _ = stopped.changed() => return Ok(()),
+                result = opened => result.map_err(|_| input::Capture::unavailable())??,
             }
-        }
+            Some(capture)
+        } else {
+            None
+        };
         operation.deadline_ms = self.clock.now_ms().saturating_add(8_000);
         *lamps = ports.sink.prepare(target, &operation).await?;
         let started_ms = self.clock.now_ms();
@@ -1108,6 +1254,7 @@ impl Session {
             {
                 if !lamps.iter().any(|lamp| &lamp.id == lamp_id) {
                     return Err(PortError {
+                        kind: core_types::PortErrorKind::AreaMissing,
                         message: "Test lamp is missing".into(),
                         retryable: false,
                     });
@@ -1142,7 +1289,6 @@ impl Session {
         let mut submit_failed = false;
         let mut frame_drops = 0_u64;
         let mut audio_drops = 0_u64;
-        let mut next_input_retry = 0_u64;
         let mut next_output_retry = 0_u64;
         let mut osc = crate::adapters::osc::Output::default();
         let mut features = crate::adapters::features::FeatureAggregator::new();
@@ -1197,14 +1343,8 @@ impl Session {
                 downbeats: Vec::new(),
                 band_hits: Vec::new(),
             };
-            for _ in 0..if duration_ms.is_some() { 0 } else { 8 } {
-                let block = ports
-                    .input
-                    .read(now)
-                    .unwrap_or_else(|error| AudioRead::Lost {
-                        at_ms: now,
-                        reason: error.message,
-                    });
+            for _ in 0..if capture.is_some() { 8 } else { 0 } {
+                let block = capture.as_mut().unwrap().read(now);
                 match &block {
                     AudioRead::Block(_) => {
                         audio = AudioState::Signal;
@@ -1220,6 +1360,7 @@ impl Session {
                 if block == AudioRead::Pending {
                     break;
                 }
+                let lost = matches!(block, AudioRead::Lost { .. });
                 if let AudioRead::Block(block) = &block {
                     for &sample in &block.interleaved {
                         peak = peak.max(sample.abs());
@@ -1236,6 +1377,9 @@ impl Session {
                 beat.beats.append(&mut update.beats);
                 beat.downbeats.append(&mut update.downbeats);
                 beat.band_hits.append(&mut update.band_hits);
+                if lost {
+                    break;
+                }
             }
             beat.grid = ports.beat.snapshot(now);
             let grid = wire_grid(beat.grid.clone());
@@ -1266,16 +1410,6 @@ impl Session {
             }
             let mut operation = self.operation();
             operation.cancellation = cancellation.clone();
-            if audio == AudioState::Lost && now >= next_input_retry {
-                if let Some(selection) = selection.as_ref() {
-                    next_input_retry = now.saturating_add(1_000);
-                    if ports.input.close().is_ok()
-                        && ports.input.open(selection, &operation).is_ok()
-                    {
-                        let _ = ports.beat.control(core_types::BeatControl::Reset, now);
-                    }
-                }
-            }
             let health = ports.sink.health(&operation).await;
             let mut ready = matches!(health, Ok(core_types::SinkHealth::Ready));
             let mut recovery_fault = None;
@@ -1289,7 +1423,11 @@ impl Session {
                         self.observe(&mut state, audio.clone(), OutputState::Lost, resumed_at);
                     }
                     next_output_retry = now.saturating_add(1_000);
-                    match reconnect(ports.sink.as_mut(), target, &operation).await {
+                    let recovery_operation = Operation {
+                        deadline_ms: now.saturating_add(8_000),
+                        cancellation: cancellation.clone(),
+                    };
+                    match reconnect(ports.sink.as_mut(), target, &recovery_operation).await {
                         Ok(ReconnectStatus::SameTarget) => {
                             ready = true;
                             submit_failed = false;
@@ -1302,7 +1440,7 @@ impl Session {
                     }
                 }
             }
-            let (frame, mode, policy, frame_cancel) = {
+            let (snapshot, show, fade, silence, mode, policy, frame_cancel) = {
                 let mut state = self.state.lock().unwrap();
                 if !matches!(
                     state.snapshot.state,
@@ -1411,77 +1549,74 @@ impl Session {
                         state.snapshot.pending_cue = Some(cue);
                     }
                 }
-                let mut frame = match &state.snapshot.mode {
-                    Some(SessionMode::Test {
-                        pattern: TestPattern::Identify { lamp_id },
-                    }) => lamp_frame(lamps, [0.7; 3], Some(lamp_id)),
-                    Some(SessionMode::Test {
-                        pattern: TestPattern::Rainbow,
-                    }) => {
-                        let theta = now.saturating_sub(started_ms) as f32 * 0.002;
-                        lamp_frame(
-                            lamps,
-                            [0.0, 2.094, 4.189].map(|phase| (1.0 + (theta + phase).cos()) * 0.5),
-                            None,
-                        )
-                    }
-                    _ => {
-                        let mut positioned = lamps.clone();
-                        if let Some(area) = &state.snapshot.area {
-                            for item in &mut positioned {
-                                if let Some(lamp) =
-                                    area.lamps.iter().find(|lamp| lamp.id == item.id)
-                                {
-                                    item.position = lamp
-                                        .position
-                                        .as_ref()
-                                        .map(|position| position.each_ref().map(float));
-                                }
+                state.in_flight_frame = Cancellation::default();
+                (
+                    state.snapshot.clone(),
+                    state.show.clone(),
+                    fade,
+                    silence,
+                    mode,
+                    policy,
+                    state.in_flight_frame.clone(),
+                )
+            };
+            let mut frame = match &snapshot.mode {
+                Some(SessionMode::Test {
+                    pattern: TestPattern::Identify { lamp_id },
+                }) => lamp_frame(lamps, [0.7; 3], Some(lamp_id)),
+                Some(SessionMode::Test {
+                    pattern: TestPattern::Rainbow,
+                }) => {
+                    let theta = now.saturating_sub(started_ms) as f32 * 0.002;
+                    lamp_frame(
+                        lamps,
+                        [0.0, 2.094, 4.189].map(|phase| (1.0 + (theta + phase).cos()) * 0.5),
+                        None,
+                    )
+                }
+                _ => {
+                    let mut positioned = lamps.clone();
+                    if let Some(area) = &snapshot.area {
+                        for item in &mut positioned {
+                            if let Some(lamp) = area.lamps.iter().find(|lamp| lamp.id == item.id) {
+                                item.position = lamp
+                                    .position
+                                    .as_ref()
+                                    .map(|position| position.each_ref().map(float));
                             }
                         }
-                        let frame = ports.renderer.render(
-                            now,
-                            &state.snapshot,
-                            &state.show,
-                            &positioned,
-                            &beat,
-                            &policy,
-                        );
-                        let transition = ports.renderer.transition_until_ms().map(Number::from);
-                        if transition != state.snapshot.transition_until_ms {
-                            state.snapshot.transition_until_ms = transition;
-                            self.publish(&mut state);
-                        }
-                        frame
                     }
-                };
-                if state.snapshot.freeze {
-                    if let Some(frozen) = &last_frame {
-                        frame = LightFrame::clone(frozen);
-                    }
-                } else {
-                    last_frame = Some(frame.clone());
-                }
-                if state.snapshot.hold.is_some() {
-                    for channel in &mut frame.channels {
-                        channel.rgb = [1.0; 3];
-                    }
-                }
-                let scale = fade * state.snapshot.master.as_f64().unwrap() as f32 * silence;
-                for channel in &mut frame.channels {
-                    channel.rgb = channel.rgb.map(|value| value * scale);
-                }
-                if mode != FrameMode::ForcedBlack {
-                    if let Some(SessionMode::Test {
-                        pattern: TestPattern::Identify { lamp_id },
-                    }) = &state.snapshot.mode
+                    let frame =
+                        ports
+                            .renderer
+                            .render(now, &snapshot, &show, &positioned, &beat, &policy);
+                    let transition = ports.renderer.transition_until_ms().map(Number::from);
+                    let mut state = self.state.lock().unwrap();
+                    if !frame_cancel.is_cancelled()
+                        && transition != state.snapshot.transition_until_ms
                     {
-                        frame.channels.retain(|channel| &channel.lamp_id == lamp_id);
+                        state.snapshot.transition_until_ms = transition;
+                        self.publish(&mut state);
                     }
+                    frame
                 }
-                state.in_flight_frame = Cancellation::default();
-                (frame, mode, policy, state.in_flight_frame.clone())
             };
+            if snapshot.freeze {
+                if let Some(frozen) = &last_frame {
+                    frame = LightFrame::clone(frozen);
+                }
+            } else {
+                last_frame = Some(frame.clone());
+            }
+            if snapshot.hold.is_some() {
+                for channel in &mut frame.channels {
+                    channel.rgb = [1.0; 3];
+                }
+            }
+            let scale = fade * snapshot.master.as_f64().unwrap() as f32 * silence;
+            for channel in &mut frame.channels {
+                channel.rgb = channel.rgb.map(|value| value * scale);
+            }
             let mut governed = ports.governor.apply(now, &policy, mode, frame);
             if mode == FrameMode::ForcedBlack {
                 governed.frame = governed.frame.black();
@@ -1504,6 +1639,7 @@ impl Session {
             } else {
                 unknown_delivery()
             };
+            ports.governor.finish_submission(was_sent(&delivery));
             if matches!(delivery.delivery, core_types::Delivery::Unknown) {
                 frame_drops += 1;
             }
@@ -1528,7 +1664,6 @@ impl Session {
             {
                 return Ok(());
             }
-            state.telemetry_seq += 1;
             state.snapshot.grid = grid.clone();
             let wire_lamps = lamps
                 .iter()
@@ -1556,7 +1691,7 @@ impl Session {
                     last_sent_at_ms: delivery.last_sent_at_ms.map(Number::from),
                 })
                 .collect();
-            let telemetry = Telemetry {
+            let mut telemetry = Telemetry {
                 version: Constant,
                 seq: state.telemetry_seq.into(),
                 t_ms: now.into(),
@@ -1601,7 +1736,7 @@ impl Session {
             } else {
                 None
             };
-            (self.emit)(Event::Telemetry(telemetry));
+            self.publish_telemetry(&mut state, &mut telemetry);
             drop(state);
             if duration_ms.is_none() {
                 osc.update(
@@ -1648,6 +1783,49 @@ fn lamp_frame(lamps: &[OutputLamp], rgb: [f32; 3], only: Option<&Id>) -> LightFr
             })
             .collect(),
     }
+}
+
+fn was_sent(submission: &core_types::Submission) -> bool {
+    matches!(
+        submission.delivery,
+        core_types::Delivery::SentUnconfirmed | core_types::Delivery::Simulated
+    )
+}
+
+fn publication_due(last: &mut Option<u64>, now: u64, interval: u64) -> bool {
+    if last.is_some_and(|value| now.saturating_sub(value) < interval) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
+fn session_fault(error: PortError) -> Fault {
+    use core_types::PortErrorKind::*;
+    let code = match error.kind {
+        Stream => FaultCode::StreamFailed,
+        InputLost => FaultCode::InputLost,
+        AreaBusy => FaultCode::AreaBusy,
+        AreaMissing => FaultCode::AreaMissing,
+        Authentication => FaultCode::Authentication,
+        TrustRequired => FaultCode::TrustRequired,
+        TrustChanged => FaultCode::TrustChanged,
+        BridgeUnavailable => FaultCode::BridgeUnavailable,
+        RestorePending => FaultCode::RestorePending,
+    };
+    let source = match error.kind {
+        InputLost => FaultSource::Input,
+        Stream => FaultSource::Session,
+        _ => FaultSource::Hue,
+    };
+    let message = match error.kind {
+        InputLost => "The selected input could not be opened or read",
+        Stream => "The lighting stream failed",
+        _ => &error.message,
+    };
+    let mut problem = fault(code, source, message);
+    problem.retryable = error.retryable;
+    problem
 }
 
 fn set_runtime_fault(

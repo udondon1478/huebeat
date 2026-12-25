@@ -132,6 +132,7 @@ export function mockTransport(scenario: string, ticking: boolean, recordCalls = 
     switch (name) {
       case 'v1_snapshot': return state
       case 'v1_get_settings': return settings
+      case 'v1_repair_files': return true
       case 'v1_update_settings': {
         const { patch, expected_rev } = raw as Commands['v1_update_settings']['args']
         if (expected_rev !== settings.revision) throw fault('stale_revision', 'settings', 'Revision changed')

@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 pub fn production(hue: Arc<hue::Service>) -> SessionAdapters {
     let output = hue.clone();
     let retry = hue.clone();
+    let pending = hue.clone();
     let history = Arc::new(Mutex::new(Vec::<EffectHistory>::new()));
     SessionAdapters {
         open: Box::new(move |clock, selected, target, analyzer| {
@@ -58,6 +59,7 @@ pub fn production(hue: Arc<hue::Service>) -> SessionAdapters {
                 history: history.clone(),
                 target: target.clone(),
                 governor,
+                candidate: None,
             });
             ports.renderer = Box::<show::Renderer>::default();
             Ok(ports)
@@ -67,6 +69,7 @@ pub fn production(hue: Arc<hue::Service>) -> SessionAdapters {
             Box::pin(async move { service.retry(restore, operation).await })
         }),
         dismiss_restore: Some(Box::new(move |restore| hue.dismiss(restore))),
+        pending_restore: Some(Box::new(move || pending.pending())),
         reconnect: Some(Box::new(|sink, target, operation| {
             sink.recover(target, operation)
         })),
@@ -83,6 +86,7 @@ struct SharedGovernor {
     history: Arc<Mutex<Vec<EffectHistory>>>,
     target: OutputTarget,
     governor: Arc<Mutex<effects::OutputGovernor>>,
+    candidate: Option<(u64, effects::OutputGovernor)>,
 }
 
 impl FrameGovernor for SharedGovernor {
@@ -93,6 +97,16 @@ impl FrameGovernor for SharedGovernor {
         mode: FrameMode,
         frame: LightFrame,
     ) -> GovernedFrame {
+        let mut next = self.governor.lock().unwrap().clone();
+        let frame = next.apply(now, policy, mode, frame);
+        self.candidate = Some((now, next));
+        frame
+    }
+
+    fn finish_submission(&mut self, sent: bool) {
+        let Some((now, next)) = self.candidate.take().filter(|_| sent) else {
+            return;
+        };
         if let Some(entry) = self
             .history
             .lock()
@@ -102,13 +116,11 @@ impl FrameGovernor for SharedGovernor {
         {
             entry.last_used_ms = now;
         }
-        self.governor
-            .lock()
-            .unwrap()
-            .apply(now, policy, mode, frame)
+        *self.governor.lock().unwrap() = next;
     }
 
     fn reset(&mut self) {
+        self.candidate = None;
         self.governor.lock().unwrap().reset();
     }
 }

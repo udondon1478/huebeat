@@ -1210,6 +1210,25 @@ pub struct UpdateSettingsArgs {
 
 pub type UpdateSettingsResult = WireResult<SettingsState>;
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum RepairFilesArgsKind {
+    #[serde(rename = "settings")]
+    Settings,
+    #[serde(rename = "bridges")]
+    Bridges,
+    #[serde(rename = "restore")]
+    Restore,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepairFilesArgs {
+    pub kind: RepairFilesArgsKind,
+    pub confirmed: bool,
+}
+
+pub type RepairFilesResult = WireResult<bool>;
+
 pub type ListScenesArgs = EmptyArgs;
 
 pub type ListScenesResult = WireResult<Vec<Scene>>;
@@ -1271,6 +1290,7 @@ pub(super) fn args_round_trip(name: &str, value: serde_json::Value) -> serde_jso
         "v1_restore" => round_trip::<RestoreArgs>(value),
         "v1_get_settings" => round_trip::<GetSettingsArgs>(value),
         "v1_update_settings" => round_trip::<UpdateSettingsArgs>(value),
+        "v1_repair_files" => round_trip::<RepairFilesArgs>(value),
         "v1_list_scenes" => round_trip::<ListScenesArgs>(value),
         "v1_list_palettes" => round_trip::<ListPalettesArgs>(value),
         "v1_scene_previews" => round_trip::<ScenePreviewsArgs>(value),
@@ -1304,6 +1324,7 @@ pub(super) fn result_round_trip(name: &str, value: serde_json::Value) -> serde_j
         "v1_restore" => round_trip::<RestoreResult>(value),
         "v1_get_settings" => round_trip::<GetSettingsResult>(value),
         "v1_update_settings" => round_trip::<UpdateSettingsResult>(value),
+        "v1_repair_files" => round_trip::<RepairFilesResult>(value),
         "v1_list_scenes" => round_trip::<ListScenesResult>(value),
         "v1_list_palettes" => round_trip::<ListPalettesResult>(value),
         "v1_scene_previews" => round_trip::<ScenePreviewsResult>(value),

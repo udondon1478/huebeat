@@ -51,6 +51,11 @@ impl Clock for FixtureClock {
 struct MockClip {
     offline: AtomicBool,
     refuse_restore: AtomicBool,
+    warn_restore: AtomicBool,
+    request_delay_ms: AtomicU64,
+    transition_delay_ms: AtomicU64,
+    next_start_status: AtomicU64,
+    drop_dtls: AtomicBool,
     owner: Mutex<Option<String>>,
     requests: AtomicU64,
     authenticated: AtomicU64,
@@ -100,7 +105,7 @@ impl Fixture {
         let clip = Arc::new(MockClip::default());
         let (endpoint, rest) = https_fixture(clip.clone()).await;
         let frames = Arc::new(Mutex::new(VecDeque::with_capacity(512)));
-        let (dtls_port, stream) = dtls_fixture(clock.clone(), frames.clone()).await;
+        let (dtls_port, stream) = dtls_fixture(clock.clone(), frames.clone(), clip.clone()).await;
         let mut service = Service::new(dir.clone(), clock.clone());
         service.dtls_port = dtls_port;
         service.fixture_keys = Some(Arc::new(Mutex::new(
@@ -723,6 +728,20 @@ async fn interrupted_worker_leaves_a_restartable_lease_and_identify_addresses_on
     state(&session, SessionState::Faulted).await;
     assert_eq!(fixture.clip.stops.load(Ordering::Relaxed), 0);
     assert!(fixture.service.pending().unwrap().is_some());
+    assert_eq!(
+        session.snapshot().restore.as_ref().unwrap().pending.len(),
+        3
+    );
+    assert!(
+        session
+            .blackout(BlackoutArgs {
+                enabled: true,
+                session_id: None
+            })
+            .unwrap()
+            .blackout
+    );
+    assert!(session.stop().await.blackout);
     let reopened = fixture.session();
     let job = reopened.snapshot().restore.unwrap();
     assert_eq!(job.pending.len(), 3);
@@ -749,8 +768,12 @@ async fn interrupted_worker_leaves_a_restartable_lease_and_identify_addresses_on
         .unwrap();
     state(&reopened, SessionState::Running).await;
     let (_, packet) = fixture.frame_after(before, Some(false)).await;
-    assert_eq!(packet.len(), 52 + 7);
+    assert_eq!(packet.len(), 52 + 7 * 3);
     assert_eq!(packet[52], 4);
+    assert!(packet[53..59].iter().any(|component| *component != 0));
+    for channel in packet[59..].chunks_exact(7) {
+        assert!(channel[1..].iter().all(|component| *component == 0));
+    }
     assert_eq!(reopened.stop().await.state, SessionState::Idle);
 }
 
@@ -858,6 +881,11 @@ async fn request(
     let mut body = vec![0; length];
     tls.read_exact(&mut body).await?;
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    sleep(Duration::from_millis(
+        fixture.request_delay_ms.load(Ordering::Relaxed),
+    ))
+    .await;
+    let mut status = 200;
     let response = match (method, path) {
         ("GET", "/") | ("GET", "/auth/v2") => json!({}),
         ("GET", "/clip/v2/resource/entertainment_configuration") => {
@@ -895,12 +923,28 @@ async fn request(
             if path == format!("/clip/v2/resource/entertainment_configuration/{AREA}") =>
         {
             let mut owner = fixture.owner.lock().unwrap();
-            if body["action"] == "start" && owner.is_none() {
-                *owner = Some(OWNER.into());
+            let delay = fixture.transition_delay_ms.load(Ordering::Relaxed);
+            let authorize = |desired: Option<String>| {
+                let fixture = fixture.clone();
+                tokio::spawn(async move {
+                    sleep(Duration::from_millis(delay)).await;
+                    *fixture.owner.lock().unwrap() = desired;
+                });
+            };
+            let forced_status = if body["action"] == "start" {
+                fixture.next_start_status.swap(0, Ordering::Relaxed)
+            } else {
+                0
+            };
+            if forced_status != 0 {
+                status = forced_status;
+                json!({"errors":[{"description":"fixture refused start"}],"data":[]})
+            } else if body["action"] == "start" && owner.is_none() {
+                if delay == 0 { *owner = Some(OWNER.into()); } else { authorize(Some(OWNER.into())); }
                 fixture.starts.fetch_add(1, Ordering::Relaxed);
                 json!({"errors":[],"data":[]})
             } else if body["action"] == "stop" && owner.as_deref() == Some(OWNER) {
-                *owner = None;
+                if delay == 0 { *owner = None; } else { authorize(None); }
                 fixture.stops.fetch_add(1, Ordering::Relaxed);
                 json!({"errors":[],"data":[]})
             } else {
@@ -916,13 +960,17 @@ async fn request(
                     .lock()
                     .unwrap()
                     .insert(path.rsplit('/').next().unwrap().into(), body);
-                json!({"errors":[],"data":[]})
+                if fixture.warn_restore.load(Ordering::Relaxed) {
+                    json!({"errors":[{"description":"may not have effect"}],"data":[]})
+                } else {
+                    json!({"errors":[],"data":[]})
+                }
             }
         }
         _ => json!({"errors":[{"description":"unexpected fixture request"}],"data":[]}),
     }
     .to_string();
-    let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\nhue-application-id: {OWNER}\r\nConnection: close\r\n\r\n{response}", response.len());
+    let reply = format!("HTTP/1.1 {status} Response\r\nContent-Length: {}\r\nContent-Type: application/json\r\nhue-application-id: {OWNER}\r\nConnection: close\r\n\r\n{response}", response.len());
     tls.write_all(reply.as_bytes()).await?;
     tls.shutdown().await
 }
@@ -930,6 +978,7 @@ async fn request(
 async fn dtls_fixture(
     clock: Arc<FixtureClock>,
     frames: Arc<Mutex<VecDeque<(u64, Vec<u8>)>>>,
+    fixture: Arc<MockClip>,
 ) -> (u16, JoinHandle<()>) {
     async fn bind(endpoint: SocketAddr) -> tokio::net::UdpSocket {
         timeout(Duration::from_secs(2), async {
@@ -969,6 +1018,9 @@ async fn dtls_fixture(
                 while let Ok(Ok(size)) =
                     timeout(Duration::from_secs(2), connection.recv(&mut packet)).await
                 {
+                    if fixture.drop_dtls.swap(false, Ordering::Relaxed) {
+                        break;
+                    }
                     if size >= 52 {
                         let mut frames = frames.lock().unwrap();
                         if frames.len() == 512 {

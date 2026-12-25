@@ -53,9 +53,11 @@ pub async fn v1_start(app: AppHandle, args: Value) -> StartResult {
         Err(error) => return WireResult::failure(error),
     };
     let monitor = app.state::<MonitorControl>();
+    let session = app.state::<Session>();
+    let generation = session.stop_generation();
     let mut slot = monitor.gate.lock().await;
     slot.stop().await;
-    reply(app.state::<Session>().start(args))
+    reply(session.start_if_current(args, generation))
 }
 
 #[tauri::command]
@@ -118,15 +120,54 @@ pub fn v1_update_settings(
 ) -> UpdateSettingsResult {
     reply(decode("v1_update_settings", args).and_then(|args| {
         let mut store = store.lock().unwrap();
-        let result = store.update(args);
+        let result = session.update_settings(&mut store, args);
         let state = store.state();
-        session.apply_settings(&state);
         crate::platform::update_hotkey(&app, &state.settings.keyboard);
         if let Err(error) = &result {
             session.report_fault(error.clone());
         }
         result
     }))
+}
+
+#[tauri::command]
+pub fn v1_repair_files(
+    session: State<'_, Session>,
+    store: State<'_, std::sync::Mutex<settings::Store>>,
+    service: State<'_, Arc<Service>>,
+    app: AppHandle,
+    args: Value,
+) -> RepairFilesResult {
+    reply(
+        decode::<RepairFilesArgs>("v1_repair_files", args).and_then(|args| {
+            if !args.confirmed {
+                return Err(fault(
+                    FaultCode::InvalidArgument,
+                    FaultSource::Settings,
+                    "Confirm the repair first",
+                ));
+            }
+            match args.kind {
+                RepairFilesArgsKind::Settings => {
+                    let mut store = store.lock().unwrap();
+                    session.repair_files(false, || {
+                        store.repair()?;
+                        let state = store.state();
+                        session.apply_settings(&state);
+                        session.clear_fault(FaultCode::SettingsCorrupt);
+                        crate::platform::update_hotkey(&app, &state.settings.keyboard);
+                        Ok(())
+                    })
+                }
+                RepairFilesArgsKind::Bridges => {
+                    session.repair_files(false, || service.repair_registry())
+                }
+                RepairFilesArgsKind::Restore => {
+                    session.repair_files(true, || service.repair_journal())
+                }
+            }
+        }),
+    )
 }
 
 #[tauri::command]

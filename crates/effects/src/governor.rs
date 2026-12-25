@@ -108,7 +108,7 @@ impl History {
 /// Keep one instance for the output area, including during blackout and recovery.
 /// Submit its returned frame unchanged. Reset only after output has been dark for
 /// at least one second or when selecting a different output area.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct OutputGovernor {
     previous: LightFrame,
     lamps: BTreeMap<String, History>,

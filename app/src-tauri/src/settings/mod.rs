@@ -3,14 +3,15 @@
 use crate::ipc::types::*;
 
 pub fn defaults() -> SettingsState {
+    let analyzer = analysis::AnalyzerConfig::default();
     serde_json::from_value(serde_json::json!({
         "revision": 0, "saved_revision": 0, "dirty": false,
         "settings": {
             "schema_version": 1, "input": {"kind": "line", "device_id": null, "channels": null},
             "target": null,
             "analyzer": {
-                "sensitivity": [0.5, 0.5, 0.5, 0.5], "min_interval_ms": [0, 0, 0, 0],
-                "low_only": false, "threshold_mode": "auto", "manual_threshold": [0.5, 0.5, 0.5, 0.5],
+                "sensitivity": analyzer.sensitivity, "min_interval_ms": analyzer.min_interval_ms,
+                "low_only": analyzer.low_only, "threshold_mode": analyzer.threshold_mode, "manual_threshold": analyzer.manual_threshold,
                 "silence_dbfs": -60, "silence_free_ms": 8000, "hold_bars": 32, "latency_offset_ms": 0
             },
             "output": {
@@ -20,12 +21,13 @@ pub fn defaults() -> SettingsState {
                 "recovery_fade_ms": 1000
             },
             "layout": {"lamps": []}, "show": {
-                "initial_scene_id": "quiet", "scene_pad_ids": effects::Scene::ALL.map(effects::Scene::id), "color_pad_ids": [],
+                "initial_scene_id": "quiet", "scene_pad_ids": effects::Scene::ALL.map(effects::Scene::id),
+                "color_pad_ids": ["house", "techno", "reggaeton", "drum_and_bass", "trance", "hardstyle"],
                 "initial_color": {"kind": "scene"}, "scenes": crate::adapters::show::scenes(), "palettes": crate::adapters::show::palettes(), "auto_sections": false
             },
             "keyboard": [], "midi": [], "osc": {"target": null}, "ui": {"reduce_motion": false, "master_side": "right"}
         }
-    })).expect("valid mock defaults")
+    })).expect("valid built-in settings")
 }
 
 use std::{
@@ -70,6 +72,24 @@ impl Store {
 
     pub fn load_fault(&self) -> Option<Fault> {
         self.load_fault.clone()
+    }
+
+    pub fn repair(&mut self) -> Result<(), Fault> {
+        if let Some(problem) = self.load_fault() {
+            archive_corrupt(&self.path).map_err(|_| problem)?;
+            let state = defaults();
+            let bytes = serde_json::to_vec_pretty(&state).expect("serializable settings");
+            write_atomic(&self.path, &bytes).map_err(|_| {
+                fault(
+                    FaultCode::SaveFailed,
+                    FaultSource::Settings,
+                    "Unable to save repaired settings",
+                )
+            })?;
+            self.state = state;
+            self.load_fault = None;
+        }
+        Ok(())
     }
 
     pub fn update(&mut self, args: UpdateSettingsArgs) -> Result<SettingsState, Fault> {
@@ -120,6 +140,18 @@ impl Store {
         }
         Ok(self.state())
     }
+}
+
+pub(crate) fn archive_corrupt(path: &Path) -> io::Result<()> {
+    if !path.try_exists()? {
+        return Ok(());
+    }
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_nanos();
+    let archive = path.with_extension(format!("corrupt-{}-{timestamp}", std::process::id()));
+    fs::rename(path, archive)
 }
 
 fn load(path: &Path, dir: &Path) -> io::Result<SettingsState> {
@@ -185,13 +217,39 @@ fn load(path: &Path, dir: &Path) -> io::Result<SettingsState> {
 }
 
 fn migrate(text: &str) -> io::Result<SettingsState> {
+    migrate_with_devices(text, audio_capture::list_devices)
+}
+
+fn migrate_with_devices(
+    text: &str,
+    devices: impl FnOnce() -> Vec<audio_capture::AudioDeviceInfo>,
+) -> io::Result<SettingsState> {
     let legacy: crate::config::AppConfig = toml::from_str(text).map_err(io::Error::other)?;
     let mut state = defaults();
-    if legacy.audio_device.is_some() {
-        state.settings.input = Input::Loopback {
-            device_id: legacy.audio_device,
-            channels: None,
-        };
+    if let Some(selector) = legacy.audio_device {
+        if let Some(name) = selector.strip_prefix("input:") {
+            let mut matches = devices().into_iter().filter(|device| {
+                device.kind == audio_capture::DeviceKind::Input
+                    && (device.id == selector || device.name == name)
+            });
+            if let (Some(device), None) = (matches.next(), matches.next()) {
+                let channels = match device.channels {
+                    0 => None,
+                    1 => Some([0.into(), 0.into()]),
+                    2 => Some([0.into(), 1.into()]),
+                    _ => None,
+                };
+                state.settings.input = Input::Line {
+                    device_id: Some(device.id),
+                    channels,
+                };
+            }
+        } else {
+            state.settings.input = Input::Loopback {
+                device_id: Some(selector),
+                channels: None,
+            };
+        }
     }
     state.settings.osc.target = legacy.osc_target;
     if let Some(genre) = legacy
@@ -358,4 +416,31 @@ mod tests {
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir).unwrap();
     }
+}
+#[test]
+fn first_run_uses_analysis_defaults_and_six_color_pads() {
+    let settings = defaults().settings;
+    let analyzer = analysis::AnalyzerConfig::default();
+    assert_eq!(
+        settings
+            .analyzer
+            .sensitivity
+            .map(|n| n.as_f64().unwrap() as f32),
+        analyzer.sensitivity
+    );
+    assert_eq!(
+        settings
+            .analyzer
+            .min_interval_ms
+            .map(|n| n.as_f64().unwrap() as f32),
+        analyzer.min_interval_ms
+    );
+    assert_eq!(
+        settings
+            .analyzer
+            .manual_threshold
+            .map(|n| n.as_f64().unwrap() as f32),
+        analyzer.manual_threshold
+    );
+    assert_eq!(settings.show.color_pad_ids.len(), 6);
 }

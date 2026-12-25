@@ -99,8 +99,22 @@ pub enum AudioRead {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortError {
+    pub kind: PortErrorKind,
     pub message: String,
     pub retryable: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortErrorKind {
+    Stream,
+    InputLost,
+    AreaBusy,
+    AreaMissing,
+    Authentication,
+    TrustRequired,
+    TrustChanged,
+    BridgeUnavailable,
+    RestorePending,
 }
 
 impl std::fmt::Display for PortError {
@@ -327,5 +341,6 @@ pub trait FrameGovernor: Send {
         mode: FrameMode,
         frame: LightFrame,
     ) -> GovernedFrame;
+    fn finish_submission(&mut self, _sent: bool) {}
     fn reset(&mut self);
 }

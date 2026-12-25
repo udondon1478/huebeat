@@ -506,6 +506,7 @@ impl BeatClock for AudioBeatClock {
     fn control(&mut self, command: BeatControl, now_ms: u64) -> Result<(), PortError> {
         let now = now_ms as f64;
         let invalid = |message: &str| PortError {
+            kind: core_types::PortErrorKind::InputLost,
             message: message.into(),
             retryable: false,
         };

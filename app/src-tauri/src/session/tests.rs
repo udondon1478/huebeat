@@ -133,6 +133,7 @@ impl LightSink for DelayedPrepare {
             self.proceed.notified().await;
             assert!(operation.cancellation.is_cancelled());
             Err(PortError {
+                kind: core_types::PortErrorKind::Stream,
                 message: "cancelled fixture".into(),
                 retryable: false,
             })
@@ -421,6 +422,7 @@ impl LightSink for Unrestored {
             Ok(vec![core_types::RestoreFailure {
                 lamp_id: "fixture".into(),
                 error: PortError {
+                    kind: core_types::PortErrorKind::Stream,
                     message: "loopback fixture".into(),
                     retryable: true,
                 },
@@ -443,6 +445,7 @@ async fn restore_retry_and_dismiss_block_other_starts_and_survive_reload() {
         retry_restore: Box::new(|_, _| Box::pin(async { Ok(vec![]) })),
         reconnect: None,
         dismiss_restore: None,
+        pending_restore: None,
     };
     for action in [RestoreArgsAction::Retry, RestoreArgsAction::Dismiss] {
         let session = Session::with_adapters(
@@ -515,6 +518,7 @@ async fn occupied_or_changed_target_stays_dark_until_explicit_rearm() {
             }),
             retry_restore: Box::new(|_, _| Box::pin(async { Ok(Vec::new()) })),
             dismiss_restore: None,
+            pending_restore: None,
             reconnect: Some(Box::new(move |_, target, _| {
                 assert_eq!(
                     target,

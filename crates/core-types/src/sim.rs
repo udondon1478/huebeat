@@ -145,6 +145,7 @@ impl BeatClock for ClickGrid {
 
 fn error(message: &str) -> PortError {
     PortError {
+        kind: crate::PortErrorKind::InputLost,
         message: message.into(),
         retryable: false,
     }

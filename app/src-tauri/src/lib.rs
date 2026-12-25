@@ -109,6 +109,7 @@ pub fn run() {
             v1_restore,
             v1_get_settings,
             v1_update_settings,
+            v1_repair_files,
             v1_list_scenes,
             v1_list_palettes,
             v1_scene_previews,
