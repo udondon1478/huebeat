@@ -144,11 +144,17 @@ fn load(path: &Path, dir: &Path) -> io::Result<SettingsState> {
             Ok(state)
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            match fs::read_to_string(crate::config::config_path(dir)) {
-                Ok(text) => migrate(&text),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(defaults()),
-                Err(error) => Err(error),
+            let mut state = match fs::read_to_string(crate::config::config_path(dir)) {
+                Ok(text) => migrate(&text)?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => defaults(),
+                Err(error) => return Err(error),
+            };
+            match palette::PaletteStore::load(&crate::config::palettes_path(dir)) {
+                Ok(palettes) => import_palettes(&mut state, palettes),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return Err(io::Error::other("legacy palettes are unreadable")),
             }
+            Ok(state)
         }
         Err(error) => Err(error),
     }
@@ -164,6 +170,14 @@ fn migrate(text: &str) -> io::Result<SettingsState> {
         };
     }
     state.settings.osc.target = legacy.osc_target;
+    if let Some(genre) = legacy
+        .palette_override
+        .and_then(|id| core_types::Genre::from_id(&id))
+    {
+        state.settings.show.initial_color = ColorChoice::Fixed {
+            palette_id: genre.as_str().into(),
+        };
+    }
     let numbers = |items: [f32; 4]| {
         items.map(|item| serde_json::Number::from_f64(f64::from(item)).unwrap_or_else(|| 0.into()))
     };
@@ -178,6 +192,42 @@ fn migrate(text: &str) -> io::Result<SettingsState> {
     // Bridge credentials and pairing remain in the legacy file until the Hue migration is wired.
     state.dirty = true;
     Ok(state)
+}
+
+fn import_palettes(state: &mut SettingsState, store: palette::PaletteStore) {
+    let convert = |id: Id, palette: core_types::Palette| {
+        (!palette.colors.is_empty()).then(|| Palette {
+            id,
+            name: palette.name.clone(),
+            colors: std::array::from_fn(|index| {
+                let color = palette.slot(index);
+                [color.r.into(), color.g.into(), color.b.into()]
+            }),
+        })
+    };
+    for (genre, palette) in store.genre_map {
+        if let Some(entry) = state
+            .settings
+            .show
+            .palettes
+            .iter_mut()
+            .find(|entry| entry.id == genre.as_str())
+        {
+            if let Some(migrated) = convert(entry.id.clone(), palette) {
+                *entry = migrated;
+            }
+        }
+    }
+    state.settings.show.palettes.extend(
+        store
+            .custom
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, palette)| {
+                convert(format!("legacy-palette-{}", index + 1), palette)
+            }),
+    );
+    state.dirty = true;
 }
 
 pub(crate) fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
@@ -253,9 +303,14 @@ mod tests {
 
         let mut store = Store::open(&dir);
         for (revision, flag) in [(0, true), (1, false)] {
+            let ui = if revision == 0 {
+                serde_json::json!({"reduce_motion": flag, "master_side": "left"})
+            } else {
+                serde_json::json!({"reduce_motion": flag})
+            };
             let update = serde_json::from_value(serde_json::json!({
                 "expected_rev": revision,
-                "patch": {"ui": {"reduce_motion": flag}, "input": {"kind":"line", "device_id":"fixture", "channels":[2,3]}},
+                "patch": {"ui": ui, "input": {"kind":"line", "device_id":"fixture", "channels":[2,3]}},
                 "persist": true
             }))
             .unwrap();
@@ -263,6 +318,10 @@ mod tests {
             assert_eq!(saved, Store::open(&dir).state());
             assert!(!saved.dirty);
             assert_eq!(saved.settings.ui.reduce_motion, flag);
+            assert_eq!(
+                saved.settings.ui.master_side,
+                Some(PublicSettingsUiMasterSide::Left)
+            );
             assert_eq!(
                 saved.settings.input,
                 Input::Line {

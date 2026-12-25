@@ -51,19 +51,6 @@ impl Default for AnalyzerSettings {
     }
 }
 
-impl AnalyzerSettings {
-    pub fn to_analyzer_config(&self) -> analysis::AnalyzerConfig {
-        analysis::AnalyzerConfig {
-            bands: Default::default(),
-            sensitivity: self.sensitivity,
-            min_interval_ms: self.min_interval_ms,
-            low_only: self.low_only,
-            threshold_mode: self.threshold_mode,
-            manual_threshold: self.manual_threshold,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AppConfig {
     pub bridge: Option<PairedBridge>,
@@ -87,42 +74,4 @@ pub fn config_path(app_config_dir: &std::path::Path) -> PathBuf {
 
 pub fn palettes_path(app_config_dir: &std::path::Path) -> PathBuf {
     app_config_dir.join("palettes.toml")
-}
-
-pub fn load(app_config_dir: &std::path::Path) -> AppConfig {
-    let path = config_path(app_config_dir);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => toml::from_str(&text).unwrap_or_else(|_| {
-            tracing::warn!("config parse error, using defaults");
-            AppConfig::default()
-        }),
-        Err(_) => AppConfig::default(),
-    }
-}
-
-pub fn save(app_config_dir: &std::path::Path, config: &AppConfig) -> std::io::Result<()> {
-    let _writer = LEGACY_WRITER.lock().unwrap();
-    let path = config_path(app_config_dir);
-    match std::fs::read_to_string(&path) {
-        Ok(existing) => {
-            let existing = toml::from_str::<AppConfig>(&existing).map_err(|_| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "existing config is corrupt",
-                )
-            })?;
-            if existing.bridge.is_some() {
-                return Err(std::io::Error::other(
-                    "migrate legacy bridge credentials before saving",
-                ));
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    let mut public = config.clone();
-    public.bridge = None;
-    let text = toml::to_string_pretty(&public)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    crate::settings::write_atomic(&path, text.as_bytes())
 }
