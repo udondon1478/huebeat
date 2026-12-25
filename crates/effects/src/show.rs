@@ -205,7 +205,7 @@ fn sample(
     let beat_elapsed = now.saturating_sub(clock.start) as f32;
     if scene == Scene::Calm {
         if clock.strength == 0.0 {
-            return (motion.min, 1);
+            return (motion.min, 0);
         }
         let beats =
             (clock.beat % usize::from(motion.period_beats)) as f32 + beat_elapsed / clock.duration;
@@ -214,7 +214,7 @@ fn sample(
         let half_cycle = clock.duration * f32::from(motion.period_beats) * 0.5;
         let decay = half_cycle / motion.decay_ms;
         let breathe = (-decay * breathe).exp_m1() / (-decay).exp_m1();
-        return (motion.min + span * breathe, 1);
+        return (motion.min + span * breathe, 0);
     }
     let rank = lamp.height;
     let x = lamp.horizontal;
@@ -256,11 +256,8 @@ fn sample(
         Scene::Unison => (1.0, 0.0, 0.35, 2),
         Scene::Afterglow => (0.56, 1.0 - x, 0.67, 1),
         Scene::Full => {
-            let group = rank % 2;
-            let half = usize::from(beat_elapsed >= clock.duration * 0.5);
-            let slot = (clock.beat + 2 * group + half) % 4;
             let stagger = if beat % 2 == 0 { x } else { 1.0 - x };
-            (1.0, if count == 1 { 0.0 } else { stagger }, 0.74, slot)
+            (1.0, if count == 1 { 0.0 } else { stagger }, 0.74, 0)
         }
         Scene::Calm => unreachable!(),
     };
@@ -311,30 +308,96 @@ fn mix(a: LinearRgb, b: LinearRgb, t: f32) -> LinearRgb {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 
-fn full_colors(mut colors: [LinearRgb; 4]) -> [LinearRgb; 4] {
-    if colors == [[0.0; 3]; 4] {
-        return colors;
-    }
-    // Desaturate red just enough to keep every slot outside the red threshold.
-    // Match all slots in linear luminance so a half-beat swap spends no flash
-    // budget. The same target applies to each lamp, hence also to the area mean.
-    for color in &mut colors {
-        if saturated_red(*color) {
-            *color = mix(*color, [1.0; 3], 0.15);
-        }
-    }
-    let levels = colors.map(luminance);
-    let darkest = levels.into_iter().fold(1.0, f32::min);
-    let brightest = levels.into_iter().fold(0.0, f32::max);
-    let target = (darkest + 0.45 * (brightest - darkest)).max(0.56);
-    colors.map(|color| {
-        let light = luminance(color);
-        if light >= target {
-            color.map(|value| value * (target / light))
+#[derive(Clone, Copy)]
+struct FullColors {
+    accents: [LinearRgb; 4],
+    wash: LinearRgb,
+    half_wash: Option<LinearRgb>,
+    brightest: f32,
+}
+
+impl FullColors {
+    fn new(mut colors: [LinearRgb; 4]) -> Self {
+        // Keep the author's first saturated red as the main kick color.
+        let mut reds = colors.into_iter().filter(|&rgb| saturated_red(rgb));
+        let first_red = reds.next();
+        let second_red = reds.next();
+        colors.sort_by(|a, b| luminance(*b).total_cmp(&luminance(*a)));
+        let wash = colors
+            .iter()
+            .copied()
+            .find(|&rgb| !saturated_red(rgb) && luminance(rgb) > 0.0)
+            .unwrap_or(colors[0]);
+        let other = colors
+            .iter()
+            .copied()
+            .find(|&rgb| rgb != wash && luminance(rgb) > 0.0)
+            .unwrap_or(wash);
+        let accents = if let Some(red) = first_red {
+            [red, second_red.unwrap_or(other), red, wash]
         } else {
-            mix(color, [1.0; 3], (target - light) / (1.0 - light))
+            let third = colors
+                .iter()
+                .copied()
+                .find(|&rgb| {
+                    rgb != wash && rgb != other && luminance(rgb) >= luminance(other) * 0.70
+                })
+                .unwrap_or(wash);
+            [other, third, other, wash]
+        };
+        let accent_luma = accents.map(luminance).into_iter().fold(1.0, f32::min);
+        let accents = accents.map(|rgb| dim_to_luminance(rgb, accent_luma));
+        // The half-beat color option is used only when the moving palette is
+        // entirely outside saturated red. Then every room average is too.
+        // Skip very dark alternatives to keep the wash visibly bright.
+        let half_wash = first_red
+            .is_none()
+            .then(|| {
+                colors
+                    .into_iter()
+                    .find(|&rgb| rgb != wash && luminance(rgb) >= luminance(wash) * 0.75)
+            })
+            .flatten();
+        let wash_luma = half_wash.map(luminance).unwrap_or_else(|| luminance(wash));
+        let wash = dim_to_luminance(wash, wash_luma);
+        Self {
+            accents,
+            wash,
+            half_wash,
+            brightest: accent_luma.max(wash_luma),
         }
-    })
+    }
+
+    fn lamp(&self, rank: usize, count: usize, step: usize, half: bool) -> LinearRgb {
+        if rank % 2 == 0 || count == 1 {
+            self.accents[step % self.accents.len()]
+        } else if half {
+            self.half_wash.unwrap_or(self.wash)
+        } else {
+            self.wash
+        }
+    }
+}
+
+fn dim_to_luminance(rgb: LinearRgb, target: f32) -> LinearRgb {
+    let level = luminance(rgb);
+    if level > target {
+        rgb.map(|v| v * (target / level))
+    } else {
+        rgb
+    }
+}
+
+/// Counter-moving lamps within the same color group have equal and opposite
+/// deltas. Their combined RGB, including the area's saturated-red side of the
+/// threshold, is independent of these half-beat accents.
+fn full_handoff(rank: usize, count: usize, phase: f32, drive: f32) -> f32 {
+    let pair_start = (rank / 4) * 4 + rank % 2;
+    if !(0.5..1.0).contains(&phase) || pair_start + 2 >= count {
+        return drive;
+    }
+    let bump = ((phase - 0.5) * std::f32::consts::TAU).sin() * drive.min(1.0 - drive) * 0.80;
+    drive + if rank % 4 < 2 { -bump } else { bump }
 }
 
 /// Scene scheduling and final output for one prepared area. Keep this instance
@@ -350,6 +413,7 @@ pub struct ShowEngine {
     beat: usize,
     clock_pulse: Option<Pulse>,
     pulse: Option<Pulse>,
+    full_step: usize,
     frozen: Option<LightFrame>,
     last_base: Option<LightFrame>,
     white: Option<(u64, u64)>,
@@ -373,6 +437,7 @@ impl ShowEngine {
             beat: 0,
             clock_pulse: None,
             pulse: None,
+            full_step: 0,
             frozen: None,
             last_base: None,
             white: None,
@@ -504,6 +569,9 @@ impl ShowEngine {
             self.pulse
                 .is_none_or(|last| time.saturating_sub(last.start) >= interval.floor() as u64)
         }) {
+            self.full_step = self
+                .full_step
+                .wrapping_add(usize::from(self.pulse.is_some()));
             self.pulse = Some(pulse);
         }
     }
@@ -572,31 +640,23 @@ impl ShowEngine {
             .color
             .as_ref()
             .unwrap_or(&self.palettes[self.scene as usize]);
-        let mut colors: [LinearRgb; 4] = std::array::from_fn(|i| linear(palette.slot(i)));
-        let chromatic_full =
-            self.scene == Scene::Full && colors[1..].iter().any(|&rgb| rgb != colors[0]);
-        if self.scene == Scene::Full {
-            colors = full_colors(colors);
-        }
+        let colors: [LinearRgb; 4] = std::array::from_fn(|i| linear(palette.slot(i)));
         let pulse = self.pulse.unwrap_or(IDLE_PULSE);
         let clock = self.clock_pulse.unwrap_or(IDLE_PULSE);
+        let chromatic_full =
+            self.scene == Scene::Full && colors[1..].iter().any(|&rgb| rgb != colors[0]);
+        if chromatic_full {
+            return self.render_full(FullColors::new(colors), pulse, now, policy);
+        }
         // Near the flash budget, use visible sub-threshold pulses. A sudden
         // blackout can close a flash earlier than its natural decay would.
-        let mut contrast = if spacing_ms(policy)
+        let contrast = if spacing_ms(policy)
             .is_some_and(|spacing| pulse.duration >= spacing && pulse.duration < spacing * 1.2)
         {
             0.098 / policy.brightness_limit.max(0.098)
         } else {
             1.0
         };
-        if chromatic_full {
-            // A moderately bright color can cross the general threshold only
-            // very late in its tail, leaving no room for abrupt black at the
-            // next kick. Keep a strong, predictable luminance swing for
-            // these palettes regardless of which slots are selected.
-            let peak_luma = luminance(colors[0]) * policy.brightness_limit;
-            contrast = contrast.min(0.098 / peak_luma.max(0.098));
-        }
         let mut channels = Vec::new();
         for lamp in &self.lamps {
             let (level, slot) = sample(
@@ -613,6 +673,44 @@ impl ShowEngine {
                     lamp_id: lamp.output.id.clone(),
                     channel_id,
                     rgb: colors[slot].map(|v| v * level),
+                });
+            }
+        }
+        LightFrame { channels }
+    }
+
+    fn render_full(
+        &self,
+        colors: FullColors,
+        pulse: Pulse,
+        now: u64,
+        policy: &SafetyPolicy,
+    ) -> LightFrame {
+        let motion = Scene::Full.motion();
+        let age = now.saturating_sub(pulse.start) as f32;
+        let phase = age / pulse.duration;
+        let envelope = pulse_envelope(age, pulse.duration, motion.decay_ms, 0.74);
+        // Luma is constant across each group's kick colors. Bound the entire
+        // excursion, including the handoff, below the general threshold.
+        let peak_luma = colors.brightest * policy.brightness_limit.clamp(0.0, 1.0);
+        let swing = (motion.max - motion.min).min(0.098 / peak_luma.max(0.098));
+        let drive = envelope * pulse.strength;
+        let count = self.lamps.len();
+        let mut channels = Vec::new();
+        for lamp in &self.lamps {
+            let rgb = colors.lamp(lamp.height, count, self.full_step, phase >= 0.5);
+            let use_transfer = lamp.height % 2 == 0 || colors.half_wash.is_none();
+            let drive = if use_transfer {
+                full_handoff(lamp.height, count, phase, drive)
+            } else {
+                drive
+            };
+            let level = motion.min + swing * drive;
+            for &channel_id in &lamp.output.channels {
+                channels.push(LightChannel {
+                    lamp_id: lamp.output.id.clone(),
+                    channel_id,
+                    rgb: rgb.map(|value| value * level),
                 });
             }
         }
@@ -729,54 +827,43 @@ mod motion_tests {
     }
 
     #[test]
-    fn full_half_beat_swaps_preserve_lamp_and_area_flash_metrics() {
-        let raw = [
+    fn full_only_swaps_half_beat_colors_with_equal_luminance_and_unchanged_red_state() {
+        let safe = FullColors::new([
+            [1.0, 0.5, 0.1],
+            [0.08, 0.76, 0.5],
+            [0.03, 0.2, 0.75],
+            [0.28, 0.12, 0.18],
+        ]);
+        assert_ne!(safe.lamp(1, 4, 0, false), safe.lamp(1, 4, 0, true));
+        let red = FullColors::new([
             [1.0, 0.0, 0.0],
-            [0.02, 0.02, 0.25],
-            [1.0, 0.22, 0.0],
-            [0.0, 0.8, 0.6],
-        ];
-        let colors = full_colors(raw);
-        let outputs = [OutputLamp {
-            id: "test".into(),
-            name: "Test lamp".into(),
-            channels: vec![0],
-            position: None,
-        }];
-        let lamp = &layout(&outputs)[0];
-        let pulse = Pulse {
-            start: 0,
-            duration: 468.75,
-            beat: 0,
-            strength: 1.0,
-            split_group: 0,
-        };
-        let (_, kick_slot) = sample(Scene::Full, lamp, 1, pulse, pulse, 233, 1.0);
-        let (_, half_slot) = sample(Scene::Full, lamp, 1, pulse, pulse, 235, 1.0);
-        assert_ne!(colors[kick_slot], colors[half_slot]);
-        for level in [0.35, 0.70, 1.0] {
-            for count in [1, 4, 10] {
-                let area = |step: usize| {
-                    let mut sum = [0.0; 3];
-                    for rank in 0..count {
-                        let rgb = colors[(step + 2 * rank) % 4].map(|v| v * level * 0.30);
-                        assert!(!saturated_red(rgb));
-                        assert!(
-                            (luminance(rgb) - luminance(colors[0]) * level * 0.30).abs() < 1e-6
-                        );
-                        for (sum, v) in sum.iter_mut().zip(rgb) {
-                            *sum += v / count as f32;
-                        }
-                    }
-                    sum
-                };
+            [0.03, 0.2, 0.75],
+            [1.0, 0.1, 0.0],
+            [0.8; 3],
+        ]);
+        assert_ne!(saturated_red(red.accents[0]), saturated_red(red.accents[3]));
+        assert!(red.half_wash.is_none());
+        for colors in [safe, red] {
+            for count in [1, 2, 4, 5, 10] {
                 for step in 0..4 {
-                    let before = area(step);
-                    let after = area(step + 1);
-                    assert!(!saturated_red(before) && !saturated_red(after));
-                    assert!((luminance(before) - luminance(after)).abs() < 1e-6);
+                    for rank in 0..count {
+                        let before = colors.lamp(rank, count, step, false);
+                        let after = colors.lamp(rank, count, step, true);
+                        assert!((luminance(before) - luminance(after)).abs() < 1e-6);
+                        assert_eq!(saturated_red(before), saturated_red(after));
+                    }
+                    for group in 0..2 {
+                        let sum = (group..count)
+                            .step_by(2)
+                            .map(|rank| full_handoff(rank, count, 0.75, 0.4))
+                            .sum::<f32>();
+                        assert!(
+                            (sum - (group..count).step_by(2).count() as f32 * 0.4).abs() < 1e-6
+                        );
+                    }
                 }
             }
         }
+        assert_ne!(full_handoff(0, 4, 0.75, 0.4), 0.4);
     }
 }
