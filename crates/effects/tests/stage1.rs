@@ -65,13 +65,122 @@ fn gray(levels: &[f32]) -> LightFrame {
     }
 }
 
+fn mean_light(frame: &LightFrame) -> f32 {
+    frame
+        .channels
+        .iter()
+        .map(|lamp| {
+            let [r, g, b] = lamp.rgb;
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        })
+        .sum::<f32>()
+        / frame.channels.len() as f32
+}
+
+#[test]
+fn calm_breathes_once_per_bar_across_bar_lines() {
+    let policy = SafetyPolicy::default();
+    let mut show = ShowEngine::new(&lamps(4, true), Scene::Calm, |_| white());
+    let light: Vec<_> = (0..=6000)
+        .step_by(20)
+        .map(|now| {
+            if now % 500 == 0 {
+                show.ingest(&update(now, 120.0, now % 2000 == 0), now, &policy);
+            }
+            let result = show.tick(now, &policy, false);
+            assert!(!result.general_limited && !result.red_limited);
+            mean_light(&result.frame)
+        })
+        .collect();
+    for bar in 0..3 {
+        let bar = &light[bar * 100..=bar * 100 + 100];
+        assert!((bar[0] - 0.16 * 0.30).abs() < 0.0001);
+        assert!((bar[50] - 0.42 * 0.30).abs() < 0.0001);
+        assert!((bar[100] - bar[0]).abs() < 0.0001);
+        assert!(bar[..=50].windows(2).all(|p| p[0] <= p[1]));
+        assert!(bar[50..].windows(2).all(|p| p[0] >= p[1]));
+        assert!((bar[1] - bar[0]).abs() < 0.0003);
+        assert!((bar[100] - bar[99]).abs() < 0.0003);
+    }
+}
+
+#[test]
+fn full_adds_room_brightness_and_kick_contrast_above_the_quieter_scenes() {
+    let policy = SafetyPolicy::default();
+    for count in [4, 10] {
+        let outputs = lamps(count, false);
+        let trace = |scene| {
+            scene_score(&outputs, scene, white(), 128.0, &policy)
+                .iter()
+                .map(mean_light)
+                .collect::<Vec<_>>()
+        };
+        let full = trace(Scene::Full);
+        for scene in [Scene::Calm, Scene::Afterglow, Scene::Sparse] {
+            let quiet = trace(scene);
+            assert!(
+                full.iter().sum::<f32>() > quiet.iter().sum::<f32>() * 1.12,
+                "{scene:?} {count}: {} vs {}",
+                full.iter().sum::<f32>(),
+                quiet.iter().sum::<f32>()
+            );
+            for beat in 0..4 {
+                let start = (beat as f32 * 60_000.0 / 128.0 / 20.0).floor() as usize;
+                let end = ((beat + 1) as f32 * 60_000.0 / 128.0 / 20.0).floor() as usize;
+                let rise = |trace: &[f32]| {
+                    trace[start..end].iter().copied().fold(0.0, f32::max) - trace[start]
+                };
+                assert!(
+                    rise(&full) > rise(&quiet) + 0.018,
+                    "{scene:?} {count} beat {beat}: {} vs {}",
+                    rise(&full),
+                    rise(&quiet)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn colored_full_stays_inside_both_budgets_at_live_tempo() {
+    let policy = SafetyPolicy::default();
+    let colors = Palette {
+        name: "Saturated and dark fixture".into(),
+        colors: vec![
+            Color::new(255, 0, 0),
+            Color::new(24, 31, 141),
+            Color::new(255, 128, 0),
+            Color::new(210, 230, 255),
+        ],
+    };
+    for bpm in [120.0, 128.0, 174.0, 180.0, 181.0, 240.0] {
+        let interval = 60_000.0 / bpm;
+        for count in [4, 10] {
+            let mut show = ShowEngine::new(&lamps(count, true), Scene::Full, |_| colors.clone());
+            let mut next = 0;
+            for now in (0..(32.0 * interval) as u64).step_by(17) {
+                let due = (next as f32 * interval).round() as u64;
+                if now >= due {
+                    show.ingest(&update(due, bpm, next % 4 == 0), now, &policy);
+                    next += 1;
+                }
+                let frame = show.tick(now, &policy, false);
+                assert!(
+                    !frame.general_limited && !frame.red_limited,
+                    "{bpm} {count} {now}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn all_kicks_survive_and_fast_beats_are_thinned_before_render() {
     let policy = SafetyPolicy::default();
     for bpm in [120.0, 128.0, 174.0, 180.0, 181.0, 240.0] {
         let interval = 60_000.0 / bpm;
         for count in [1, 2, 4, 10] {
-            for scene in Scene::ALL {
+            for scene in Scene::ALL.into_iter().filter(|&scene| scene != Scene::Calm) {
                 let mut show = ShowEngine::new(&lamps(count, true), scene, |_| white());
                 let mut ranges = [(1.0_f32, 0.0_f32); 16];
                 let mut next = 0;

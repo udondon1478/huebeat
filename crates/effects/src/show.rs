@@ -1,4 +1,4 @@
-use crate::governor::{spacing_ms, OutputGovernor};
+use crate::governor::{luminance, saturated_red, spacing_ms, OutputGovernor};
 use core_types::{
     Band, BeatUpdate, Color, FrameGovernor, FrameMode, Genre, GovernedFrame, LightChannel,
     LightFrame, LinearRgb, OutputLamp, Palette, SafetyPolicy,
@@ -51,7 +51,7 @@ impl Scene {
             Genre::DrumAndBass,
             Genre::Trance,
             Genre::Rnb,
-            Genre::Hardcore,
+            Genre::Hardstyle,
         ][self as usize]
     }
 }
@@ -116,17 +116,79 @@ struct Pulse {
     duration: f32,
     beat: usize,
     strength: f32,
+    split_group: usize,
 }
 
-fn envelope(phase: f32, delay: f32, attack: f32, decay: f32) -> f32 {
-    let age = phase - delay;
-    if age < 0.0 {
+const IDLE_PULSE: Pulse = Pulse {
+    start: 0,
+    duration: 500.0,
+    beat: 0,
+    strength: 0.0,
+    split_group: 0,
+};
+
+#[derive(Clone, Copy)]
+struct Motion {
+    min: f32,
+    max: f32,
+    decay_ms: f32,
+    chase_ms: f32,
+    period_beats: u8,
+}
+
+impl Scene {
+    const fn motion(self) -> Motion {
+        let (min, max, decay_ms, chase_ms, period_beats) = match self {
+            Self::Calm => (0.16, 0.42, 1400.0, 0.0, 4),
+            Self::FloorKick => (0.05, 1.0, 330.0, 0.0, 1),
+            Self::Sweep => (0.05, 1.0, 300.0, 380.0, 1),
+            Self::Split => (0.08, 0.95, 260.0, 80.0, 1),
+            Self::Sparse => (0.03, 0.90, 420.0, 0.0, 1),
+            Self::Unison => (0.04, 1.0, 240.0, 0.0, 1),
+            Self::Afterglow => (0.12, 0.80, 1100.0, 260.0, 1),
+            Self::Full => (0.35, 1.0, 380.0, 60.0, 1),
+        };
+        Motion {
+            min,
+            max,
+            decay_ms,
+            chase_ms,
+            period_beats,
+        }
+    }
+}
+
+fn pulse_envelope(age: f32, end: f32, decay_ms: f32, release_at: f32) -> f32 {
+    let attack = 18.0_f32.min(end * 0.25);
+    if age < 0.0 || age >= end {
         0.0
     } else if age < attack {
         age / attack
     } else {
-        (1.0 - (age - attack) / decay).max(0.0)
+        let release = ((end - age) / (end * (1.0 - release_at))).clamp(0.0, 1.0);
+        (-(age - attack) / decay_ms).exp() * release
     }
+}
+
+fn sparse_reacts(rank: usize, beat: usize, count: usize) -> bool {
+    // Draw independently for each lamp. Limit density to half the room and
+    // fill in an empty selection so even a one-lamp room shows every kick.
+    // Rotate which lamps are considered first when several draws succeed.
+    let anchor = beat.wrapping_mul(count.div_ceil(4)).wrapping_add(17) % count;
+    let draw = |rank: usize| {
+        let seed =
+            (beat as u32).wrapping_mul(0x9e37_79b9) ^ (rank as u32).wrapping_add(0x85eb_ca6b);
+        let hash = (seed ^ (seed >> 16)).wrapping_mul(0x7feb_352d);
+        (hash ^ (hash >> 15)) % 100 < 38
+    };
+    if !draw(rank) {
+        return rank == anchor && !(0..count).any(draw);
+    }
+    let order = (rank + count - anchor) % count;
+    let earlier = (0..order)
+        .filter(|offset| draw((anchor + offset) % count))
+        .count();
+    earlier < count.div_ceil(2)
 }
 
 fn sample(
@@ -134,64 +196,102 @@ fn sample(
     lamp: &Lamp,
     count: usize,
     pulse: Pulse,
+    clock: Pulse,
     now: u64,
     contrast: f32,
 ) -> (f32, usize) {
-    let phase = now.saturating_sub(pulse.start) as f32 / pulse.duration;
-    let h = lamp.height;
+    let motion = scene.motion();
+    let span = motion.max - motion.min;
+    let beat_elapsed = now.saturating_sub(clock.start) as f32;
+    if scene == Scene::Calm {
+        if clock.strength == 0.0 {
+            return (motion.min, 1);
+        }
+        let beats =
+            (clock.beat % usize::from(motion.period_beats)) as f32 + beat_elapsed / clock.duration;
+        let phase = beats / f32::from(motion.period_beats);
+        let breathe = (1.0 - (std::f32::consts::TAU * phase).cos()) * 0.5;
+        let half_cycle = clock.duration * f32::from(motion.period_beats) * 0.5;
+        let decay = half_cycle / motion.decay_ms;
+        let breathe = (-decay * breathe).exp_m1() / (-decay).exp_m1();
+        return (motion.min + span * breathe, 1);
+    }
+    let rank = lamp.height;
     let x = lamp.horizontal;
     let beat = pulse.beat % 4;
-    let upper = usize::from(h >= count.div_ceil(2));
-    let sparse_width = count.div_ceil(4);
-    let sparse_start = beat * sparse_width % count;
-    let (floor, level, delay, attack, decay, slot) = match scene {
-        Scene::Calm => (0.20, 0.33, 0.0, 0.35, 0.62, 1),
+    let upper = usize::from(rank >= count.div_ceil(2));
+    let (amount, stagger, release_at, slot) = match scene {
         Scene::FloorKick => (
-            0.04,
-            if h < count.div_ceil(3) { 0.96 } else { 0.08 },
+            match rank {
+                0 => 1.0,
+                1 if count == 2 => 0.52,
+                1 => 1.0,
+                _ => 0.0,
+            },
             0.0,
-            0.03,
-            0.53,
+            0.47,
             0,
         ),
-        Scene::Sweep => (0.06, 0.88, x * 0.36, 0.10, 0.51, 0),
+        Scene::Sweep => (1.0, if count == 1 { 0.54 } else { x }, 0.60, 0),
         Scene::Split => (
-            0.07,
-            if upper == beat % 2 || count == 1 {
-                0.91
+            if count == 1 || upper == pulse.split_group {
+                1.0
             } else {
-                0.27
+                0.20
             },
-            upper as f32 * 0.10,
-            0.07,
-            0.48,
+            upper as f32,
+            0.47,
             2 + upper,
         ),
         Scene::Sparse => (
-            0.02,
-            if (h + count - sparse_start) % count < sparse_width {
-                0.93
+            if sparse_reacts(rank, pulse.beat, count) {
+                1.0
             } else {
-                0.03
+                0.0
             },
             0.0,
-            0.06,
-            0.20,
+            0.18,
             1,
         ),
-        Scene::Unison => (0.04, 0.94, 0.0, 0.03, 0.29, 2),
-        Scene::Afterglow => (0.12, 0.70, (1.0 - x) * 0.21, 0.15, 0.61, 1),
-        Scene::Full => (
-            0.46,
-            if beat == 0 { 0.54 } else { 0.41 },
-            x * 0.07,
-            0.12,
-            0.73,
-            h % 4,
-        ),
+        Scene::Unison => (1.0, 0.0, 0.35, 2),
+        Scene::Afterglow => (0.56, 1.0 - x, 0.67, 1),
+        Scene::Full => {
+            let group = rank % 2;
+            let half = usize::from(beat_elapsed >= clock.duration * 0.5);
+            let slot = (clock.beat + 2 * group + half) % 4;
+            let stagger = if beat % 2 == 0 { x } else { 1.0 - x };
+            (1.0, if count == 1 { 0.0 } else { stagger }, 0.74, slot)
+        }
+        Scene::Calm => unreachable!(),
+    };
+    // Leave a shared recovery interval before the next kick. A long nominal
+    // chase fits into the beat without generating overlapping area pulses.
+    let delay = stagger * motion.chase_ms.min(pulse.duration * 0.34);
+    let age = now.saturating_sub(pulse.start) as f32 - delay;
+    let window = if scene == Scene::Sparse && count == 1 {
+        pulse.duration * 0.62
+    } else {
+        pulse.duration - delay
+    };
+    let envelope = pulse_envelope(age, window, motion.decay_ms, release_at);
+    let tail = if scene == Scene::Afterglow && pulse.strength > 0.0 {
+        // Keep a quiet bed across kicks. The accent has its own recovery
+        // interval so the next kick remains legible over the wash.
+        span * 0.44
+            * pulse.strength
+            * (-(now.saturating_sub(pulse.start) as f32) / motion.decay_ms).exp()
+    } else {
+        0.0
+    };
+    let tail_swing = if scene == Scene::Afterglow {
+        span * 0.44 * (1.0 - (-pulse.duration / motion.decay_ms).exp())
+    } else {
+        0.0
     };
     (
-        floor + f32::min(level, contrast) * pulse.strength * envelope(phase, delay, attack, decay),
+        motion.min
+            + tail
+            + (span * amount * pulse.strength).min((contrast - tail_swing).max(0.0)) * envelope,
         slot,
     )
 }
@@ -211,6 +311,32 @@ fn mix(a: LinearRgb, b: LinearRgb, t: f32) -> LinearRgb {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 
+fn full_colors(mut colors: [LinearRgb; 4]) -> [LinearRgb; 4] {
+    if colors == [[0.0; 3]; 4] {
+        return colors;
+    }
+    // Desaturate red just enough to keep every slot outside the red threshold.
+    // Match all slots in linear luminance so a half-beat swap spends no flash
+    // budget. The same target applies to each lamp, hence also to the area mean.
+    for color in &mut colors {
+        if saturated_red(*color) {
+            *color = mix(*color, [1.0; 3], 0.15);
+        }
+    }
+    let levels = colors.map(luminance);
+    let darkest = levels.into_iter().fold(1.0, f32::min);
+    let brightest = levels.into_iter().fold(0.0, f32::max);
+    let target = (darkest + 0.45 * (brightest - darkest)).max(0.56);
+    colors.map(|color| {
+        let light = luminance(color);
+        if light >= target {
+            color.map(|value| value * (target / light))
+        } else {
+            mix(color, [1.0; 3], (target - light) / (1.0 - light))
+        }
+    })
+}
+
 /// Scene scheduling and final output for one prepared area. Keep this instance
 /// across safety overrides. The caller supplies monotonic timestamps and
 /// owns session authorization, hold IDs and cancellation on loss of focus.
@@ -222,7 +348,7 @@ pub struct ShowEngine {
     cue: Option<(Scene, CueWhen, u64, u64)>,
     transition: Option<(LightFrame, u64, u64)>,
     beat: usize,
-    last_kick: Option<u64>,
+    clock_pulse: Option<Pulse>,
     pulse: Option<Pulse>,
     frozen: Option<LightFrame>,
     last_base: Option<LightFrame>,
@@ -245,7 +371,7 @@ impl ShowEngine {
             cue: None,
             transition: None,
             beat: 0,
-            last_kick: None,
+            clock_pulse: None,
             pulse: None,
             frozen: None,
             last_base: None,
@@ -348,13 +474,27 @@ impl ShowEngine {
         self.set_freeze(false);
     }
 
-    fn kick(&mut self, time: u64, period: f32, strength: f32, policy: &SafetyPolicy) {
-        if self.last_kick.is_some_and(|last| time <= last) {
+    fn kick(
+        &mut self,
+        time: u64,
+        period: f32,
+        strength: f32,
+        split_group: Option<usize>,
+        policy: &SafetyPolicy,
+    ) {
+        if self.clock_pulse.is_some_and(|last| time <= last.start) {
             return;
         }
-        self.last_kick = Some(time);
         let beat = self.beat;
         self.beat = self.beat.wrapping_add(1);
+        let pulse = Pulse {
+            start: time,
+            duration: period,
+            beat,
+            strength,
+            split_group: split_group.unwrap_or(beat % 2),
+        };
+        self.clock_pulse = Some(pulse);
         if spacing_ms(policy).is_some_and(|spacing| {
             let interval = if period < spacing {
                 (spacing / period).ceil() * period
@@ -364,12 +504,7 @@ impl ShowEngine {
             self.pulse
                 .is_none_or(|last| time.saturating_sub(last.start) >= interval.floor() as u64)
         }) {
-            self.pulse = Some(Pulse {
-                start: time,
-                duration: period,
-                beat,
-                strength,
-            });
+            self.pulse = Some(pulse);
         }
     }
 
@@ -394,11 +529,27 @@ impl ShowEngine {
             for &beat in &update.beats {
                 if beat <= now {
                     if update.downbeats.contains(&beat)
-                        && self.last_kick.is_none_or(|last| beat > last)
+                        && self.clock_pulse.is_none_or(|last| beat > last.start)
                     {
                         self.beat -= self.beat % 4;
                     }
-                    self.kick(beat, period, 1.0, policy);
+                    let mut bands = [0.0_f32; 4];
+                    for hit in &update.band_hits {
+                        if hit.timestamp_ms.abs_diff(beat) <= 60 && hit.strength.is_finite() {
+                            let band = &mut bands[hit.band.index()];
+                            *band = band.max(hit.strength.clamp(0.0, 1.0));
+                        }
+                    }
+                    let [low, low_mid, high_mid, high] = bands;
+                    let bass = low.max(low_mid);
+                    let treble = high.max(high_mid);
+                    let split = (bass > 0.0 || treble > 0.0).then_some(usize::from(treble > bass));
+                    let strength = if self.scene == Scene::Full && split.is_some() {
+                        (0.70 + 0.18 * bass + 0.12 * treble).min(1.0)
+                    } else {
+                        1.0
+                    };
+                    self.kick(beat, period, strength, split, policy);
                 }
             }
         } else {
@@ -408,6 +559,7 @@ impl ShowEngine {
                         hit.timestamp_ms,
                         period,
                         hit.strength.clamp(0.3, 1.0),
+                        Some(0),
                         policy,
                     );
                 }
@@ -420,25 +572,42 @@ impl ShowEngine {
             .color
             .as_ref()
             .unwrap_or(&self.palettes[self.scene as usize]);
-        let colors: [LinearRgb; 4] = std::array::from_fn(|i| linear(palette.slot(i)));
-        let pulse = self.pulse.unwrap_or(Pulse {
-            start: 0,
-            duration: 500.0,
-            beat: 0,
-            strength: 0.0,
-        });
+        let mut colors: [LinearRgb; 4] = std::array::from_fn(|i| linear(palette.slot(i)));
+        let chromatic_full =
+            self.scene == Scene::Full && colors[1..].iter().any(|&rgb| rgb != colors[0]);
+        if self.scene == Scene::Full {
+            colors = full_colors(colors);
+        }
+        let pulse = self.pulse.unwrap_or(IDLE_PULSE);
+        let clock = self.clock_pulse.unwrap_or(IDLE_PULSE);
         // Near the flash budget, use visible sub-threshold pulses. A sudden
         // blackout can close a flash earlier than its natural decay would.
-        let contrast = if spacing_ms(policy)
+        let mut contrast = if spacing_ms(policy)
             .is_some_and(|spacing| pulse.duration >= spacing && pulse.duration < spacing * 1.2)
         {
             0.098 / policy.brightness_limit.max(0.098)
         } else {
             1.0
         };
+        if chromatic_full {
+            // A moderately bright color can cross the general threshold only
+            // very late in its tail, leaving no room for abrupt black at the
+            // next kick. Keep a strong, predictable luminance swing for
+            // these palettes regardless of which slots are selected.
+            let peak_luma = luminance(colors[0]) * policy.brightness_limit;
+            contrast = contrast.min(0.098 / peak_luma.max(0.098));
+        }
         let mut channels = Vec::new();
         for lamp in &self.lamps {
-            let (level, slot) = sample(self.scene, lamp, self.lamps.len(), pulse, now, contrast);
+            let (level, slot) = sample(
+                self.scene,
+                lamp,
+                self.lamps.len(),
+                pulse,
+                clock,
+                now,
+                contrast,
+            );
             for &channel_id in &lamp.output.channels {
                 channels.push(LightChannel {
                     lamp_id: lamp.output.id.clone(),
@@ -516,10 +685,98 @@ pub fn scene_score(
         .map(|now| {
             let due = (beat as f32 * period).round() as u64;
             if beat < 4 && due <= now {
-                show.kick(due, period, 1.0, policy);
+                show.kick(due, period, 1.0, None, policy);
                 beat += 1;
             }
             show.tick(now, policy, false).frame
         })
         .collect()
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::*;
+
+    #[test]
+    fn planned_intensities_and_decay_are_used_by_the_motion_profiles() {
+        let planned = [
+            (0.16, 0.42, 1400.0, 0.0, 4),
+            (0.05, 1.00, 330.0, 0.0, 1),
+            (0.05, 1.00, 300.0, 380.0, 1),
+            (0.08, 0.95, 260.0, 80.0, 1),
+            (0.03, 0.90, 420.0, 0.0, 1),
+            (0.04, 1.00, 240.0, 0.0, 1),
+            (0.12, 0.80, 1100.0, 260.0, 1),
+            (0.35, 1.00, 380.0, 60.0, 1),
+        ];
+        for (scene, (min, max, decay, chase, period)) in Scene::ALL.into_iter().zip(planned) {
+            let motion = scene.motion();
+            assert_eq!(
+                (
+                    motion.min,
+                    motion.max,
+                    motion.decay_ms,
+                    motion.chase_ms,
+                    motion.period_beats
+                ),
+                (min, max, decay, chase, period)
+            );
+            if scene != Scene::Calm {
+                let sample = pulse_envelope(18.0 + decay, 3000.0, motion.decay_ms, 0.60);
+                assert!((sample - (-1.0_f32).exp()).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn full_half_beat_swaps_preserve_lamp_and_area_flash_metrics() {
+        let raw = [
+            [1.0, 0.0, 0.0],
+            [0.02, 0.02, 0.25],
+            [1.0, 0.22, 0.0],
+            [0.0, 0.8, 0.6],
+        ];
+        let colors = full_colors(raw);
+        let outputs = [OutputLamp {
+            id: "test".into(),
+            name: "Test lamp".into(),
+            channels: vec![0],
+            position: None,
+        }];
+        let lamp = &layout(&outputs)[0];
+        let pulse = Pulse {
+            start: 0,
+            duration: 468.75,
+            beat: 0,
+            strength: 1.0,
+            split_group: 0,
+        };
+        let (_, kick_slot) = sample(Scene::Full, lamp, 1, pulse, pulse, 233, 1.0);
+        let (_, half_slot) = sample(Scene::Full, lamp, 1, pulse, pulse, 235, 1.0);
+        assert_ne!(colors[kick_slot], colors[half_slot]);
+        for level in [0.35, 0.70, 1.0] {
+            for count in [1, 4, 10] {
+                let area = |step: usize| {
+                    let mut sum = [0.0; 3];
+                    for rank in 0..count {
+                        let rgb = colors[(step + 2 * rank) % 4].map(|v| v * level * 0.30);
+                        assert!(!saturated_red(rgb));
+                        assert!(
+                            (luminance(rgb) - luminance(colors[0]) * level * 0.30).abs() < 1e-6
+                        );
+                        for (sum, v) in sum.iter_mut().zip(rgb) {
+                            *sum += v / count as f32;
+                        }
+                    }
+                    sum
+                };
+                for step in 0..4 {
+                    let before = area(step);
+                    let after = area(step + 1);
+                    assert!(!saturated_red(before) && !saturated_red(after));
+                    assert!((luminance(before) - luminance(after)).abs() < 1e-6);
+                }
+            }
+        }
+    }
 }

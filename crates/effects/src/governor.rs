@@ -11,8 +11,12 @@ fn unit(x: f32) -> f32 {
     }
 }
 
-fn luminance([r, g, b]: LinearRgb) -> f32 {
+pub(crate) fn luminance([r, g, b]: LinearRgb) -> f32 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+pub(crate) fn saturated_red([r, g, b]: LinearRgb) -> bool {
+    r > 0.0 && r >= 0.8 * (r + g + b)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -22,16 +26,12 @@ struct Sample {
 }
 
 impl From<LinearRgb> for Sample {
-    fn from(rgb @ [r, g, b]: LinearRgb) -> Self {
+    fn from(rgb: LinearRgb) -> Self {
         Self {
             light: luminance(rgb),
             // Conservatively count every crossing of the WCAG saturated-red
             // boundary, including transitions from or to black.
-            red: if r > 0.0 && r >= 0.8 * (r + g + b) {
-                1.0
-            } else {
-                0.0
-            },
+            red: if saturated_red(rgb) { 1.0 } else { 0.0 },
         }
     }
 }
