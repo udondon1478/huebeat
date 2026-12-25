@@ -1199,19 +1199,6 @@ function App() {
           {config && (
             <>
               <label>
-                モード
-                <select
-                  value={config.effects.mode}
-                  onChange={(e) =>
-                    updateConfig({ effects: { ...config.effects, mode: e.target.value as "auto" | "glow" | "strobe" } })
-                  }
-                >
-                  <option value="auto">Auto</option>
-                  <option value="glow">Glow</option>
-                  <option value="strobe">Strobe</option>
-                </select>
-              </label>
-              <label>
                 帯域→ライト割当
                 <select
                   value={config.effects.assignment}
@@ -1296,16 +1283,6 @@ function App() {
                   }
                 />
                 低域のみでビート検出
-              </label>
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={config.effects.strobe_on_peaks}
-                  onChange={(e) =>
-                    updateConfig({ effects: { ...config.effects, strobe_on_peaks: e.target.checked } })
-                  }
-                />
-                ピーク時ストロボ
               </label>
             </>
           )}
