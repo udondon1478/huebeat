@@ -31,6 +31,7 @@ export function Setup({ console, side, perform }: {
   const [ip, setIp] = useState('')
   const [addressOpen, setAddressOpen] = useState(false)
   const [moveBridge, setMoveBridge] = useState(false)
+  const [pairAgain, setPairAgain] = useState(false)
   const [forgetBridge, setForgetBridge] = useState<string>()
   const [trust, setTrust] = useState<Trust>()
   const [trustBridge, setTrustBridge] = useState<string>()
@@ -374,10 +375,15 @@ export function Setup({ console, side, perform }: {
           <button className={nextStep === 1 && !trust ? 'next-control' : undefined} disabled={locked || !ip.trim()} onClick={() => {
             setAccepted(false)
             setTrust(undefined)
-            setTrustBridge(selectedBridge && (moveBridge || selectedBridge.bridge.ip === ip.trim())
+            setTrustBridge(!pairAgain && selectedBridge && (moveBridge || selectedBridge.bridge.ip === ip.trim())
               ? selectedBridge.bridge.id : undefined)
             void withOperation('checking', operation_id => request('v1_probe_bridge', { operation_id, ip: ip.trim() })).then(setTrust)
           }}>指紋を取得</button>
+          {selectedBridge && selectedBridge.bridge.ip === ip.trim() &&
+            <label><input type="checkbox" checked={pairAgain} disabled={locked}
+              onChange={event => { setPairAgain(event.target.checked); setTrust(undefined) }}/>
+              登録済みブリッジをペアリングし直す
+            </label>}
           {selectedBridge && selectedBridge.bridge.ip !== ip.trim() &&
             <label><input type="checkbox" checked={moveBridge} disabled={locked}
               onChange={event => { setMoveBridge(event.target.checked); setTrust(undefined) }}/>

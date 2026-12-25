@@ -317,14 +317,34 @@ impl Service {
         let _guard = self.mutations.lock().await;
         let trust = self.approved(probe_id, accepted)?;
         self.require_writable()?;
+        let _lease = self.lease_lock()?;
+        if self.read_journal()?.is_some() {
+            return Err(failure(
+                FaultCode::RestorePending,
+                "Resolve restoration before pairing",
+            ));
+        }
         let ip = trust.endpoint.ip().to_string();
         let hardware = trust.bridge_id().await.map_err(wire_error)?;
-        let id = bridge_id(&hardware);
-        if self.known.lock().unwrap().entries.values().any(|entry| {
-            entry.bridge.id == id
-                || entry.bridge.ip == ip
-                || entry.hardware_id.as_deref() == Some(hardware.as_str())
-        }) || self
+        let canonical = bridge_id(&hardware);
+        let mut id = canonical.clone();
+        for entry in self.known.lock().unwrap().entries.values() {
+            if entry.bridge.id == canonical || entry.hardware_id.as_ref() == Some(&hardware) {
+                if entry.bridge.ip != ip && entry.fingerprint != trust.fingerprint.to_string() {
+                    return Err(failure(
+                        FaultCode::TrustChanged,
+                        "The selected address does not match the saved bridge",
+                    ));
+                }
+                id.clone_from(&entry.bridge.id);
+            } else if entry.bridge.ip == ip {
+                return Err(failure(
+                    FaultCode::TrustRequired,
+                    "Use certificate confirmation for the previously saved bridge",
+                ));
+            }
+        }
+        if self
             .legacy()
             .ok()
             .flatten()

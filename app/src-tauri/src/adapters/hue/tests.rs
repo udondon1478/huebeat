@@ -39,6 +39,28 @@ async fn pairing_replaces_orphaned_fixture_key_with_corrupt_legacy_file() {
     reopened.fixture_keys = fixture.service.fixture_keys.clone();
     reopened.repair_registry().unwrap();
     let trust = reopened.probe_endpoint(fixture.endpoint).await.unwrap();
+    fixture
+        .clip
+        .pair_button_required
+        .store(true, Ordering::Relaxed);
+    assert!(reopened
+        .pair(&trust.probe_id, &trust.fingerprint_sha256)
+        .await
+        .is_err());
+    assert_eq!(
+        reopened
+            .vault()
+            .unwrap()
+            .get(&id)
+            .unwrap()
+            .unwrap()
+            .application_key,
+        APP_KEY
+    );
+    fixture
+        .clip
+        .pair_button_required
+        .store(false, Ordering::Relaxed);
     assert_eq!(
         reopened
             .pair(&trust.probe_id, &trust.fingerprint_sha256)
@@ -58,6 +80,15 @@ async fn pairing_replaces_orphaned_fixture_key_with_corrupt_legacy_file() {
         "replacement-fixture-key"
     );
     assert_eq!(fs::read(legacy).unwrap(), b"bridge = [broken");
+    let trust = reopened.probe_endpoint(fixture.endpoint).await.unwrap();
+    assert_eq!(
+        reopened
+            .pair(&trust.probe_id, &trust.fingerprint_sha256)
+            .await
+            .unwrap()
+            .id,
+        id
+    );
     for file in fs::read_dir(&fixture.dir).unwrap().flatten() {
         if file.file_name().to_string_lossy().contains(".corrupt-") {
             fs::remove_file(file.path()).unwrap();
@@ -88,10 +119,13 @@ struct WirePulses {
     high: f32,
     rising: bool,
     count: u64,
+    last_rise_ms: Option<u64>,
+    shortest_gap_ms: Option<u64>,
+    longest_gap_ms: u64,
 }
 
 impl WirePulses {
-    fn observe(&mut self, packet: &[u8]) {
+    fn observe(&mut self, at: u64, packet: &[u8]) {
         let level = packet[53..59]
             .chunks_exact(2)
             .map(|value| linear(u16::from_be_bytes([value[0], value[1]])))
@@ -109,6 +143,14 @@ impl WirePulses {
                 self.rising = true;
                 self.high = level;
                 self.count += 1;
+                if let Some(last) = self.last_rise_ms.replace(at) {
+                    let gap = at - last;
+                    self.shortest_gap_ms = Some(
+                        self.shortest_gap_ms
+                            .map_or(gap, |previous| previous.min(gap)),
+                    );
+                    self.longest_gap_ms = self.longest_gap_ms.max(gap);
+                }
             }
         }
     }
@@ -159,7 +201,7 @@ async fn count_wire_pulses(bpm: Option<u64>, window_ms: u64) -> u64 {
         sleep(Duration::from_millis(200)).await;
         for (at, packet) in fixture.frames.lock().unwrap().drain(..) {
             if at >= from.saturating_sub(400) && at < until {
-                pulses.observe(&packet);
+                pulses.observe(at, &packet);
             }
             if at < from {
                 pulses.count = 0;
@@ -192,6 +234,7 @@ impl Clock for FixtureClock {
 
 #[derive(Default)]
 struct MockClip {
+    pair_button_required: AtomicBool,
     offline: AtomicBool,
     area_missing: AtomicBool,
     refuse_restore: AtomicBool,
@@ -629,10 +672,12 @@ async fn stage2_soak() {
         wire_frames += frames.len();
         for (at, bytes) in frames.drain(..) {
             if at < wire_end {
-                pulses.observe(&bytes);
+                pulses.observe(at, &bytes);
             }
             if at < wire_start {
                 pulses.count = 0;
+                pulses.shortest_gap_ms = None;
+                pulses.longest_gap_ms = 0;
             }
             arrival_by_sequence.insert(bytes[11], at);
         }
@@ -655,13 +700,18 @@ async fn stage2_soak() {
     let latency = summarize(&mut samples);
     let wire_latency = summarize(&mut wire_samples);
     println!(
-        "wire_pulses={} expected={} pacing_skips={pacing_skips}",
+        "wire_pulses={} expected={} pacing_skips={pacing_skips} beat_gap_min_max_ms=[{:?},{}]",
         pulses.count,
-        seconds * 2
+        seconds * 2,
+        pulses.shortest_gap_ms,
+        pulses.longest_gap_ms,
     );
-    assert_eq!(pulses.count, seconds * 2);
     println!("elapsed_seconds={:.2} rss_bytes_start_peak_end=[{initial_rss},{peak_rss},{end_rss}] diagnostic_queue_peak={high_water} receiver_queue_peak={wire_high_water} diagnostic_drops={} audio_drops={audio_drops} frame_drops={frame_drops} wire_frames={wire_frames} scheduler_max_late_ms={worst_scheduler_late} capture_to_dtls_submit_p50_p95_p99_ms={latency:?} capture_to_receiver_p50_p95_p99_ms={wire_latency:?} tasks_before_start_after_stop=[{initial_tasks},{end_tasks}]", began.elapsed().as_secs_f64(), drops.load(Ordering::Relaxed));
     assert!(wire_frames > 0 && wire_latency[1] <= 100);
+    // A wall-clock window can straddle one pulse whose peak is delayed by pacing.
+    // Check the intervals too so this tolerance cannot hide a missing beat.
+    assert!(pulses.count.abs_diff(seconds * 2) <= 1);
+    assert!(pulses.shortest_gap_ms.is_some_and(|gap| gap >= 350) && pulses.longest_gap_ms <= 650);
     assert_eq!(drops.load(Ordering::Relaxed), 0);
     assert!(end_tasks <= initial_tasks);
 }
@@ -1148,6 +1198,8 @@ async fn request(
     let mut status = 200;
     let response = match (method, path) {
         ("GET", "/") | ("GET", "/auth/v2") => json!({}),
+        ("POST", "/api") if fixture.pair_button_required.load(Ordering::Relaxed) =>
+            json!([{"error":{"type":101,"description":"link button not pressed"}}]),
         ("POST", "/api") => json!([{"success":{"username":"replacement-fixture-key","clientkey":CLIENT_KEY}}]),
         ("GET", "/api/config") => {
             assert!(!header.contains(APP_KEY), "hardware identity must be requested without credentials");
