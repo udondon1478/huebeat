@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod features;
 pub mod hue;
 pub mod osc;
 pub mod show;

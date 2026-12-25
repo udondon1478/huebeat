@@ -1132,7 +1132,7 @@ impl Session {
         let mut next_input_retry = 0_u64;
         let mut next_output_retry = 0_u64;
         let mut osc = crate::adapters::osc::Output::default();
-        let mut features = crate::engine::FeatureAggregator::new();
+        let mut features = crate::adapters::features::FeatureAggregator::new();
         let mut classifier = genre::RuleBasedClassifier::default();
         let mut last_analysis = None;
         let mut next_classification = 0;

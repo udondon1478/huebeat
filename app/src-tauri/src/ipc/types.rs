@@ -617,7 +617,8 @@ pub enum PublicSettingsUiMasterSide {
 #[serde(deny_unknown_fields)]
 pub struct PublicSettingsUi {
     pub reduce_motion: bool,
-    pub master_side: PublicSettingsUiMasterSide,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub master_side: Option<PublicSettingsUiMasterSide>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -656,7 +657,8 @@ pub enum SettingsPatchUiMasterSide {
 #[serde(deny_unknown_fields)]
 pub struct SettingsPatchUi {
     pub reduce_motion: bool,
-    pub master_side: SettingsPatchUiMasterSide,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub master_side: Option<SettingsPatchUiMasterSide>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -41,7 +41,11 @@ function read(node) {
   if (ts.isTupleTypeNode(node)) return ['tuple', ...node.elements.map(read)]
   if (ts.isUnionTypeNode(node)) return ['union', ...node.types.map(read)]
   if (ts.isTypeLiteralNode(node)) {
-    return ['object', Object.fromEntries(node.members.map(field => [field.name.text, fieldShape(field.name.text, field.type)]))]
+    return ['object', Object.fromEntries(node.members.map(field => {
+      const name = field.name.text
+      const shape = fieldShape(name, field.type)
+      return [name, field.questionToken ? ['optional', shape] : shape]
+    }))]
   }
   if (ts.isTypeReferenceNode(node)) {
     const name = node.typeName.getText(source)
