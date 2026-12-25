@@ -89,7 +89,6 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            launch_mode,
             v1_snapshot,
             v1_start,
             v1_stop,
@@ -119,9 +118,4 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running simulator");
-}
-
-#[tauri::command]
-fn launch_mode() -> &'static str {
-    "sim"
 }

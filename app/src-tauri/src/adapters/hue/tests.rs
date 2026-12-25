@@ -183,7 +183,12 @@ impl Fixture {
         );
         let areas = self.service.areas(&id).await.unwrap();
         assert_eq!(areas[0].lamps.len(), 3);
-        assert_eq!(areas[0].lamps[0].name, "Lightstrip Plus");
+        assert_eq!(areas[0].lamps[0].name, "Shelf");
+        assert_eq!(
+            areas[0].lamps[0].archetype.as_deref(),
+            Some("hue_lightstrip")
+        );
+        assert!(areas[0].lamps[2].archetype.is_none());
         assert_eq!(areas[0].lamps[0].channels, vec![4.into()]);
         id
     }
@@ -271,7 +276,7 @@ async fn wire_flash_budget_and_blackout_latency() {
         .live(LiveArgs {
             session_id: id.clone(),
             action: LiveAction::Cue {
-                scene_id: "full".into(),
+                scene_id: "all_in".into(),
                 when: CueWhen::Now,
             },
         })
@@ -879,7 +884,8 @@ async fn request(
                 .enumerate()
                 .map(|(i, id)| {
                     json!({"id":id,"owner":{"rid":format!("device-{i}")},
-                "metadata":{"name":if i == 0 {"Lightstrip Plus"} else {"Hue bulb"}},
+                "metadata":{"name":if i == 0 {"Shelf"} else {"Hue bulb"},
+                    "archetype":match i { 0 => Some("hue_lightstrip"), 1 => Some("classic_bulb"), _ => None }},
                 "on":{"on":false},"dimming":{"brightness":37}})
                 })
                 .collect();

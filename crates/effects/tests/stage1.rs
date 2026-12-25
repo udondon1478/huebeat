@@ -12,6 +12,7 @@ fn lamps(count: u8, clustered: bool) -> Vec<OutputLamp> {
         .map(|id| OutputLamp {
             id: id.to_string(),
             name: id.to_string(),
+            archetype: None,
             channels: vec![id],
             position: Some(if clustered {
                 [0.9, 0.9, 0.9]

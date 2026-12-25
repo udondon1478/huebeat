@@ -1,26 +1,19 @@
 import { memo, useRef, type PointerEvent } from 'react'
-import type { ColorChoice, Lamp, ScenePreview, Snapshot } from './ipc/types'
+import type { ColorChoice, ScenePreview, Snapshot } from './ipc/types'
 import { clamp, colorKeys, keyLabel, lampColor, sameColor, sceneKeys } from './show'
-import { Room, lampPosition } from './Room'
+import { Room } from './Room'
 import { audioStatus, Faults, outputStatus, RestorePanel } from './status'
 import type { Console } from './useConsole'
 import type { Controls } from './useControls'
 
 const effects = { wash: 'ウォッシュ', breathe: '呼吸', pulse: 'パルス', chase: 'チェイス', split: '分担', build: 'ビルド' }
 
-const Score = memo(function Score({ preview, lamps }: { preview?: ScenePreview; lamps?: Lamp[] }) {
+const Score = memo(function Score({ preview }: { preview?: ScenePreview }) {
   if (!preview?.steps.length) return <span className="score missing" aria-hidden="true">譜面なし</span>
   const steps = [...preview.steps].sort((a, b) => a.step - b.step)
-  const heights = new Map(lamps?.map(lamp => [lamp.id, lampPosition(lamp)?.[2] ?? 0]))
-  const ids = [...new Set(steps.flatMap(step => step.lamps.map(lamp => lamp.lamp_id)))]
-    .sort((a, b) => (heights.get(b) ?? 0) - (heights.get(a) ?? 0))
-  const groups = Array.from({ length: Math.min(ids.length, 10) }, (_, index) =>
-    ids.slice(Math.floor(index * ids.length / Math.min(ids.length, 10)), Math.floor((index + 1) * ids.length / Math.min(ids.length, 10))))
-  return <span className="score" aria-hidden="true">{groups.map(group =>
-    <span className="score-row" key={group[0]}>{steps.map(step => <span key={step.step} style={{
-      background: group.length === 1
-        ? lampColor(step.lamps.find(lamp => lamp.lamp_id === group[0]), true)
-        : 'linear-gradient(to bottom,' + group.map(id => lampColor(step.lamps.find(lamp => lamp.lamp_id === id), true) ?? '#000').join(',') + ')',
+  return <span className="score" aria-hidden="true">{steps[0].lamps.map(row =>
+    <span className="score-row" key={row.lamp_id} data-lamp-id={row.lamp_id}>{steps.map(step => <span key={step.step} style={{
+      background: lampColor(step.lamps.find(lamp => lamp.lamp_id === row.lamp_id), true),
     }}/>)}</span>)}</span>
 })
 
@@ -76,7 +69,8 @@ export function Performance({ console, controls, side, motion, sceneIds, colors,
   const disabled = !canPlay(s)
   const delivery = telemetry?.lamps.some(lamp => lamp.delivery === 'sent_unconfirmed')
   const unknown = telemetry?.lamps.some(lamp => lamp.delivery === 'unknown')
-  const unsent = ready && s?.armed && !s.blackout && (telemetry?.lamps.some(lamp => lamp.delivery === 'not_sent') ?? !telemetry)
+  const unsent = ready && s?.armed && !s.blackout && telemetry?.lamps.some(lamp =>
+    lamp.delivery === 'not_sent' && lamp.last_sent_at_ms === null)
   const heading = unavailable || s?.restore || !ready ? status
     : s?.blackout ? '消灯中'
     : !s?.armed ? status
@@ -114,7 +108,9 @@ export function Performance({ console, controls, side, motion, sceneIds, colors,
           </div>
         </Room>
         <section className="beat" aria-label="拍">
-          <div className="bpm">{grid?.bpm?.toFixed(1) ?? '—'}<small>BPM</small></div>
+          {grid?.bpm == null
+            ? <div className="bpm unresolved"><small>BPM</small><span>未確定</span></div>
+            : <div className="bpm"><span>{grid.bpm.toFixed(1)}</span><small>BPM</small></div>}
           {grid?.beat_in_bar && motion
             ? <div className="beat-cells" aria-label={'第' + grid.beat_in_bar + '拍'}>
               {[1, 2, 3, 4].map(beat => <span key={beat} className={beat === grid.beat_in_bar ? 'on' : ''}>
@@ -144,7 +140,7 @@ export function Performance({ console, controls, side, motion, sceneIds, colors,
               title={effects[scene.effect] + ' · 見本の1小節'}
               onClick={event => controls.dispatch({ kind: 'scene', slot, immediate: event.shiftKey })}>
               <span className="pad-label"><strong>{scene.name}</strong>{queued && <small>予約</small>}<kbd>{keyLabel(sceneKeys[slot])}</kbd></span>
-              <span className="score-wrap"><Score preview={preview} lamps={lamps}/>
+              <span className="score-wrap"><Score preview={preview}/>
                 {isActive && motion && preview && cursor !== null && !s?.blackout &&
                   <span className="playhead" aria-hidden="true" style={{ left: cursor + '%' }}/>}
               </span>

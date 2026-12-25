@@ -53,6 +53,7 @@ impl AreaMonitor {
 pub struct AreaLamp {
     pub id: String,
     pub name: String,
+    pub archetype: Option<String>,
     pub channels: Vec<u8>,
     pub position: Option<[f32; 3]>,
 }
@@ -388,6 +389,11 @@ impl HueClient {
                                 .and_then(Value::as_str)
                                 .unwrap_or("light")
                                 .to_owned(),
+                            archetype: light
+                                .pointer("/metadata/archetype")
+                                .and_then(Value::as_str)
+                                .filter(|value| !value.is_empty())
+                                .map(str::to_owned),
                             channels: Vec::new(),
                             position,
                         },

@@ -393,6 +393,7 @@ impl LightSink for Unrestored {
             Ok(vec![OutputLamp {
                 id: "fixture".into(),
                 name: "Fixture".into(),
+                archetype: None,
                 channels: vec![0],
                 position: None,
             }])

@@ -213,6 +213,7 @@ pub enum OutputTarget {
 pub struct OutputLamp {
     pub id: String,
     pub name: String,
+    pub archetype: Option<String>,
     pub channels: Vec<u8>,
     pub position: Option<[f32; 3]>,
 }

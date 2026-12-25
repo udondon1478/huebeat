@@ -1720,7 +1720,7 @@ pub fn apply_layout(area: &mut Area, target: &Target, layout: &LayoutSettings) {
     }
 }
 
-fn wire_area(target: &OutputTarget, lamps: Vec<OutputLamp>) -> Area {
+pub(crate) fn wire_area(target: &OutputTarget, lamps: Vec<OutputLamp>) -> Area {
     let (id, name) = match target {
         OutputTarget::Sim => ("sim".into(), "Simulation".into()),
         OutputTarget::Hue { area_id, .. } => (area_id.clone(), area_id.clone()),
@@ -1734,6 +1734,7 @@ fn wire_area(target: &OutputTarget, lamps: Vec<OutputLamp>) -> Area {
             .map(|lamp| Lamp {
                 id: lamp.id,
                 name: lamp.name,
+                archetype: lamp.archetype,
                 channels: lamp.channels.into_iter().map(Number::from).collect(),
                 position: lamp.position.map(|position| position.map(number)),
                 bridge_position: if matches!(target, OutputTarget::Hue { .. }) {

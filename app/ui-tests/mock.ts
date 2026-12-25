@@ -16,6 +16,7 @@ const samples = [
 ] as const
 const referenceArea: Area = { id: 'dj-room', name: 'DJ部屋', availability: 'available',
   lamps: samples.map(([id, name, position], index) => ({ id, name, channels: [index],
+    archetype: id === 'desk' ? 'hue_lightstrip' : id === 'top' ? null : 'classic_bulb',
     bridge_position: [...position], position: [...position], role: null })) }
 const specs = [
   ['quiet', 'しずか', 'breathe', 'ambient'], ['floor_kick', '床でキック', 'pulse', 'house'],
@@ -48,7 +49,7 @@ const fault = (code: Fault['code'], source: Fault['source'], message: string): F
 export function mockTransport(scenario: string, ticking: boolean, recordCalls = true) {
   const lampCount = Number(/^lamps-([234])$/.exec(scenario)?.[1])
   const area: Area = !lampCount ? referenceArea : {
-    ...referenceArea, lamps: [referenceArea.lamps[0], { ...referenceArea.lamps[2], name: 'ライトリボンプラス' },
+    ...referenceArea, lamps: [referenceArea.lamps[0], { ...referenceArea.lamps[2], name: '棚の照明' },
       referenceArea.lamps[1], referenceArea.lamps[3]].slice(0, lampCount),
   }
   const fresh = scenario === 'first'
@@ -143,7 +144,7 @@ export function mockTransport(scenario: string, ticking: boolean, recordCalls = 
         const { color: choice, scene_ids } = raw as Commands['v1_scene_previews']['args']
         return scenes.filter(scene => scene_ids.includes(scene.id)).map(scene => ({
           scene_id: scene.id, steps: Array.from({ length: 16 }, (_, step) => ({
-            step, lamps: [...area.lamps].sort((a, b) => b.position![2] - a.position![2]).map((lamp, row): LampFrame => {
+            step, lamps: [...area.lamps].sort((a, b) => b.position![2] - a.position![2] || a.position![0] - b.position![0]).map((lamp, row): LampFrame => {
               const tint = choice.kind === 'fixed' ? choice.palette_id : choice.kind === 'genre' ? 'trance' : scene.palette_id
               const strength = scene.id === 'quiet' ? .30 + .12 * Math.sin(step / 2.6) :
                 scene.id === 'floor_kick' && row < 3 ? .035 :

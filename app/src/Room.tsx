@@ -29,15 +29,14 @@ export function Room({ lamps, frames, selected, onSelect, onMove, children, inte
         top: (51.5 - clamp(z, -1, 1) * 37.5) + '%',
         '--light': color,
       } as CSSProperties
-      const strip = /light\s*strip|ライトリボン/i.test(lamp.name)
-      const shape = strip ? 'strip' : z > .5 ? 'top' : z < -.5 ? 'floor' : z < 0 ? 'strip' : 'round'
+      const shape = /(?:^|_)lightstrip(?:_|$)/i.test(lamp.archetype ?? '') ? 'strip' : 'round'
       const className = 'lamp ' + shape + (color ? ' luminous' : '')
       return onSelect
-        ? <button key={lamp.id} style={style} className={className} aria-pressed={selected === lamp.id}
+        ? <button key={lamp.id} data-lamp-id={lamp.id} style={style} className={className} aria-pressed={selected === lamp.id}
             onClick={() => onSelect(lamp)}
             onPointerDown={event => { if (event.button === 0) event.currentTarget.setPointerCapture(event.pointerId) }}
             onPointerMove={event => drag(event, lamp)}><span>{lamp.name}</span></button>
-        : <span key={lamp.id} style={style} className={className} aria-hidden="true"/>
+        : <span key={lamp.id} data-lamp-id={lamp.id} style={style} className={className} aria-hidden="true"/>
     })}
     {children}
   </section>

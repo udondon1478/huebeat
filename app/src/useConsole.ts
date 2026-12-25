@@ -22,6 +22,7 @@ export function useConsole(transport: Transport) {
 
   const receive = useCallback((next: Snapshot) => {
     if (latest.current && next.seq <= latest.current.seq) return
+    if (latest.current?.session_id !== next.session_id) latestFrame.current = undefined
     latest.current = next
     setSnapshot(next)
   }, [])
@@ -56,7 +57,15 @@ export function useConsole(transport: Transport) {
         const matches = frame.monitor_id !== null
           ? frame.monitor_id === monitorRef.current?.id
           : frame.session_id !== null && frame.session_id === latest.current?.session_id
-        if (matches) latestFrame.current = { frame, received: performance.now() }
+        if (matches) {
+          const previous = latestFrame.current
+          const received = performance.now()
+          latestFrame.current = { frame, received }
+          if (!previous || previous.frame.monitor_id !== frame.monitor_id ||
+              previous.frame.session_id !== frame.session_id || received - previous.received >= 1000) {
+            setTelemetry(frame)
+          }
+        }
       }),
     ]
     void Promise.all(subscriptions).then(async () => {
@@ -86,6 +95,11 @@ export function useConsole(transport: Transport) {
   const color: ColorChoice | undefined = snapshot?.session_id ? snapshot.color : settings?.settings.show.initial_color
   const colorKind = color?.kind
   const paletteId = color?.kind === 'fixed' ? color.palette_id : undefined
+  const scoreLayout = JSON.stringify([
+    snapshot?.target ?? settings?.settings.target,
+    snapshot?.area?.lamps ?? area?.lamps,
+    settings?.settings.layout.lamps,
+  ])
   useEffect(() => {
     let disposed = false
     if (!scenes.length || !colorKind) return
@@ -94,7 +108,7 @@ export function useConsole(transport: Transport) {
     void request('v1_scene_previews', { scene_ids: scenes.map(scene => scene.id), color: choice })
       .then(value => { if (value && !disposed) setPreviews(value) })
     return () => { disposed = true }
-  }, [scenes, colorKind, paletteId, request])
+  }, [scenes, colorKind, paletteId, scoreLayout, request])
 
   const run = useCallback(async <K extends 'v1_start' | 'v1_stop' | 'v1_blackout' | 'v1_live' | 'v1_restore' | 'v1_test_pattern'>(name: K, args: Commands[K]['args']) => {
     const next = await request(name, args)

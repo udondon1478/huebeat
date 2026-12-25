@@ -42,6 +42,7 @@ fn main() -> io::Result<()> {
                 OutputLamp {
                     id: id.to_string(),
                     name: format!("Lamp {}", id + 1),
+                    archetype: None,
                     channels: vec![id],
                     position: Some([x, 0.0, z]),
                 }

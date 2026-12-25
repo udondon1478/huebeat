@@ -473,6 +473,7 @@ impl Service {
                     Lamp {
                         id: lamp.id,
                         name: lamp.name,
+                        archetype: lamp.archetype,
                         channels: lamp.channels.into_iter().map(Into::into).collect(),
                         bridge_position: position.clone(),
                         position,
@@ -773,6 +774,7 @@ fn output_lamps(lamps: Vec<hue_client::AreaLamp>) -> Vec<OutputLamp> {
         .map(|lamp| OutputLamp {
             id: lamp.id,
             name: lamp.name,
+            archetype: lamp.archetype,
             channels: lamp.channels,
             position: lamp.position,
         })

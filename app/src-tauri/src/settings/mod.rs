@@ -20,7 +20,7 @@ pub fn defaults() -> SettingsState {
                 "recovery_fade_ms": 1000
             },
             "layout": {"lamps": []}, "show": {
-                "initial_scene_id": "calm", "scene_pad_ids": effects::Scene::ALL.map(effects::Scene::id), "color_pad_ids": [],
+                "initial_scene_id": "quiet", "scene_pad_ids": effects::Scene::ALL.map(effects::Scene::id), "color_pad_ids": [],
                 "initial_color": {"kind": "scene"}, "scenes": crate::adapters::show::scenes(), "palettes": crate::adapters::show::palettes(), "auto_sections": false
             },
             "keyboard": [], "midi": [], "osc": {"target": null}, "ui": {"reduce_motion": false, "master_side": "right"}
@@ -125,7 +125,8 @@ impl Store {
 fn load(path: &Path, dir: &Path) -> io::Result<SettingsState> {
     match fs::read(path) {
         Ok(bytes) => {
-            let state: SettingsState = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+            let mut state: SettingsState =
+                serde_json::from_slice(&bytes).map_err(io::Error::other)?;
             let mut patch = serde_json::to_value(&state.settings).map_err(io::Error::other)?;
             patch.as_object_mut().unwrap().remove("schema_version");
             let valid = crate::ipc::commands::validate_settings(&serde_json::json!({
@@ -141,6 +142,24 @@ fn load(path: &Path, dir: &Path) -> io::Result<SettingsState> {
                     "invalid saved settings",
                 ));
             }
+            let original = state.settings.show.clone();
+            let show = &mut state.settings.show;
+            show.initial_scene_id =
+                crate::adapters::show::canonical_scene_id(&show.initial_scene_id).into();
+            for id in &mut show.scene_pad_ids {
+                *id = crate::adapters::show::canonical_scene_id(id).into();
+            }
+            let builtins = crate::adapters::show::scenes();
+            for scene in &mut show.scenes {
+                if scene.builtin {
+                    if let Some(builtin) = builtins.iter().find(|entry| {
+                        entry.id == crate::adapters::show::canonical_scene_id(&scene.id)
+                    }) {
+                        *scene = builtin.clone();
+                    }
+                }
+            }
+            state.dirty = state.settings.show != original;
             Ok(state)
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {

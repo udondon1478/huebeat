@@ -272,18 +272,20 @@ pub fn v1_scene_previews(
 ) -> ScenePreviewsResult {
     reply(decode("v1_scene_previews", args).and_then(|args| {
         let settings = store.lock().unwrap().state().settings;
-        let mut area = session.snapshot().area.or_else(|| {
-            settings
-                .target
-                .as_ref()
-                .and_then(|target| service.cached_area(target))
+        let snapshot = session.snapshot();
+        let target = snapshot.target.as_ref().or(settings.target.as_ref());
+        let mut area = snapshot.area.or_else(|| match target {
+            Some(Target::Sim) => Some(crate::session::wire_area(
+                &core_types::OutputTarget::Sim,
+                crate::adapters::sim::lamps(),
+            )),
+            Some(target) => service.cached_area(target),
+            None => None,
         });
-        if let (Some(area), Some(target)) = (&mut area, &settings.target) {
-            if matches!(target, Target::Hue { area_id, .. } if area.id == *area_id) {
-                crate::session::apply_layout(area, target, &settings.layout);
-            }
+        if let (Some(area), Some(target)) = (&mut area, target) {
+            crate::session::apply_layout(area, target, &settings.layout);
         }
-        crate::adapters::show::previews(args, &settings, area.as_ref())
+        crate::adapters::show::previews(args, &settings, area.as_ref(), target.is_some())
     }))
 }
 

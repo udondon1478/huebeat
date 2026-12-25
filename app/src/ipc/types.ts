@@ -15,7 +15,7 @@ export type BridgeHealth = 'unchecked' | 'checking' | 'reachable' | 'unreachable
 export type BridgeStatus = { bridge: Bridge; health: BridgeHealth; checked_at_ms: number | null }
 export type Trust = { probe_id: Id; ip: string; fingerprint_sha256: string; expires_at_ms: number }
 export type LampRef = { bridge_id: Id; area_id: Id; lamp_id: Id }
-export type Lamp = { id: Id; name: string; channels: number[];
+export type Lamp = { id: Id; name: string; archetype: string | null; channels: number[];
   bridge_position: Position | null; position: Position | null; role: Id | null }
 export type Area = { id: Id; name: string; availability: 'available' | 'busy' | 'unknown'; lamps: Lamp[] }
 export type Delivery = 'not_sent' | 'simulated' | 'sent_unconfirmed' | 'unknown'

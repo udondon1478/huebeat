@@ -51,7 +51,7 @@ export function useControls(console: Console, performing: boolean, scenes: strin
     if (!state) return
     if (command.kind === 'blackout') {
       const now = performance.now()
-      if (blackoutPending.current || now - blackoutTime.current < 400) return
+      if (state.blackout && (blackoutPending.current || now - blackoutTime.current < 400)) return
       blackoutTime.current = now
       blackoutPending.current = true
       endWhite()

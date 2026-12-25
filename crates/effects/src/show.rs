@@ -31,14 +31,14 @@ impl Scene {
 
     pub const fn id(self) -> &'static str {
         [
-            "calm",
-            "floor-kick",
-            "sweep",
-            "split",
+            "quiet",
+            "floor_kick",
+            "left_to_right",
+            "by_height",
             "sparse",
-            "unison",
+            "together",
             "afterglow",
-            "full",
+            "all_in",
         ][self as usize]
     }
 

@@ -143,6 +143,8 @@ pub struct LampRef {
 pub struct Lamp {
     pub id: Id,
     pub name: String,
+    #[serde(deserialize_with = "super::required_nullable")]
+    pub archetype: Option<String>,
     pub channels: Vec<serde_json::Number>,
     #[serde(deserialize_with = "super::required_nullable")]
     pub bridge_position: Option<Position>,

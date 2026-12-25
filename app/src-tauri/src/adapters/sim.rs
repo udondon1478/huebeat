@@ -23,6 +23,30 @@ pub struct SimSink {
     pub last_frame: Option<LightFrame>,
 }
 
+pub fn lamps() -> Vec<OutputLamp> {
+    [
+        (
+            "sim-1",
+            "ライトリボン",
+            "hue_lightstrip",
+            [0.36, 0.0, -0.62],
+        ),
+        ("sim-2", "床の電球", "classic_bulb", [-0.58, 0.0, -0.74]),
+        ("sim-3", "左上の電球", "classic_bulb", [-0.68, 0.0, 0.63]),
+        ("sim-4", "右上の電球", "classic_bulb", [0.61, 0.0, 0.63]),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(channel, (id, name, archetype, position))| OutputLamp {
+        id: id.into(),
+        name: name.into(),
+        archetype: Some(archetype.into()),
+        channels: vec![channel as u8],
+        position: Some(position),
+    })
+    .collect()
+}
+
 impl SimSink {
     pub fn new(clock: Arc<dyn Clock>) -> Self {
         Self {
@@ -44,12 +68,7 @@ impl LightSink for SimSink {
                 return Err(error("simulated output unavailable"));
             }
             self.ready = true;
-            Ok(vec![OutputLamp {
-                id: "sim-1".into(),
-                name: "Simulated lamp".into(),
-                channels: vec![0],
-                position: Some([0.0; 3]),
-            }])
+            Ok(lamps())
         })
     }
 

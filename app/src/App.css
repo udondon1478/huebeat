@@ -90,8 +90,6 @@ small { font-size: .85em; }
   background: #171717;
   padding: 0;
 }
-.lamp.floor { --width: 15px; --height: 62px; border-radius: 4px; }
-.lamp.top { --width: 55px; --height: 24px; border-radius: 16px; }
 .lamp.strip { --width: min(18%, 210px); --height: 12px; border-radius: 8px; }
 .lamp.luminous { background: color-mix(in srgb, var(--light) 70%, #000); }
 .lamp.luminous::before {
@@ -101,7 +99,8 @@ small { font-size: .85em; }
   opacity: .36; pointer-events: none;
 }
 .beat { display: grid; align-items: center; grid-template-columns: minmax(120px, auto) minmax(120px, 1fr) auto; gap: 8px 15px; padding-inline: 10px 4px; }
-.bpm { font-size: clamp(31px, 4.1vw, 64px); font-weight: 700; white-space: nowrap; }
+.bpm { display: flex; gap: 8px; align-items: baseline; font-size: clamp(31px, 4.1vw, 64px); font-weight: 700; white-space: nowrap; }
+.bpm.unresolved { font-size: 17px; min-height: 2.6rem; align-items: center; }
 .bpm small { font-size: 15px; font-weight: 400; }
 .beat-cells, .beat-actions { display: grid; gap: 4px; grid-auto-flow: column; grid-auto-columns: 1fr; }
 .beat-cells span { position: relative; min-height: 48px; background: #000; border-radius: 2px; font-size: 24px; padding: 7px 10px; }
