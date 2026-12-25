@@ -8,6 +8,12 @@
 use core_types::{Band, BandBeatEvent, Color, LegacyLightFrame, Palette};
 use serde::{Deserialize, Serialize};
 
+mod governor;
+mod show;
+
+pub use governor::OutputGovernor;
+pub use show::{scene_score, CueWhen, Scene, ShowEngine};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EffectMode {
