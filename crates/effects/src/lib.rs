@@ -5,7 +5,7 @@
 //! reacts to (kick at the floor, hats at the ceiling) and a left-to-right
 //! chase offset within a band group.
 
-use core_types::{Band, BandBeatEvent, Color, LightFrame, Palette};
+use core_types::{Band, BandBeatEvent, Color, LegacyLightFrame, Palette};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,7 +127,7 @@ pub struct EffectEngine {
     intensity: f32,
     panic: Option<Panic>,
     clock_ms: f64,
-    frozen: Option<LightFrame>,
+    frozen: Option<LegacyLightFrame>,
 }
 
 /// Height-based band routing: rank channels by z and spread them across the
@@ -295,7 +295,7 @@ impl EffectEngine {
     }
 
     /// Advance time and produce the next frame; call at the stream rate.
-    pub fn tick(&mut self, dt_ms: f64) -> LightFrame {
+    pub fn tick(&mut self, dt_ms: f64) -> LegacyLightFrame {
         self.clock_ms += dt_ms;
 
         // Fire chase flashes that have come due.
@@ -315,7 +315,7 @@ impl EffectEngine {
         if let Some(p) = self.panic {
             match p {
                 Panic::Blackout => {
-                    return LightFrame {
+                    return LegacyLightFrame {
                         channels: self
                             .channels
                             .iter()
@@ -324,7 +324,7 @@ impl EffectEngine {
                     }
                 }
                 Panic::WhiteFlash => {
-                    return LightFrame {
+                    return LegacyLightFrame {
                         channels: self
                             .channels
                             .iter()
@@ -353,8 +353,8 @@ impl EffectEngine {
         self.render()
     }
 
-    fn render(&self) -> LightFrame {
-        LightFrame {
+    fn render(&self) -> LegacyLightFrame {
+        LegacyLightFrame {
             channels: self
                 .channels
                 .iter()
@@ -393,7 +393,7 @@ mod tests {
         }
     }
 
-    fn color_of(frame: &LightFrame, id: u8) -> Color {
+    fn color_of(frame: &LegacyLightFrame, id: u8) -> Color {
         frame.channels.iter().find(|(cid, _)| *cid == id).unwrap().1
     }
 

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use analysis::Analyzer;
 use core_types::{
-    AnalysisFrame, Band, BandBeatEvent, Genre, LightFrame, Palette, TempoEstimate,
+    AnalysisFrame, Band, BandBeatEvent, Genre, LegacyLightFrame, Palette, TempoEstimate,
 };
 use effects::{EffectEngine, EffectSettings, Panic};
 use genre::{Features, GenreClassifier, RuleBasedClassifier};
@@ -448,7 +448,7 @@ pub async fn start(
             while !stop.load(Ordering::SeqCst) {
                 ticker.tick().await;
                 tick_n += 1;
-                let frame: LightFrame =
+                let frame: LegacyLightFrame =
                     effect.lock().unwrap().tick(LIGHT_TICK_MS as f64);
                 if let Some(s) = streamer.as_mut() {
                     if let Err(e) = s.send(&frame).await {
@@ -534,7 +534,7 @@ pub async fn test_pattern(
     for i in 0..steps {
         ticker.tick().await;
         let t = i as f32 * LIGHT_TICK_MS as f32 / 1000.0;
-        let frame = LightFrame {
+        let frame = LegacyLightFrame {
             channels: channels
                 .iter()
                 .enumerate()

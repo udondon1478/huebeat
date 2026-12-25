@@ -1,7 +1,7 @@
 //! Bridge connectivity diagnostic:
 //! cargo run -p diag -- <ip> <app_key> <client_key> <entertainment_config_id>
 
-use core_types::{Color, LightFrame};
+use core_types::{Color, LegacyLightFrame};
 use hue_client::{HueClient, PairedBridge};
 use hue_stream::HueStreamer;
 
@@ -113,7 +113,7 @@ async fn main() {
                 for i in 0..250u32 {
                     ticker.tick().await;
                     let hue_deg = (i as f32 * 2.0) % 360.0;
-                    let frame = LightFrame {
+                    let frame = LegacyLightFrame {
                         channels: channels.iter().map(|&id| (id, hsv(hue_deg))).collect(),
                     };
                     if let Err(e) = streamer.send(&frame).await {

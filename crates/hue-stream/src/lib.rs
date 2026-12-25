@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use core_types::LightFrame;
+use core_types::LegacyLightFrame;
 use webrtc_dtls::cipher_suite::CipherSuiteId;
 use webrtc_dtls::config::Config;
 use webrtc_dtls::conn::DTLSConn;
@@ -40,7 +40,7 @@ fn decode_hex(s: &str) -> Result<Vec<u8>> {
 }
 
 /// Build one HueStream v2 packet (RGB color space, 16-bit per component).
-pub fn encode_frame(config_id: &str, sequence: u8, frame: &LightFrame) -> Result<Vec<u8>> {
+pub fn encode_frame(config_id: &str, sequence: u8, frame: &LegacyLightFrame) -> Result<Vec<u8>> {
     if config_id.len() != 36 {
         return Err(StreamError::BadConfigId(config_id.len()));
     }
@@ -121,7 +121,7 @@ impl HueStreamer {
         })
     }
 
-    pub async fn send(&mut self, frame: &LightFrame) -> Result<()> {
+    pub async fn send(&mut self, frame: &LegacyLightFrame) -> Result<()> {
         let packet = encode_frame(&self.config_id, self.sequence, frame)?;
         self.sequence = self.sequence.wrapping_add(1);
         self.conn
@@ -145,7 +145,7 @@ mod tests {
 
     #[test]
     fn frame_layout() {
-        let frame = LightFrame {
+        let frame = LegacyLightFrame {
             channels: vec![(0, Color::new(255, 0, 128))],
         };
         let buf = encode_frame(CFG_ID, 7, &frame).unwrap();

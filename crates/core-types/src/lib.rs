@@ -1,6 +1,9 @@
 //! Shared types flowing through the huebeat pipeline:
 //! audio capture -> analysis -> (genre, effects) -> hue-stream / osc.
 
+mod ports;
+pub use ports::*;
+
 use serde::{Deserialize, Serialize};
 
 /// Frequency band for multi-band beat detection (Sound2Light style).
@@ -247,7 +250,7 @@ impl Palette {
 
 /// One 50 Hz frame of light output: RGB per entertainment channel.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct LightFrame {
+pub struct LegacyLightFrame {
     /// (channel_id, color) pairs; channel ids come from the Hue
     /// entertainment configuration.
     pub channels: Vec<(u8, Color)>,
