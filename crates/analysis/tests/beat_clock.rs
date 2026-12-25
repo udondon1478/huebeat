@@ -8,6 +8,10 @@ struct Pattern {
     kick_mute: std::ops::Range<usize>,
     complex: bool,
     syncopation: bool,
+    bass: bool,
+    decay: f64,
+    bass_level: f64,
+    overlap: std::ops::Range<usize>,
     gain: f32,
 }
 
@@ -34,6 +38,10 @@ impl Pattern {
             kick_mute: 0..0,
             complex,
             syncopation: complex,
+            bass: false,
+            decay: 25.,
+            bass_level: 0.12,
+            overlap: 0..0,
             gain: 1.0,
         }
     }
@@ -57,9 +65,15 @@ impl Pattern {
                 let mut sample = if self.kick_mute.contains(&beat) {
                     0.0
                 } else {
-                    tone(age, 57.0, 100.0) * if weak { 0.035 } else { 0.7 }
+                    tone(age, 57.0, self.decay * 4.) * if weak { 0.035 } else { 0.7 }
                 };
                 if self.complex {
+                    if self.bass {
+                        sample += self.bass_level * tone(age - period * 0.5, 82.0, 130.0);
+                    }
+                    if self.overlap.contains(&beat) {
+                        sample += 0.65 * tone((at - 100.0) % 500.0, 55.0, 100.0);
+                    }
                     sample += 0.6 * tone(age - period * 0.5, 7900.0, 44.0);
                     if self.syncopation && (beat % 4 == 1 || beat % 4 == 3) {
                         sample += 0.45 * tone(age - period * 0.75, 230.0, 56.0);
@@ -128,6 +142,147 @@ fn measure(rate: u32, bpm: f64, complex: bool, ramp: f64, gain: f32) -> (f64, f6
 }
 
 #[test]
+fn a_mark_for_the_old_tempo_is_not_an_inferred_downbeat_for_a_new_song() {
+    let mut clock = AudioBeatClock::default();
+    let mut p = Pattern::new(48_000, 120., 32, false, 0.);
+    p.beat_times
+        .extend((0..32).map(|i| 16_100. + f64::from(i) * 60_000. / 140.));
+    while p.next_sample / 48 < 25_000 {
+        let (input, now) = p.next();
+        clock.feed(input, now);
+        if now == 12100 {
+            clock.control(BeatControl::MarkDownbeat, now).unwrap();
+            assert!(clock.snapshot(now).next_bar_ms.is_some());
+        }
+    }
+    let grid = clock.snapshot(25_000);
+    assert!((grid.bpm.unwrap() - 140.).abs() < 0.3);
+    assert!(grid.next_bar_ms.is_none());
+}
+
+#[test]
+fn downbeat_mark_survives_an_already_corrected_half_beat_switch() {
+    for bpm in [122., 128.] {
+        let mut p = Pattern::new(48_000, bpm, 72, false, 0.);
+        let period = 60_000. / bpm;
+        for t in &mut p.beat_times[32..] {
+            *t += period / 2.;
+        }
+        let mark = p.beat_times[44].round() as u64;
+        let mut clock = AudioBeatClock::default();
+        let mut marked = false;
+        let mut bars = Vec::new();
+        while p.next_sample / 48 < p.beat_times[66] as u64 {
+            let (input, now) = p.next();
+            if !marked && now >= mark {
+                clock.control(BeatControl::MarkDownbeat, now).unwrap();
+                marked = true;
+            }
+            let update = clock.feed(input, now);
+            if marked {
+                assert!(
+                    update.grid.next_bar_ms.is_some(),
+                    "lost bar at {bpm} BPM, {} ms after Y",
+                    now - mark
+                );
+                bars.extend(update.downbeats);
+            }
+        }
+        for beat in (48..=64).step_by(4) {
+            assert!(
+                bars.iter()
+                    .any(|&t| (t as f64 - p.beat_times[beat]).abs() < 30.),
+                "missing downbeat {beat} at {bpm} BPM"
+            );
+        }
+    }
+}
+
+#[test]
+fn abrupt_changes_relock_with_bass_hats_and_syncopation() {
+    abrupt(25., 0.12);
+}
+
+#[test]
+#[ignore = "full decay and bass sweep, use release mode"]
+fn decay_and_bass_sweep() {
+    for decay in [25., 35., 45., 60., 100., 120.] {
+        for level in [0.12, 0.2, 0.3, 0.5] {
+            abrupt(decay, level);
+        }
+    }
+}
+
+fn abrupt(decay: f64, level: f64) {
+    for (from, to, shift, overlap) in [
+        (120., 128., 0., 0),
+        (126., 140., 0., 0),
+        (120., 174., 0., 0),
+        (120., 120., 250., 0),
+        (120., 128., 0., 64),
+    ] {
+        let mut p = Pattern::new(48_000, from, 32, true, 0.);
+        p.bass = true;
+        p.decay = decay;
+        p.bass_level = level;
+        p.overlap = 32..32 + overlap;
+        let start = 100. + 32. * 60_000. / from + shift;
+        p.beat_times
+            .extend((0..overlap + 48).map(|i| start + i as f64 * 60_000. / to));
+        let change = 32 + overlap;
+        let mut clock = AudioBeatClock::default();
+        let mut cues = Vec::new();
+        while p.next_sample / 48 < p.beat_times[change + 46] as u64 {
+            let (input, now) = p.next();
+            let update = clock.feed(input, now);
+            if overlap > 0 && (start..p.beat_times[change]).contains(&(now as f64)) {
+                assert!(
+                    (update.grid.bpm.unwrap() - from as f32).abs() < 1.,
+                    "mix at {now}: {:?}",
+                    update.grid
+                );
+            }
+            if now > p.beat_times[change + 22] as u64 {
+                assert!(
+                    (update.grid.bpm.unwrap() - to as f32).abs() <= 0.3,
+                    "{from}->{to} at {now}: {:?}",
+                    update.grid
+                );
+            }
+            cues.extend(update.beats);
+        }
+        let locked = p.beat_times[change..change + 46]
+            .windows(12)
+            .position(|beats| {
+                beats
+                    .iter()
+                    .all(|at| cues.iter().any(|&cue| (cue as f64 - at).abs() < 30.))
+            });
+        println!("complex {from}->{to} shift={shift} mix={overlap} decay={decay} bass={level}: {locked:?} beats");
+        assert!(locked.is_some_and(|n| n <= if shift > 0. { 20 } else { 12 }));
+    }
+}
+
+#[test]
+fn tempo_ramp_over_64_beats_stays_in_phase() {
+    let mut p = Pattern::new(48_000, 120., 24, true, 0.);
+    let mut at = 12100.;
+    for beat in 1..=80 {
+        p.beat_times.push(at);
+        at += 60_000. / (120. + f64::from(beat.min(64)) / 8.);
+    }
+    let mut clock = AudioBeatClock::default();
+    let mut cues = Vec::new();
+    while p.next_sample / 48 < at as u64 {
+        let (input, now) = p.next();
+        cues.extend(clock.feed(input, now).beats);
+    }
+    assert!(p.beat_times[24..]
+        .iter()
+        .all(|&t| cues.iter().any(|&c| (c as f64 - t).abs() < 30.)));
+}
+
+#[test]
 fn steady_patterns_meet_tempo_and_phase_targets() {
     for rate in [44_100, 48_000] {
         for bpm in [120.0, 128.0, 174.0] {
@@ -169,6 +324,33 @@ fn holds_through_32_bars_and_drop() {
     println!("32-bar hold: {cues} cues, drop error {drop_error:.2} ms");
     assert_eq!(cues, 128);
     assert!(drop_error <= 30.0);
+}
+
+#[test]
+fn returning_from_manual_uses_the_new_song_even_after_mark_and_scale() {
+    let mut clock = AudioBeatClock::default();
+    let mut p = Pattern::new(48_000, 120., 24, false, 0.);
+    p.beat_times
+        .extend((0..32).map(|i| 12_100. + f64::from(i) * 60_000. / 140.));
+    while p.next_sample / 48 < 21_000 {
+        let (input, now) = p.next();
+        if now == 10_000 {
+            clock
+                .control(BeatControl::Override(Some(100.)), now)
+                .unwrap();
+            clock.control(BeatControl::MarkDownbeat, now).unwrap();
+            clock.control(BeatControl::Scale(2.), now).unwrap();
+        }
+        let grid = clock.feed(input, now).grid;
+        if now >= 10_000 {
+            assert_eq!(grid.bpm, Some(200.));
+        }
+    }
+    clock.control(BeatControl::Override(None), 21_000).unwrap();
+    let grid = clock.snapshot(21_000);
+    assert_eq!(grid.source, GridSource::Audio);
+    assert!((grid.bpm.unwrap() - 140.).abs() <= 0.3);
+    assert!(closest(&p.beat_times, grid.next_beat_ms.unwrap()) <= 30.);
 }
 
 #[test]

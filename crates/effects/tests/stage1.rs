@@ -635,6 +635,51 @@ impl BinaryCounter {
 }
 
 #[test]
+fn submission_delay_cannot_expire_a_cycle_early() {
+    let policy = SafetyPolicy::default();
+    for red in [false, true] {
+        let mut governor = OutputGovernor::default();
+        let mut scopes: [BinaryCounter; 4] = Default::default();
+        // The first completion is decided at 100 but sent at 120. A fourth
+        // pulse at 1100 would fit the decision times, not the actual sends.
+        for (at, sent, on) in [
+            (0, 0, true),
+            (100, 120, false),
+            (300, 300, true),
+            (400, 400, false),
+            (600, 600, true),
+            (700, 700, false),
+            (1100, 1100, true),
+            (1110, 1110, false),
+            (1120, 1120, true),
+            (1130, 1130, false),
+        ] {
+            let mut frame = gray(&[1.; 3]);
+            if red {
+                for c in &mut frame.channels {
+                    c.rgb = [1., 0., 0.];
+                }
+            }
+            let mode = if on {
+                FrameMode::Standard
+            } else {
+                FrameMode::ForcedBlack
+            };
+            let output = governor.apply(at, &policy, mode, frame);
+            governor.confirm_submission(sent);
+            let mut mean = 0.;
+            for (i, c) in output.frame.channels.iter().enumerate() {
+                scopes[i].observe(sent, c.rgb[0] > 0.1);
+                mean += c.rgb[0] / 3.;
+            }
+            scopes[3].observe(sent, mean > 0.1);
+            assert_eq!(mean > 0.1, on && at != 1100);
+        }
+        assert!(scopes.iter().all(|s| s.total_cycles == 4));
+    }
+}
+
+#[test]
 fn randomized_overrides_and_transitions_respect_both_rolling_budgets() {
     let policy = SafetyPolicy::default();
     for red in [false, true] {

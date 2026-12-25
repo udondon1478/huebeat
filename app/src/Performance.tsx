@@ -66,6 +66,7 @@ export function Performance({ console, controls, side, motion, sceneIds, colors,
   const frames = motion && ready && s?.armed && !s.blackout ? (telemetry?.lamps ?? []) : []
   const lamps = s?.area?.lamps
   const grid = telemetry?.grid ?? s?.grid
+  const manual = grid?.source === 'manual'
   const disabled = !canPlay(s)
   const delivery = telemetry?.lamps.some(lamp => lamp.delivery === 'sent_unconfirmed')
   const unknown = telemetry?.lamps.some(lamp => lamp.delivery === 'unknown')
@@ -76,7 +77,12 @@ export function Performance({ console, controls, side, motion, sceneIds, colors,
     : !s?.armed ? status
     : s.hold?.kind === 'white' ? '白を保持中'
     : s.freeze ? 'フリーズ中' : active?.name ?? '演奏'
-  const candidate = pending ? '予約 ' + pending.name + (s?.pending_cue?.due_ms === null ? ' · 位相待ち' : '') : undefined
+  const waitingForBar = s?.pending_cue?.when === 'bar' && s.pending_cue.due_ms === null
+  const searching = !grid || grid.sync === 'free'
+  const cueHint = waitingForBar
+    ? searching ? ' · 拍を探索中' : ' · 1拍目で Y を押してください'
+    : s?.pending_cue?.due_ms === null ? ' · 位相待ち' : ''
+  const candidate = pending ? '予約 ' + pending.name + cueHint : undefined
   const nextPalette = console.palettes.find(palette => palette.id === (s?.color.kind === 'scene' ? pending?.palette_id : s?.palette_id))
 
   return <main className="performance">
@@ -108,9 +114,12 @@ export function Performance({ console, controls, side, motion, sceneIds, colors,
           </div>
         </Room>
         <section className="beat" aria-label="拍">
-          {grid?.bpm == null
-            ? <div className="bpm unresolved"><small>BPM</small><span>未確定</span></div>
-            : <div className="bpm"><span>{grid.bpm.toFixed(1)}</span><small>BPM</small></div>}
+          <div className={grid?.bpm == null ? 'bpm unresolved' : 'bpm'}>
+            <span>{grid?.bpm?.toFixed(1) ?? '未確定'}</span>
+            <small>BPM<span role="status" className={'tempo-source' + (manual ? ' manual' : '')}>
+              {manual ? '手動' : grid?.source === 'external' ? '外部' : '自動'}
+            </span></small>
+          </div>
           {grid?.beat_in_bar && motion
             ? <div className="beat-cells" aria-label={'第' + grid.beat_in_bar + '拍'}>
               {[1, 2, 3, 4].map(beat => <span key={beat} className={beat === grid.beat_in_bar ? 'on' : ''}>
@@ -122,8 +131,9 @@ export function Performance({ console, controls, side, motion, sceneIds, colors,
             : <div className="beat-label">{grid?.sync === 'locked' ? (grid.beat_in_bar ? '拍に追従中' : '小節位置が未確定') : grid?.sync === 'holding' ? '拍を保持中' : '拍を探索中'}</div>}
           <div className="beat-actions">
             <button disabled={disabled} onClick={() => controls.dispatch({ kind: 'tap' })}>タップ <kbd>T</kbd></button>
-            <button disabled={disabled} onClick={() => controls.dispatch({ kind: 'mark_downbeat' })}>1拍目に合わせる <kbd>Y</kbd></button>
+            <button disabled={disabled || searching} onClick={() => controls.dispatch({ kind: 'mark_downbeat' })}>1拍目に合わせる <kbd>Y</kbd></button>
             <button onClick={() => controls.dispatch({ kind: 'switch_mode' })}>切替は{controls.mode === 'bar' ? '次の小節' : 'すぐ'} <kbd>U</kbd></button>
+            <button disabled={disabled || !manual} onClick={() => controls.dispatch({ kind: 'auto_tempo' })}>自動に戻す <kbd>I</kbd></button>
           </div>
         </section>
         <section className="scenes" aria-label="シーン · 見本の1小節">

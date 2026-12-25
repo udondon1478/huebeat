@@ -56,6 +56,7 @@ pub fn production(hue: Arc<hue::Service>) -> SessionAdapters {
                     governor
                 };
             ports.governor = Box::new(SharedGovernor {
+                clock: output.clock.clone(),
                 history: history.clone(),
                 target: target.clone(),
                 governor,
@@ -83,10 +84,11 @@ struct EffectHistory {
 }
 
 struct SharedGovernor {
+    clock: Arc<dyn core_types::Clock>,
     history: Arc<Mutex<Vec<EffectHistory>>>,
     target: OutputTarget,
     governor: Arc<Mutex<effects::OutputGovernor>>,
-    candidate: Option<(u64, effects::OutputGovernor)>,
+    candidate: Option<effects::OutputGovernor>,
 }
 
 impl FrameGovernor for SharedGovernor {
@@ -99,14 +101,16 @@ impl FrameGovernor for SharedGovernor {
     ) -> GovernedFrame {
         let mut next = self.governor.lock().unwrap().clone();
         let frame = next.apply(now, policy, mode, frame);
-        self.candidate = Some((now, next));
+        self.candidate = Some(next);
         frame
     }
 
     fn finish_submission(&mut self, sent: bool) {
-        let Some((now, next)) = self.candidate.take().filter(|_| sent) else {
+        let Some(mut next) = self.candidate.take().filter(|_| sent) else {
             return;
         };
+        let now = self.clock.now_ms();
+        next.confirm_submission(now);
         if let Some(entry) = self
             .history
             .lock()

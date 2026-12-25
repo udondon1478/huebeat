@@ -117,6 +117,23 @@ pub struct OutputGovernor {
 }
 
 impl OutputGovernor {
+    /// A completed cycle cannot expire until a full second after submission.
+    /// Only the newest edge can belong to this frame. Using the completion
+    /// time is conservative even if the sink blocked after sending.
+    pub fn confirm_submission(&mut self, sent_ms: u64) {
+        let sent_ms = sent_ms.max(self.now);
+        for history in self.lamps.values_mut().chain([&mut self.area]) {
+            for cycles in [&mut history.general, &mut history.red] {
+                if let Some(last) = cycles.completed.back_mut() {
+                    if *last == self.now {
+                        *last = sent_ms;
+                    }
+                }
+            }
+        }
+        self.now = sent_ms;
+    }
+
     fn limits(policy: &SafetyPolicy) -> [usize; 2] {
         [
             policy.general_flashes_per_second,

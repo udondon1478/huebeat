@@ -13,7 +13,7 @@ export type ShowCommand =
   | { kind: 'color'; slot: number }
   | { kind: 'master'; value?: number; delta?: number }
   | { kind: 'white'; pressed: boolean }
-  | { kind: 'blackout' | 'freeze' | 'tap' | 'mark_downbeat' | 'switch_mode' | 'rearm' | 'stop' }
+  | { kind: 'blackout' | 'freeze' | 'tap' | 'auto_tempo' | 'mark_downbeat' | 'switch_mode' | 'rearm' | 'stop' }
 
 export function keyboardCommand(event: Pick<KeyboardEvent, 'code' | 'repeat' | 'ctrlKey' | 'altKey' | 'metaKey' | 'shiftKey' | 'isComposing' | 'keyCode'>): ShowCommand | undefined {
   if (event.isComposing || event.keyCode === 229 || event.ctrlKey || event.altKey || event.metaKey || event.repeat) return
@@ -29,6 +29,7 @@ export function keyboardCommand(event: Pick<KeyboardEvent, 'code' | 'repeat' | '
     case 'KeyT': return { kind: 'tap' }
     case 'KeyY': return { kind: 'mark_downbeat' }
     case 'KeyU': return { kind: 'switch_mode' }
+    case 'KeyI': return { kind: 'auto_tempo' }
     case 'ArrowUp': return { kind: 'master', delta: 0.05 }
     case 'ArrowDown': return { kind: 'master', delta: -0.05 }
   }

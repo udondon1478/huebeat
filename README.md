@@ -60,6 +60,14 @@ cargo test --workspace --locked
 cargo check -p app --locked
 ```
 
+`crates/analysis` の拍の処理を変更したら、通常の試験に加えて次の936条件の回帰試験を必ず実行してください。曲中の誤った乗り換えと、52場面ごとの終盤の拍ずれを確認します。
+
+```sh
+cargo test --release --locked -p analysis --test tempo_matrix opus_matrix -- --ignored --nocapture
+```
+
+残る課題は、曲の冒頭で大きな衝撃音を拾うと、後続のキックを弱い音として無視することです。基準音量を時間で下げる方法は、音圧の高い曲や途中で音量が下がる曲で拍が外れる例が増えたため、採用を見送りました。
+
 ループバックの CLIP／DTLS を使った30分の通し計測を実行できます。短時間の計測では `HUEBEAT_SOAK_SECONDS` で秒数を指定します。
 
 ```sh

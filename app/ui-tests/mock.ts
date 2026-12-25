@@ -123,6 +123,7 @@ export function mockTransport(scenario: string, ticking: boolean, recordCalls = 
         value.phase === 'end' && value.hold_id === state.hold?.hold_id ? update({ hold: null }) : state
       case 'rearm': return update({ armed: !state.blackout, state: 'running', output_state: 'ready', input_state: 'signal', faults: [], recovery: null })
       case 'mark_downbeat': return update({ grid: { ...grid, beat_in_bar: 1, phase: 0 } })
+      case 'tempo_override': return update({ grid: value.bpm == null ? grid : { ...grid, bpm: value.bpm, source: 'manual' } })
       case 'tap': return update({ grid: { ...grid, bpm: 128, source: 'manual' } })
       default: return state
     }

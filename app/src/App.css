@@ -104,7 +104,9 @@ small { font-size: .85em; }
 .beat { display: grid; align-items: center; grid-template-columns: minmax(120px, auto) minmax(120px, 1fr) auto; gap: 8px 15px; padding-inline: 10px 4px; }
 .bpm { display: flex; gap: 8px; align-items: baseline; font-size: clamp(31px, 4.1vw, 64px); font-weight: 700; white-space: nowrap; }
 .bpm.unresolved { font-size: 17px; min-height: 2.6rem; align-items: center; }
-.bpm small { font-size: 15px; font-weight: 400; }
+.bpm small { align-self: center; text-align: center; font-size: 15px; font-weight: 400; }
+.tempo-source { display: block; padding: 1px 6px; border: 1px solid var(--edge); border-radius: 3px; font-weight: 700; }
+.tempo-source.manual { background: #eae9e6; color: #171717; }
 .beat-cells, .beat-actions { display: grid; gap: 4px; grid-auto-flow: column; grid-auto-columns: 1fr; }
 .beat-cells span { position: relative; min-height: 48px; background: #000; border-radius: 2px; font-size: 24px; padding: 7px 10px; }
 .beat-cells i { position: absolute; inset: auto 0 0; height: 4px; }
