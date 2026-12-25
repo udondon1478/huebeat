@@ -39,8 +39,24 @@ async fn pairing_replaces_orphaned_fixture_key_with_corrupt_legacy_file() {
     reopened.fixture_keys = fixture.service.fixture_keys.clone();
     reopened.repair_registry().unwrap();
     let trust = reopened.probe_endpoint(fixture.endpoint).await.unwrap();
-    assert_eq!(reopened.pair(&trust.probe_id, &trust.fingerprint_sha256).await.unwrap().id, id);
-    assert_eq!(reopened.vault().unwrap().get(&id).unwrap().unwrap().application_key, "replacement-fixture-key");
+    assert_eq!(
+        reopened
+            .pair(&trust.probe_id, &trust.fingerprint_sha256)
+            .await
+            .unwrap()
+            .id,
+        id
+    );
+    assert_eq!(
+        reopened
+            .vault()
+            .unwrap()
+            .get(&id)
+            .unwrap()
+            .unwrap()
+            .application_key,
+        "replacement-fixture-key"
+    );
     assert_eq!(fs::read(legacy).unwrap(), b"bridge = [broken");
     for file in fs::read_dir(&fixture.dir).unwrap().flatten() {
         if file.file_name().to_string_lossy().contains(".corrupt-") {
@@ -76,7 +92,8 @@ struct WirePulses {
 
 impl WirePulses {
     fn observe(&mut self, packet: &[u8]) {
-        let level = packet[53..59].chunks_exact(2)
+        let level = packet[53..59]
+            .chunks_exact(2)
             .map(|value| linear(u16::from_be_bytes([value[0], value[1]])))
             .fold(0.0, f32::max);
         if self.rising {
@@ -99,17 +116,44 @@ impl WirePulses {
 
 #[tokio::test]
 async fn unison_sends_sixty_pulses_in_thirty_seconds() {
+    assert_eq!(count_wire_pulses(None, 30_000).await, 60);
+}
+
+#[tokio::test]
+async fn unison_keeps_manual_tempo_and_limits_fast_pulses() {
+    assert_eq!(count_wire_pulses(Some(100), 12_000).await, 20);
+    let limited = count_wire_pulses(Some(240), 12_000).await;
+    assert!((1..=36).contains(&limited), "received {limited} pulses");
+}
+
+async fn count_wire_pulses(bpm: Option<u64>, window_ms: u64) -> u64 {
     let fixture = Fixture::new().await;
     let bridge = fixture.register_legacy().await;
     let session = fixture.session();
     let id = start(&session, &bridge);
     state(&session, SessionState::Running).await;
-    session.live(LiveArgs { session_id: id, action: LiveAction::Cue {
-        scene_id: effects::Scene::Unison.id().into(), when: CueWhen::Now,
-    }}).unwrap();
+    if let Some(bpm) = bpm {
+        session
+            .live(LiveArgs {
+                session_id: id.clone(),
+                action: LiveAction::TempoOverride {
+                    bpm: Some(bpm.into()),
+                },
+            })
+            .unwrap();
+    }
+    session
+        .live(LiveArgs {
+            session_id: id,
+            action: LiveAction::Cue {
+                scene_id: effects::Scene::Unison.id().into(),
+                when: CueWhen::Now,
+            },
+        })
+        .unwrap();
     sleep(Duration::from_secs(8)).await;
     let from = fixture.clock.now_ms();
-    let until = from + 30_000;
+    let until = from + window_ms;
     let mut pulses = WirePulses::default();
     while fixture.clock.now_ms() < until + 60 {
         sleep(Duration::from_millis(200)).await;
@@ -117,11 +161,13 @@ async fn unison_sends_sixty_pulses_in_thirty_seconds() {
             if at >= from.saturating_sub(400) && at < until {
                 pulses.observe(&packet);
             }
-            if at < from { pulses.count = 0; }
+            if at < from {
+                pulses.count = 0;
+            }
         }
     }
     session.stop().await;
-    assert_eq!(pulses.count, 60);
+    pulses.count
 }
 
 struct FixtureClock {
@@ -530,9 +576,15 @@ async fn stage2_soak() {
     let initial_rss = rss();
     let id = start(&session, &bridge);
     state(&session, SessionState::Running).await;
-    session.live(LiveArgs { session_id: id, action: LiveAction::Cue {
-        scene_id: effects::Scene::Unison.id().into(), when: CueWhen::Now,
-    }}).unwrap();
+    session
+        .live(LiveArgs {
+            session_id: id,
+            action: LiveAction::Cue {
+                scene_id: effects::Scene::Unison.id().into(),
+                when: CueWhen::Now,
+            },
+        })
+        .unwrap();
     let began = Instant::now();
     let wire_start = fixture.clock.now_ms() + 8_000;
     let wire_end = wire_start + seconds * 1_000;
@@ -576,8 +628,12 @@ async fn stage2_soak() {
         wire_high_water = wire_high_water.max(frames.len());
         wire_frames += frames.len();
         for (at, bytes) in frames.drain(..) {
-            if at < wire_end { pulses.observe(&bytes); }
-            if at < wire_start { pulses.count = 0; }
+            if at < wire_end {
+                pulses.observe(&bytes);
+            }
+            if at < wire_start {
+                pulses.count = 0;
+            }
             arrival_by_sequence.insert(bytes[11], at);
         }
         capture_by_sequence.retain(|sequence, sample| {
@@ -598,7 +654,11 @@ async fn stage2_soak() {
     let end_tasks = runtime.num_alive_tasks();
     let latency = summarize(&mut samples);
     let wire_latency = summarize(&mut wire_samples);
-    println!("wire_pulses={} expected={} pacing_skips={pacing_skips}", pulses.count, seconds * 2);
+    println!(
+        "wire_pulses={} expected={} pacing_skips={pacing_skips}",
+        pulses.count,
+        seconds * 2
+    );
     assert_eq!(pulses.count, seconds * 2);
     println!("elapsed_seconds={:.2} rss_bytes_start_peak_end=[{initial_rss},{peak_rss},{end_rss}] diagnostic_queue_peak={high_water} receiver_queue_peak={wire_high_water} diagnostic_drops={} audio_drops={audio_drops} frame_drops={frame_drops} wire_frames={wire_frames} scheduler_max_late_ms={worst_scheduler_late} capture_to_dtls_submit_p50_p95_p99_ms={latency:?} capture_to_receiver_p50_p95_p99_ms={wire_latency:?} tasks_before_start_after_stop=[{initial_tasks},{end_tasks}]", began.elapsed().as_secs_f64(), drops.load(Ordering::Relaxed));
     assert!(wire_frames > 0 && wire_latency[1] <= 100);
@@ -736,7 +796,10 @@ async fn slow_clip_and_active_dtls_disconnect_recover_and_stop_to_black() {
     state(&session, SessionState::Degraded).await;
     let resumed = state(&session, SessionState::Running).await;
     assert!(resumed.armed && began.elapsed() < Duration::from_secs(30));
-    println!("DTLS recovery with 350 ms CLIP responses: {} ms", began.elapsed().as_millis());
+    println!(
+        "DTLS recovery with 350 ms CLIP responses: {} ms",
+        began.elapsed().as_millis()
+    );
     assert_eq!(
         fixture.clip.starts.load(Ordering::Relaxed),
         initial_starts + 1

@@ -76,7 +76,7 @@ small { font-size: .85em; }
 .room.interrupted { background: repeating-linear-gradient(132deg, #111 0 8px, #242424 8px 10px); }
 .room-copy { position: relative; z-index: 2; padding: 15px 20px; pointer-events: none; text-shadow: 0 2px 4px #000; }
 .room-copy button { pointer-events: auto; margin-top: 8px; }
-.room-copy h1 { font-size: clamp(28px, 3.25vw, 54px); }
+.room-copy h1 { font-size: clamp(28px, 3.25vw, 54px); overflow-wrap: anywhere; }
 .room-copy .blackout-heading { font-size: clamp(36px, 5vw, 76px); }
 .room-copy p { margin-top: 5px; }
 .queued-label { display: inline-block; border: 1px solid #aaa; padding: 4px 8px; background: #141414; }

@@ -1664,6 +1664,9 @@ impl Session {
                     }
                     Err(_) => {
                         submit_failed = !operation.cancellation.is_cancelled();
+                        if submit_failed {
+                            frame_drops += 1;
+                        }
                         unknown_delivery()
                     }
                 }
@@ -1675,8 +1678,6 @@ impl Session {
                 tick.reset_at(time::Instant::now() + TICK);
             } else if delivery.delivery == core_types::Delivery::NotSent {
                 pacing_skips += 1;
-            } else if submit_failed {
-                frame_drops += 1;
             }
             #[cfg(test)]
             if matches!(
@@ -1690,6 +1691,17 @@ impl Session {
             }
             let mut state = self.state.lock().unwrap();
             if operation.cancellation.is_cancelled() {
+                drop(state);
+                if duration_ms.is_none() {
+                    osc.update(
+                        osc_target.as_deref(),
+                        now,
+                        &beat,
+                        ports.beat.analysis_frame(),
+                        None,
+                        None,
+                    );
+                }
                 continue;
             }
             if !matches!(

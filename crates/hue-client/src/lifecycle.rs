@@ -369,7 +369,8 @@ impl AreaLease {
                 bounded(deadline, async {
                     tokio::time::sleep(Duration::from_millis(200)).await;
                     Ok(())
-                }).await?;
+                })
+                .await?;
                 status = bounded(deadline, clip.status(&self.area)).await?;
             }
         }
