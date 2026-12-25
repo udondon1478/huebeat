@@ -144,7 +144,7 @@ export async function checkSetup(mock: ReturnType<typeof mockTransport>) {
 
 interface HeapPerformance extends Performance { memory?: { usedJSHeapSize: number } }
 
-export async function checkSustained(mock: ReturnType<typeof mockTransport>, duration: number) {
+export async function checkSustained(mock: ReturnType<typeof mockTransport>, duration: number, collectHeap = false) {
   const samples: number[] = []
   const memory: Array<number | null> = []
   const start = performance.now()
@@ -162,7 +162,15 @@ export async function checkSustained(mock: ReturnType<typeof mockTransport>, dur
       await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
       const elapsed = performance.now() - before
       samples.push(elapsed)
-      if (samples.length % 5 === 0) memory.push((performance as HeapPerformance).memory?.usedJSHeapSize ?? null)
+      if (samples.length % 5 === 0) {
+        const collect = (globalThis as typeof globalThis & { gc?: () => void }).gc
+        if (collectHeap) {
+          assert(collect, 'Chrome must expose GC for retained heap measurements')
+          collect?.()
+          collect?.()
+        }
+        memory.push((performance as HeapPerformance).memory?.usedJSHeapSize ?? null)
+      }
       const nextBox = document.querySelector('.room')!.getBoundingClientRect()
       assert(nextBox.width === box.width && nextBox.height === box.height, 'Unexpected layout shift')
       box = nextBox
@@ -171,5 +179,5 @@ export async function checkSustained(mock: ReturnType<typeof mockTransport>, dur
   return { elapsedMs: performance.now() - start, samples: samples.length,
     p95Ms: [...samples].sort((a, b) => a - b)[Math.floor(samples.length * .95)],
     maxMs: Math.max(...samples), heapBytes: memory, beatMutations: frames,
-    telemetryEvents: mock.telemetryCount - initialCount, boundedCallLog: mock.calls.length }
+    telemetryEvents: mock.telemetryCount - initialCount, boundedCallLog: mock.calls.length, gcBeforeHeapSample: collectHeap }
 }

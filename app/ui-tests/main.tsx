@@ -5,7 +5,7 @@ import { checkInteractions, checkSetup, checkSustained } from './checks'
 
 const params = new URLSearchParams(location.search)
 const scenario = params.get('scenario') ?? 'normal'
-const mock = mockTransport(scenario, params.has('tick'))
+const mock = mockTransport(scenario, params.has('tick'), !params.has('soak'))
 const setup = ['first', 'configured', 'error'].includes(scenario)
 Object.assign(window, { huebeatTest: mock })
 window.addEventListener('pagehide', mock.dispose, { once: true })
@@ -13,10 +13,10 @@ createRoot(document.getElementById('root')!).render(<App demo transport={mock.tr
 
 if (params.has('check') || params.has('soak')) {
   window.setTimeout(() => {
-    const result = params.has('soak') ? checkSustained(mock, 180_000) : setup ? checkSetup(mock) : checkInteractions(mock)
+    const result = params.has('soak') ? checkSustained(mock, 180_000, params.has('retained')) : setup ? checkSetup(mock) : checkInteractions(mock)
     void result.then(
       value => Object.assign(window, { huebeatResult: { passed: true, value } }),
       (error: Error) => Object.assign(window, { huebeatResult: { passed: false, error: error.message } }),
     )
-  }, 600)
+  }, params.has('warm') ? 30_000 : 600)
 }

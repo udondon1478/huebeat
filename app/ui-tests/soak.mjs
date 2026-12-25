@@ -4,15 +4,22 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
-const [chrome, base] = process.argv.slice(2)
-if (!chrome || !base) throw new Error('Usage: node ui-tests/soak.mjs <Chrome executable> <local Vite URL>')
+const [chrome, base, ...options] = process.argv.slice(2)
+if (!chrome || !base) throw new Error('Usage: node ui-tests/soak.mjs <Chrome executable> <local Vite URL> [--retained] [--warm]')
 const url = new URL('/ui-tests/?soak&tick', base)
 if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw new Error('Use a loopback Vite server')
+const flags = []
+if (options.includes('--retained')) {
+  flags.push('--js-flags=--expose-gc')
+  url.searchParams.set('retained', '')
+}
+const warm = options.includes('--warm')
+if (warm) url.searchParams.set('warm', '')
 const profile = await mkdtemp(join(tmpdir(), 'huebeat-ui-soak-'))
 const child = spawn(chrome, [
   '--headless=new', '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
   '--disable-backgrounding-occluded-windows', '--enable-precise-memory-info', '--disable-background-networking',
-  '--remote-debugging-port=0', '--user-data-dir=' + profile, '--window-size=1440,900', url.href,
+  ...flags, '--remote-debugging-port=0', '--user-data-dir=' + profile, '--window-size=1440,900', url.href,
 ], { windowsHide: true, stdio: 'ignore' })
 
 let socket
@@ -46,7 +53,8 @@ try {
     })
   }
   const start = performance.now()
-  while (performance.now() - start < 215_000) {
+  const timeout = warm ? 245_000 : 215_000
+  while (performance.now() - start < timeout) {
     const result = await evaluate('window.huebeatResult')
     if (result) {
       process.stdout.write(JSON.stringify(result, null, 2) + '\n')
@@ -54,7 +62,7 @@ try {
       if (!result.passed || value.telemetryEvents / (value.elapsedMs / 1000) < 24 || value.p95Ms > 100) process.exitCode = 1
       break
     }
-    if (performance.now() - start > 210_000) throw new Error('UI soak timed out')
+    if (performance.now() - start > timeout - 5000) throw new Error('UI soak timed out')
     await sleep(5000)
   }
 } finally {

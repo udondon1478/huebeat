@@ -45,7 +45,7 @@ const multiply = (rgb: RGB, scale: number): RGB => rgb.map(value => Math.round(v
 const fault = (code: Fault['code'], source: Fault['source'], message: string): Fault =>
   ({ code, source, message, retryable: true, lamp_ids: [] })
 
-export function mockTransport(scenario: string, ticking: boolean) {
+export function mockTransport(scenario: string, ticking: boolean, recordCalls = true) {
   const fresh = scenario === 'first'
   const setup = ['first', 'configured', 'error'].includes(scenario)
   let state: Snapshot = { ...initial, grid, area: fresh ? null : area, master: .68,
@@ -190,8 +190,10 @@ export function mockTransport(scenario: string, ticking: boolean) {
   const transport: Transport = {
     async call(name, args) {
       if (!validArgs(name, args)) throw new Error('Invalid mock args ' + name)
-      if (calls.length === 256) calls.shift()
-      calls.push({ name, args })
+      if (recordCalls) {
+        if (calls.length === 256) calls.shift()
+        calls.push({ name, args })
+      }
       let result: unknown
       try { result = { ok: true, value: fixture(name, args) } }
       catch (error) { result = { ok: false, error } }
