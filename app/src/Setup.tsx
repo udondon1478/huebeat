@@ -331,7 +331,7 @@ export function Setup({ console, side, perform }: {
             selectedBridge?.health === 'unreachable' ? '通信断' : selectedBridge?.health === 'trust_changed' ? '指紋が変わりました' :
             selectedBridge ? '登録済み · 接続未確認' : '未接続')}</p>
           {bridges.length > 0 && <label>登録済みブリッジ<select disabled={locked} value={bridgeId}
-            onChange={event => { setBridgeSelection(event.currentTarget.value); setAreas([]); setArea(undefined); setTrust(undefined) }}>
+            onChange={event => { setBridgeSelection(event.currentTarget.value); setPairAgain(false); setAreas([]); setArea(undefined); setTrust(undefined) }}>
             <option value="">ブリッジを選択</option>
             {bridges.map(item => <option key={item.bridge.id} value={item.bridge.id}>{item.bridge.label} · {item.bridge.ip}</option>)}
           </select></label>}
@@ -397,8 +397,11 @@ export function Setup({ console, side, perform }: {
             <p>{trustBridge ? '確認した指紋を登録します。' : 'ブリッジ本体のボタンを押してからペアリングします。'}</p>
             <button className="next-control" disabled={locked || !accepted} onClick={() => void withOperation(trustBridge ? 'checking' : 'waiting_for_button', async operation_id => {
               const args = { operation_id, probe_id: trust.probe_id, accepted_sha256: trust.fingerprint_sha256 }
-              const bridge = trustBridge ? await request('v1_confirm_bridge_trust', { ...args, bridge_id: trustBridge }) : await request('v1_pair_bridge', args)
+              const replace = pairAgain && selectedBridge?.bridge.ip === trust.ip
+              const bridge = trustBridge ? await request('v1_confirm_bridge_trust', { ...args, bridge_id: trustBridge })
+                : await request('v1_pair_bridge', replace ? { ...args, replace_bridge_id: bridgeId } : args)
               if (bridge) {
+                setPairAgain(false)
                 setTrust(undefined)
                 setBridgeSelection(bridge.id)
                 setBridges(list => [...list.filter(item => item.bridge.id !== bridge.id && item.bridge.id !== trustBridge), { bridge, health: 'reachable', checked_at_ms: null }])

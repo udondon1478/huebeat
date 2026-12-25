@@ -29,6 +29,89 @@ const APP_KEY: &str = "fixture-secret-application-key";
 const CLIENT_KEY: &str = "000102030405060708090a0b0c0d0e0f";
 
 #[tokio::test]
+async fn forgetting_unmigrated_bridge_survives_restart_without_editing_toml() {
+    let f = Fixture::new().await;
+    let path = crate::config::config_path(&f.dir);
+    let original =
+        format!("[bridge]\nip = '127.0.0.1'\napp_key = 'revoked'\nclient_key = '{CLIENT_KEY}'\n");
+    fs::write(&path, &original).unwrap();
+    let id = f.service.list().unwrap()[0].bridge.id.clone();
+    f.service.forget(&id).await.unwrap();
+    assert!(Service::new(f.dir.clone(), f.clock.clone())
+        .list()
+        .unwrap()
+        .is_empty());
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+    assert_eq!(f.clip.requests.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn revoked_legacy_key_can_be_replaced_without_editing_toml() {
+    let f = Fixture::new().await;
+    let mut config = crate::config::AppConfig::default();
+    config.bridge = Some(hue_client::PairedBridge {
+        ip: f.endpoint.ip().to_string(),
+        app_key: "revoked-key".into(),
+        client_key: CLIENT_KEY.into(),
+    });
+    let path = crate::config::config_path(&f.dir);
+    let original = toml::to_string(&config).unwrap();
+    fs::write(&path, &original).unwrap();
+    let id = f.service.list().unwrap()[0].bridge.id.clone();
+    let t = f.service.probe_endpoint(f.endpoint).await.unwrap();
+    assert_eq!(
+        f.service
+            .confirm(&id, &t.probe_id, &t.fingerprint_sha256)
+            .await
+            .unwrap_err()
+            .code,
+        FaultCode::Authentication
+    );
+    for selected in [None, Some("different")] {
+        assert_eq!(
+            f.service
+                .pair(&t.probe_id, &t.fingerprint_sha256, selected)
+                .await
+                .unwrap_err()
+                .code,
+            FaultCode::TrustRequired
+        );
+    }
+    f.clip.pair_button_required.store(true, Ordering::Relaxed);
+    assert!(f
+        .service
+        .pair(&t.probe_id, &t.fingerprint_sha256, Some(&id))
+        .await
+        .is_err());
+    assert!(!f.service.registry_path().exists());
+    f.clip.pair_button_required.store(false, Ordering::Relaxed);
+    let bridge = f
+        .service
+        .pair(&t.probe_id, &t.fingerprint_sha256, Some(&id))
+        .await
+        .unwrap();
+    assert_eq!(bridge.id, id);
+    let mut reopened = Service::new(f.dir.clone(), f.clock.clone());
+    reopened.fixture_keys = f.service.fixture_keys.clone();
+    assert_eq!(reopened.list().unwrap().len(), 1);
+    assert_eq!(
+        reopened.check(&id).await.unwrap().health,
+        BridgeHealth::Reachable
+    );
+    let probe = reopened.probe_endpoint(f.endpoint).await.unwrap();
+    reopened
+        .confirm(&id, &probe.probe_id, &probe.fingerprint_sha256)
+        .await
+        .unwrap();
+    reopened.forget(&id).await.unwrap();
+    assert!(Service::new(f.dir.clone(), f.clock.clone())
+        .list()
+        .unwrap()
+        .is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+}
+
+#[tokio::test]
 async fn pairing_replaces_orphaned_fixture_key_with_corrupt_legacy_file() {
     let fixture = Fixture::new().await;
     let id = fixture.register_legacy().await;
@@ -44,7 +127,7 @@ async fn pairing_replaces_orphaned_fixture_key_with_corrupt_legacy_file() {
         .pair_button_required
         .store(true, Ordering::Relaxed);
     assert!(reopened
-        .pair(&trust.probe_id, &trust.fingerprint_sha256)
+        .pair(&trust.probe_id, &trust.fingerprint_sha256, None)
         .await
         .is_err());
     assert_eq!(
@@ -63,7 +146,7 @@ async fn pairing_replaces_orphaned_fixture_key_with_corrupt_legacy_file() {
         .store(false, Ordering::Relaxed);
     assert_eq!(
         reopened
-            .pair(&trust.probe_id, &trust.fingerprint_sha256)
+            .pair(&trust.probe_id, &trust.fingerprint_sha256, None)
             .await
             .unwrap()
             .id,
@@ -83,7 +166,7 @@ async fn pairing_replaces_orphaned_fixture_key_with_corrupt_legacy_file() {
     let trust = reopened.probe_endpoint(fixture.endpoint).await.unwrap();
     assert_eq!(
         reopened
-            .pair(&trust.probe_id, &trust.fingerprint_sha256)
+            .pair(&trust.probe_id, &trust.fingerprint_sha256, None)
             .await
             .unwrap()
             .id,
@@ -286,6 +369,7 @@ impl Drop for Fixture {
         }
         for name in [
             "bridges-v1.json",
+            "forgotten-legacy-v1.json",
             "hue-restore-v1.json",
             "hue-session.lock",
             "config.toml",
@@ -1278,10 +1362,10 @@ async fn request(
     fixture.requests.fetch_add(1, Ordering::Relaxed);
     let protected = path == "/auth/v2" || path.starts_with("/clip/v2/");
     if protected {
-        if !header
-            .lines()
-            .any(|line| line.eq_ignore_ascii_case(&format!("hue-application-key: {APP_KEY}")))
-        {
+        if !header.lines().any(|line| {
+            line.eq_ignore_ascii_case(&format!("hue-application-key: {APP_KEY}"))
+                || line.eq_ignore_ascii_case("hue-application-key: replacement-fixture-key")
+        }) {
             return Err(io::Error::other("fixture authentication missing"));
         }
         fixture.authenticated.fetch_add(1, Ordering::Relaxed);

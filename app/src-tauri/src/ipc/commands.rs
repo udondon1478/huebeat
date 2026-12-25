@@ -436,7 +436,13 @@ pub async fn v1_pair_bridge(app: AppHandle, args: Value) -> PairBridgeResult {
         SetupStage::WaitingForButton,
         async {
             setup_idle(&app)?;
-            service.pair(&args.probe_id, &args.accepted_sha256).await
+            service
+                .pair(
+                    &args.probe_id,
+                    &args.accepted_sha256,
+                    args.replace_bridge_id.as_deref(),
+                )
+                .await
         },
     )
     .await

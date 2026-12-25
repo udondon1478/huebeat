@@ -204,7 +204,7 @@ type Commands = {
   v1_subscribe_analysis_detail: Command<{ enabled: boolean }, null>
   v1_discover_bridges: Command<{ operation_id: Id }, Discovery[]>
   v1_probe_bridge: Command<{ operation_id: Id; ip: string }, Trust>
-  v1_pair_bridge: Command<{ operation_id: Id; probe_id: Id; accepted_sha256: string }, Bridge>
+  v1_pair_bridge: Command<{ operation_id: Id; probe_id: Id; accepted_sha256: string; replace_bridge_id?: Id }, Bridge>
   v1_confirm_bridge_trust: Command<{ operation_id: Id; bridge_id: Id; probe_id: Id;
     accepted_sha256: string }, Bridge>
   v1_list_saved_bridges: Command<None, BridgeStatus[]>

@@ -313,7 +313,12 @@ impl Service {
         Ok(probe.trust)
     }
 
-    pub async fn pair(&self, probe_id: &str, accepted: &str) -> Result<Bridge, Fault> {
+    pub async fn pair(
+        &self,
+        probe_id: &str,
+        accepted: &str,
+        replace: Option<&str>,
+    ) -> Result<Bridge, Fault> {
         let _guard = self.mutations.lock().await;
         let trust = self.approved(probe_id, accepted)?;
         self.require_writable()?;
@@ -350,9 +355,26 @@ impl Service {
             .flatten()
             .is_some_and(|(_, legacy, _)| legacy.ip == ip)
         {
+            // Keep the selected IP-derived ID so that the new registry entry
+            // shadows the TOML registration even after a restart or IP change.
+            let legacy_id = bridge_id(&ip);
+            let known = self.known.lock().unwrap();
+            if replace != Some(&legacy_id)
+                || (id != canonical && id != legacy_id)
+                || known.entries.contains_key(&canonical)
+                || (id != legacy_id && known.entries.contains_key(&legacy_id))
+            {
+                return Err(failure(
+                    FaultCode::TrustRequired,
+                    "Select the saved bridge for re-pairing",
+                ));
+            }
+            id = legacy_id;
+        }
+        if replace.is_some_and(|selected| selected != id) {
             return Err(failure(
                 FaultCode::TrustRequired,
-                "Use certificate confirmation for a saved bridge",
+                "The selected bridge does not match the probe",
             ));
         }
         let mut keys = self.vault()?;
@@ -390,7 +412,7 @@ impl Service {
             .legacy()
             .ok()
             .flatten()
-            .filter(|(_, bridge, _)| bridge_id(&bridge.ip) == id);
+            .filter(|(_, bridge, _)| saved.is_none() && bridge_id(&bridge.ip) == id);
         if saved.is_none() && legacy.as_ref().is_none_or(|(_, bridge, _)| bridge.ip != ip) {
             return Err(failure(
                 FaultCode::TrustRequired,
@@ -493,6 +515,18 @@ impl Service {
             ));
         }
         let mut known = self.known.lock().unwrap();
+        if self
+            .legacy()
+            .ok()
+            .flatten()
+            .is_some_and(|(_, bridge, _)| bridge_id(&bridge.ip) == id)
+        {
+            // Deleting an entry must not resurrect its old plaintext credentials.
+            save_json(&self.dir.join("forgotten-legacy-v1.json"), &id).map_err(|_| save_fault())?;
+            if !known.entries.contains_key(id) {
+                return Ok(());
+            }
+        }
         if !known.entries.contains_key(id) {
             return Err(failure(
                 FaultCode::TrustRequired,
@@ -628,7 +662,13 @@ impl Service {
         let text = std::str::from_utf8(&source).map_err(|_| save_fault())?;
         let mut config: crate::config::AppConfig =
             toml::from_str(text).map_err(|_| save_fault())?;
-        Ok(config.bridge.take().map(|bridge| (source, bridge, config)))
+        let forgotten: Option<Id> =
+            read_json(&self.dir.join("forgotten-legacy-v1.json")).map_err(|_| save_fault())?;
+        Ok(config
+            .bridge
+            .take()
+            .filter(|bridge| forgotten.as_ref() != Some(&bridge_id(&bridge.ip)))
+            .map(|bridge| (source, bridge, config)))
     }
 
     fn vault(&self) -> Result<Vault, Fault> {

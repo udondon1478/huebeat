@@ -1125,6 +1125,8 @@ pub struct PairBridgeArgs {
     pub operation_id: Id,
     pub probe_id: Id,
     pub accepted_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replace_bridge_id: Option<Id>,
 }
 
 pub type PairBridgeResult = WireResult<Bridge>;
