@@ -272,6 +272,10 @@ type Events = {
 
 段階0の受け入れは上記の模擬一周、契約 fixture の双方向検証、`cargo test --workspace --locked`、`cargo check -p app --locked`、`npm ci`、`tsc --noEmit --strict`、Vite ビルド。Windows の起動確認は本番設定と別のアプリ ID／ループバックで行う。段階1の基点 SHA と所有表を引き継ぐ。
 
+段階0実装の補足は [STAGE1.md](STAGE1.md) を参照。模擬の入力は 120 BPM の `synthetic: click`。新しい起動経路を既定とし、旧 IPC と旧画面は `--legacy` で明示的に選ぶ。旧画面のエリア取得は手動更新で行う。段階0の Hue 対象は `bridge_unavailable` で拒否し、探索等は `unsupported` を返す。模擬へ自動で切り替えない。仮の governor は明度上限と強制黒を適用し、往復履歴の制限は段階1 C2 で実装する。
+
+IPC v1 の `beat_in_bar` は小節内の1〜4を返す。ワイヤ DTO と共通の構造・範囲検証スキーマは TypeScript の契約から生成し、対象・セッションの照合は Rust の実装で行う。
+
 ### 段階1 — 5本並行
 
 | 担当 | 排他的な所有範囲・依存 | 受け入れと検証 |
