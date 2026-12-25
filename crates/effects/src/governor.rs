@@ -1,0 +1,229 @@
+use core_types::{
+    FrameGovernor, FrameMode, GovernedFrame, LightFrame, LinearRgb, MonotonicMs, SafetyPolicy,
+};
+use std::collections::{BTreeMap, VecDeque};
+
+fn unit(x: f32) -> f32 {
+    if x.is_finite() {
+        x.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn luminance([r, g, b]: LinearRgb) -> f32 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+#[derive(Clone, Copy, Default)]
+struct Sample {
+    light: f32,
+    red: f32,
+}
+
+impl From<LinearRgb> for Sample {
+    fn from(rgb @ [r, g, b]: LinearRgb) -> Self {
+        Self {
+            light: luminance(rgb),
+            // Conservatively count every crossing of the WCAG saturated-red
+            // boundary, including transitions from or to black.
+            red: if r > 0.0 && r >= 0.8 * (r + g + b) {
+                1.0
+            } else {
+                0.0
+            },
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct Cycles {
+    low: Sample,
+    high: Sample,
+    last_direction: Option<bool>,
+    paired_edge: bool,
+    completed: VecDeque<u64>,
+}
+
+impl Cycles {
+    fn advance(&mut self, now: u64, next: Sample, red: bool) {
+        while self.completed.front().is_some_and(|&t| now - t >= 1000) {
+            self.completed.pop_front();
+        }
+        let value = |s: Sample| if red { s.red } else { s.light };
+        let significant = |low: Sample, high: Sample| {
+            let delta = value(high) - value(low);
+            if red {
+                delta > 0.5
+            } else {
+                delta >= 0.10 && low.light < 0.80
+            }
+        };
+        let rising = if self.last_direction != Some(true) && significant(self.low, next) {
+            Some(true)
+        } else if self.last_direction != Some(false) && significant(next, self.high) {
+            Some(false)
+        } else {
+            None
+        };
+        if let Some(direction) = rising {
+            if self.paired_edge {
+                self.completed.push_back(now);
+            }
+            self.paired_edge = !self.paired_edge;
+            self.last_direction = Some(direction);
+            self.low = next;
+            self.high = next;
+        } else {
+            // Keep slow excursions visible to the detector across many small steps.
+            if value(next) <= value(self.low) {
+                self.low = next;
+            }
+            if value(next) >= value(self.high) {
+                self.high = next;
+            }
+        }
+    }
+
+    fn projected_count(&self, now: u64, red: bool) -> usize {
+        let mut black = self.clone();
+        black.advance(now, Sample::default(), red);
+        black.completed.len()
+    }
+}
+
+#[derive(Clone, Default)]
+struct History {
+    general: Cycles,
+    red: Cycles,
+}
+
+impl History {
+    fn advance(&mut self, now: u64, rgb: LinearRgb) {
+        self.general.advance(now, rgb.into(), false);
+        self.red.advance(now, rgb.into(), true);
+    }
+}
+
+/// Keep one instance for the output area, including during blackout and recovery.
+/// Submit its returned frame unchanged. Reset only after output has been dark for
+/// at least one second or when selecting a different output area.
+#[derive(Default)]
+pub struct OutputGovernor {
+    previous: LightFrame,
+    lamps: BTreeMap<String, History>,
+    area: History,
+    now: u64,
+}
+
+impl OutputGovernor {
+    fn limits(policy: &SafetyPolicy) -> [usize; 2] {
+        [
+            policy.general_flashes_per_second,
+            policy.red_flashes_per_second,
+        ]
+        .map(|limit| {
+            usize::from(if policy.low_stimulation {
+                limit.min(1)
+            } else {
+                limit
+            })
+        })
+    }
+}
+
+impl FrameGovernor for OutputGovernor {
+    fn apply(
+        &mut self,
+        now_ms: MonotonicMs,
+        policy: &SafetyPolicy,
+        mode: FrameMode,
+        mut frame: LightFrame,
+    ) -> GovernedFrame {
+        let now = now_ms.max(self.now);
+        self.now = now;
+        let forced = mode == FrameMode::ForcedBlack;
+        let cap = unit(policy.brightness_limit);
+        for channel in &mut frame.channels {
+            channel.rgb = if forced {
+                [0.0; 3]
+            } else {
+                channel.rgb.map(|x| unit(x) * cap)
+            };
+        }
+
+        // Align histories by output identity even if the next frame reorders channels.
+        let previous_indices: Vec<_> = frame
+            .channels
+            .iter()
+            .map(|channel| {
+                self.previous.channels.iter().position(|old| {
+                    old.lamp_id == channel.lamp_id && old.channel_id == channel.channel_id
+                })
+            })
+            .collect();
+        let mut lamp_sums = BTreeMap::<&str, (LinearRgb, usize)>::new();
+        for channel in &frame.channels {
+            let (sum, count) = lamp_sums.entry(&channel.lamp_id).or_default();
+            *count += 1;
+            for (sum, value) in sum.iter_mut().zip(channel.rgb) {
+                *sum += value;
+            }
+        }
+        let mut lamps = self.lamps.clone();
+        let mut mean = [0.0; 3];
+        for (id, (sum, count)) in &lamp_sums {
+            let rgb = sum.map(|value| value / *count as f32);
+            if let Some(history) = lamps.get_mut(*id) {
+                history.advance(now, rgb);
+            } else {
+                let mut history = History::default();
+                history.advance(now, rgb);
+                lamps.insert((*id).to_owned(), history);
+            }
+            for (sum, value) in mean.iter_mut().zip(rgb) {
+                *sum += value;
+            }
+        }
+        let mut area = self.area.clone();
+        area.advance(now, mean.map(|sum| sum / lamp_sums.len().max(1) as f32));
+        let [general_budget, red_budget] = Self::limits(policy);
+        let mut general_limited = false;
+        let mut red_limited = false;
+        if !forced {
+            // Reserve a completion for immediate forced black in every scope.
+            for history in lamps.values().chain([&area]) {
+                general_limited |= history.general.projected_count(now, false) > general_budget;
+                red_limited |= history.red.projected_count(now, true) > red_budget;
+            }
+        }
+        if general_limited || red_limited {
+            for (channel, index) in frame.channels.iter_mut().zip(previous_indices) {
+                channel.rgb = index
+                    .map(|i| self.previous.channels[i].rgb)
+                    .unwrap_or_default();
+            }
+        } else {
+            self.previous = frame.clone();
+            self.lamps = lamps;
+            self.area = area;
+        }
+        GovernedFrame {
+            frame,
+            general_limited,
+            red_limited,
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// Minimum time between the starts of accepted pulses. The first three
+/// equally spaced starts at 174 BPM fit inside any one-second window.
+pub(crate) fn spacing_ms(policy: &SafetyPolicy) -> Option<f32> {
+    let [general, red] = OutputGovernor::limits(policy);
+    let budget = general.min(red);
+    (budget > 0).then(|| 1000.0 / budget as f32)
+}
