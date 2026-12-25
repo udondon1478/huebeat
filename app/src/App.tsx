@@ -391,8 +391,7 @@ function App() {
   const loadConfig = useCallback(async () => {
     const cfg = await invoke<AppConfig>("get_config");
     setConfig(cfg);
-    if (cfg.bridge) refreshAreas();
-  }, [refreshAreas]);
+  }, []);
 
   const refreshDevices = useCallback(async () => {
     try {

@@ -1,8 +1,9 @@
+mod adapters;
 mod config;
 mod engine;
 #[allow(dead_code)]
 mod ipc;
-#[allow(dead_code)]
+mod session;
 mod settings;
 
 use std::sync::{Arc, Mutex};
@@ -85,7 +86,10 @@ async fn list_entertainment_configs(
         .clone()
         .ok_or("bridge not paired")?;
     let client = hue_client::HueClient::new(&bridge).map_err(|e| e.to_string())?;
-    client.entertainment_configs().await.map_err(|e| e.to_string())
+    client
+        .entertainment_configs()
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -145,10 +149,7 @@ fn set_genre_palette(
     persist: Option<bool>,
 ) -> Result<(), String> {
     let genre = core_types::Genre::from_id(&genre_id).ok_or("unknown genre")?;
-    let colors: Vec<Color> = colors
-        .iter()
-        .filter_map(|h| Color::from_hex(h))
-        .collect();
+    let colors: Vec<Color> = colors.iter().filter_map(|h| Color::from_hex(h)).collect();
     if colors.is_empty() {
         return Err("no valid colors".into());
     }
@@ -192,10 +193,7 @@ fn active_genre(state: &AppState) -> Option<core_types::Genre> {
 }
 
 #[tauri::command]
-fn reset_genre_palette(
-    state: State<'_, AppState>,
-    genre_id: String,
-) -> Result<Palette, String> {
+fn reset_genre_palette(state: State<'_, AppState>, genre_id: String) -> Result<Palette, String> {
     let genre = core_types::Genre::from_id(&genre_id).ok_or("unknown genre")?;
     let palette = state.palettes.lock().unwrap().reset_genre(genre);
     state.save_palettes();
@@ -319,6 +317,97 @@ async fn run_test_pattern(state: State<'_, AppState>, seconds: u64) -> Result<()
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tracing_subscriber::fmt::init();
+    if legacy_requested() {
+        run_legacy();
+    } else {
+        run_sim();
+    }
+}
+
+fn run_sim() {
+    use ipc::commands::*;
+    use session::{Event, Session};
+    use tauri::Emitter;
+
+    tauri::Builder::default()
+        .setup(|app| {
+            let handle = app.handle().clone();
+            app.manage(Session::new(
+                Arc::new(adapters::sim::AppClock::default()),
+                move |event| {
+                    let result = match event {
+                        Event::State(snapshot) => handle.emit("huebeat:v1:state", snapshot),
+                        Event::Telemetry(telemetry) => {
+                            handle.emit("huebeat:v1:telemetry", telemetry)
+                        }
+                    };
+                    if let Err(error) = result {
+                        tracing::warn!(%error, "sim event emission failed");
+                    }
+                },
+            ));
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let session = window.state::<Session>().inner().clone();
+                if session.snapshot().session_id.is_some() {
+                    api.prevent_close();
+                    let window = window.clone();
+                    tauri::async_runtime::spawn(async move {
+                        session.stop().await;
+                        let _ = window.destroy();
+                    });
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            launch_mode,
+            v1_snapshot,
+            v1_start,
+            v1_stop,
+            v1_blackout,
+            v1_live,
+            v1_list_inputs,
+            v1_monitor_input,
+            v1_subscribe_analysis_detail,
+            v1_discover_bridges,
+            v1_probe_bridge,
+            v1_pair_bridge,
+            v1_confirm_bridge_trust,
+            v1_list_saved_bridges,
+            v1_check_bridge,
+            v1_forget_bridge,
+            v1_list_areas,
+            v1_test_pattern,
+            v1_restore,
+            v1_get_settings,
+            v1_update_settings,
+            v1_list_scenes,
+            v1_list_palettes,
+            v1_scene_previews,
+            v1_list_midi_inputs,
+            v1_midi_learn,
+            v1_midi_cancel_learn,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running simulator");
+}
+
+#[tauri::command]
+fn launch_mode() -> &'static str {
+    if legacy_requested() {
+        "legacy"
+    } else {
+        "sim"
+    }
+}
+
+fn legacy_requested() -> bool {
+    std::env::args_os().any(|arg| arg == "--legacy")
+}
+
+fn run_legacy() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
@@ -327,8 +416,8 @@ pub fn run() {
                 .app_config_dir()
                 .expect("app config dir unavailable");
             let cfg = config::load(&config_dir);
-            let palettes = PaletteStore::load(&config::palettes_path(&config_dir))
-                .unwrap_or_default();
+            let palettes =
+                PaletteStore::load(&config::palettes_path(&config_dir)).unwrap_or_default();
             app.manage(AppState {
                 config_dir,
                 config: Mutex::new(cfg),
@@ -338,6 +427,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            launch_mode,
             list_audio_devices,
             discover_bridges,
             pair_bridge,

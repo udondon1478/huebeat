@@ -18,6 +18,9 @@ function matches(shape: Shape, value: unknown): boolean {
     case 'boolean': return typeof value === 'boolean'
     case 'string': return typeof value === 'string'
     case 'number': return typeof value === 'number' && Number.isFinite(value)
+    case 'range': return typeof value === 'number' && Number.isFinite(value) &&
+      value >= (shape[1] as number) && value <= (shape[2] as number) &&
+      (!shape[3] || Number.isInteger(value))
     case 'ref': return matches(schemas[shape[1] as string], value)
     case 'array': return Array.isArray(value) && value.every(item => matches(shape[1] as Shape, item))
     case 'union': return shape.slice(1).some(item => matches(item as Shape, value))

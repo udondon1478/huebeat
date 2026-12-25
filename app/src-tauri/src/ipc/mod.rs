@@ -1,5 +1,7 @@
 //! V1 wire DTOs. Semantic validation belongs at the command boundary.
+pub mod commands;
 pub mod types;
+mod validate;
 
 use serde::{Deserialize, Serialize};
 use types::Fault;
@@ -116,12 +118,25 @@ fn shared_fixtures_round_trip() {
         serde_json::from_str(include_str!("../../../ipc-fixtures/v1/examples.json")).unwrap();
     for fixture in fixtures {
         let name = fixture["name"].as_str().unwrap();
+        if let Some(value) = fixture.get("invalid_args") {
+            assert!(
+                !validate::args(name, value),
+                "{name} accepted invalid arguments"
+            );
+        }
         for (key, convert) in [
             ("args", types::args_round_trip as fn(&str, Value) -> Value),
             ("result", types::result_round_trip),
             ("event", types::event_round_trip),
         ] {
             if let Some(value) = fixture.get(key) {
+                let validates = match key {
+                    "args" => validate::args(name, value),
+                    "result" => validate::result(name, value),
+                    "event" => validate::event(name, value),
+                    _ => unreachable!(),
+                };
+                assert!(validates, "{name} {key} failed schema validation");
                 assert_eq!(convert(name, value.clone()), *value, "{name} {key}");
             }
         }

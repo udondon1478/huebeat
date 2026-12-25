@@ -16,6 +16,7 @@ function rust([kind, ...parts], name) {
   switch (kind) {
     case 'ref': return rename(parts[0])
     case 'string': return 'String'
+    case 'range':
     case 'number': return 'serde_json::Number'
     case 'boolean': return 'bool'
     case 'literal': {

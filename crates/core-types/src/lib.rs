@@ -3,6 +3,7 @@
 
 mod ports;
 pub use ports::*;
+pub mod sim;
 
 use serde::{Deserialize, Serialize};
 
