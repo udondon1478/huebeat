@@ -4,7 +4,6 @@
 
 use std::time::Duration;
 
-use core_types::{legacy_preview, LegacyLightFrame, LightFrame};
 use webrtc_dtls::cipher_suite::CipherSuiteId;
 
 pub const PORT: u16 = 2100;
@@ -16,8 +15,14 @@ pub fn psk_identity(application_id: &str) -> Vec<u8> {
     application_id.as_bytes().to_vec()
 }
 
-pub fn rgb_frame(frame: &LightFrame) -> LegacyLightFrame {
-    legacy_preview(frame)
+pub fn linear_rgb_component(component: f32) -> [u8; 2] {
+    let linear = component.clamp(0.0, 1.0);
+    let srgb = if linear <= 0.0031308 {
+        12.92 * linear
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    };
+    ((srgb * f32::from(u16::MAX)).round() as u16).to_be_bytes()
 }
 
 pub fn rgb_component(component: u8) -> [u8; 2] {

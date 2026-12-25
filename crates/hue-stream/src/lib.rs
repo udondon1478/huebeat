@@ -43,6 +43,17 @@ fn decode_hex(s: &str) -> Result<Vec<u8>> {
 
 /// Build one HueStream v2 packet (RGB color space, 16-bit per component).
 pub fn encode_frame(config_id: &str, sequence: u8, frame: &LegacyLightFrame) -> Result<Vec<u8>> {
+    let mut buf = packet_header(config_id, sequence)?;
+    for (channel_id, color) in frame.channels.iter().take(MAX_CHANNELS) {
+        buf.push(*channel_id);
+        for c in [color.r, color.g, color.b] {
+            buf.extend_from_slice(&unverified::rgb_component(c));
+        }
+    }
+    Ok(buf)
+}
+
+fn packet_header(config_id: &str, sequence: u8) -> Result<Vec<u8>> {
     if config_id.len() != 36 {
         return Err(StreamError::BadConfigId(config_id.len()));
     }
@@ -54,13 +65,6 @@ pub fn encode_frame(config_id: &str, sequence: u8, frame: &LegacyLightFrame) -> 
     buf.push(0x00); // color space: RGB
     buf.push(0x00); // reserved
     buf.extend_from_slice(config_id.as_bytes());
-    for (channel_id, color) in frame.channels.iter().take(MAX_CHANNELS) {
-        buf.push(*channel_id);
-        // 8-bit sRGB expanded to 16-bit big-endian.
-        for c in [color.r, color.g, color.b] {
-            buf.extend_from_slice(&unverified::rgb_component(c));
-        }
-    }
     Ok(buf)
 }
 
@@ -156,17 +160,56 @@ impl HueStreamer {
         Ok(())
     }
 
+    /// Check pacing before computing or committing a frame to the governor.
+    pub fn can_submit(&self, now_ms: MonotonicMs) -> bool {
+        self.last_sent_at_ms.is_none_or(|last| {
+            u128::from(now_ms.saturating_sub(last)) >= unverified::FRAME_INTERVAL.as_millis()
+        })
+    }
+
     /// DTLS acceptance is not physical delivery. Poll CLIP independently.
     pub async fn submit(&mut self, frame: &LightFrame, now_ms: MonotonicMs) -> Result<Submission> {
-        if self.last_sent_at_ms.is_some_and(|last| {
-            u128::from(now_ms.saturating_sub(last)) < unverified::FRAME_INTERVAL.as_millis()
-        }) {
+        if !self.can_submit(now_ms) {
             return Ok(Submission {
                 delivery: Delivery::NotSent,
                 last_sent_at_ms: self.last_sent_at_ms,
             });
         }
-        self.send(&unverified::rgb_frame(frame)).await?;
+        self.submit_packet(frame, now_ms, false).await
+    }
+
+    /// Send black immediately for the channel IDs in the supplied frame.
+    /// RGB values are ignored, so this path cannot bypass pacing for colors.
+    pub async fn submit_forced_black(
+        &mut self,
+        frame: &LightFrame,
+        now_ms: MonotonicMs,
+    ) -> Result<Submission> {
+        self.submit_packet(frame, now_ms, true).await
+    }
+
+    async fn submit_packet(
+        &mut self,
+        frame: &LightFrame,
+        now_ms: MonotonicMs,
+        black: bool,
+    ) -> Result<Submission> {
+        let mut packet = packet_header(&self.config_id, self.sequence)?;
+        for channel in frame.channels.iter().take(MAX_CHANNELS) {
+            packet.push(channel.channel_id);
+            if black {
+                packet.extend_from_slice(&[0; 6]);
+            } else {
+                for component in channel.rgb {
+                    packet.extend_from_slice(&unverified::linear_rgb_component(component));
+                }
+            }
+        }
+        self.sequence = self.sequence.wrapping_add(1);
+        self.conn
+            .send(&packet)
+            .await
+            .map_err(|_| StreamError::Dtls)?;
         self.last_sent_at_ms = Some(now_ms);
         Ok(Submission {
             delivery: Delivery::SentUnconfirmed,
@@ -242,7 +285,9 @@ mod tests {
                 .unwrap();
             let mut packet = [0; 128];
             let size = conn.recv(&mut packet).await.unwrap();
-            packet[..size].to_vec()
+            let first = packet[..size].to_vec();
+            let size = conn.recv(&mut packet).await.unwrap();
+            (first, packet[..size].to_vec())
         });
         let mut client = timeout(
             Duration::from_secs(3),
@@ -256,7 +301,7 @@ mod tests {
                 LightChannel {
                     lamp_id: "gradient".into(),
                     channel_id: 4,
-                    rgb: [1.0, 0.0, 0.0],
+                    rgb: [1.0, 0.5, 0.0],
                 },
                 LightChannel {
                     lamp_id: "gradient".into(),
@@ -272,13 +317,26 @@ mod tests {
             client.submit(&frame, 105).await.unwrap().delivery,
             Delivery::NotSent
         );
-        let packet = timeout(Duration::from_secs(3), server)
+        assert!(!client.can_submit(119));
+        assert!(client.can_submit(120));
+        assert_eq!(
+            client
+                .submit_forced_black(&frame, 106)
+                .await
+                .unwrap()
+                .delivery,
+            Delivery::SentUnconfirmed
+        );
+        assert!(!client.can_submit(125));
+        assert!(client.can_submit(126));
+        let (packet, black) = timeout(Duration::from_secs(3), server)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(
             &packet[52..],
-            &[4, 255, 255, 0, 0, 0, 0, 8, 0, 0, 0, 0, 255, 255]
+            &[4, 255, 255, 188, 64, 0, 0, 8, 0, 0, 0, 0, 255, 255]
         );
+        assert_eq!(&black[52..], &[4, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0]);
     }
 }

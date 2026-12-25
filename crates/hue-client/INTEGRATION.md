@@ -4,6 +4,10 @@
   be used to form a `SocketAddr` on port 443. Call `pin::probe` without
   credentials and display its SHA-256 fingerprint for owner approval. Persist
   the approved fingerprint with the selected bridge ID and endpoint.
+  After approval, call `TrustedBridge::bridge_id` to read the lowercase
+  16-digit hardware ID from credential-free, pinned HTTPS `/api/config`.
+  When an endpoint changes, verify both this ID and the original pin before
+  updating the endpoint. The hardware ID alone does not establish trust.
 - Call `pair_trusted` from the physical-button pairing flow. It returns
   `Credentials` for the credential store. Authenticate an existing selection
   through `HueClient::with_trust`. The legacy `pair` and `HueClient::new`
@@ -27,6 +31,10 @@
   or two consecutive probe failures as lost. A failed send is an immediate
   transport fault. `HueStreamer::submit` uses the application monotonic clock
   and returns the shared `Submission` type. A successful send is unconfirmed.
+  Call `HueStreamer::can_submit(now_ms)` before computing the governed
+  frame, using the same timestamp for `submit`. For forced blackout or the
+  final black before STOP, call `submit_forced_black` with all participating
+  channels. Its payload is black regardless of the supplied RGB values.
 - Stop frame submission and close DTLS before calling
   `stop_restore_with_checkpoint` with a fresh cleanup deadline. Persist each
   checkpoint, including the list after each restored lamp. Keep the lease for
@@ -34,6 +42,18 @@
   An ambiguous START while CLIP is inactive keeps its journal for explicit
   reconciliation. Same-target re-arm and blackout behavior live in the session
   controller.
+- For recovery after closing a lost DTLS transport, retain the same lease and
+  call `restart_for_recovery` with the same journal writer on each attempt.
+  Keep the validated target across attempts. Open DTLS only on returned
+  matching active ownership. After installing the new transport, call
+  `finish_recovery()` so a later transport loss starts a new recovery.
+
+The guarded recovery stops our own active session before restarting. This
+matches [Hyperion's openStream sequence](https://raw.githubusercontent.com/hyperion-project/hyperion.ng/master/libsrc/leddevice/dev_net/LedDevicePhilipsHue.cpp).
+Unknown or different owners prevent STOP, including when retrying a
+throttled action. A confirmed STOP and START are retained across recovery
+attempts. Bridge-side authorization between the final status read and the
+STOP request still needs firmware verification.
 
 The status read before STOP reduces the ownership race. Confirm the bridge
 firmware rejects a STOP from credentials that do not own the current stream,

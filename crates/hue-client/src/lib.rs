@@ -19,6 +19,8 @@ pub enum HueError {
     Bridge(String),
     #[error("CLIP rejected request")]
     Rejected,
+    #[error("bridge returned HTTP {0}")]
+    HttpStatus(reqwest::StatusCode),
     #[error("link button not pressed")]
     LinkButtonNotPressed,
     #[error("unexpected response: {0}")]
@@ -35,6 +37,20 @@ pub mod pin;
 use pin::TrustedBridge;
 
 pub type Result<T> = std::result::Result<T, HueError>;
+
+impl HueError {
+    fn retry_status(&self) -> bool {
+        matches!(self, Self::HttpStatus(status) if matches!(status.as_u16(), 429 | 503))
+    }
+
+    fn start_rejected(&self) -> bool {
+        matches!(self, Self::Rejected)
+            || matches!(self, Self::HttpStatus(status) if status.is_client_error() && status.as_u16() != 408)
+    }
+}
+
+const RETRY_INTERVAL: Duration = Duration::from_millis(500);
+const HTTP_ATTEMPTS: usize = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoveredBridge {
@@ -211,34 +227,47 @@ impl HueClient {
     }
 
     async fn get(&self, path: &str) -> Result<serde_json::Value> {
-        let resp = self
-            .http
-            .get(self.url(path))
-            .header("hue-application-key", self.app_key.clone())
-            .send()
-            .await?;
-        let status = resp.status();
-        let body: serde_json::Value = resp.json().await?;
-        if !status.is_success() {
-            return Err(HueError::Bridge(format!("HTTP {status}")));
+        for attempt in 1..=HTTP_ATTEMPTS {
+            let resp = self
+                .http
+                .get(self.url(path))
+                .header("hue-application-key", self.app_key.clone())
+                .send()
+                .await?;
+            let status = resp.status();
+            if status.is_success() {
+                return validate_clip(resp.json().await?);
+            }
+            let error = HueError::HttpStatus(status);
+            if !error.retry_status() || attempt >= HTTP_ATTEMPTS {
+                return Err(error);
+            }
+            tokio::time::sleep(RETRY_INTERVAL).await;
         }
-        validate_clip(body)
+        unreachable!()
     }
 
     async fn put(&self, path: &str, body: serde_json::Value) -> Result<serde_json::Value> {
+        validate_clip(self.put_envelope(path, &body).await?)
+    }
+
+    async fn put_envelope(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value> {
         let resp = self
             .http
             .put(self.url(path))
             .header("hue-application-key", self.app_key.clone())
-            .json(&body)
+            .json(body)
             .send()
             .await?;
         let status = resp.status();
-        let body: serde_json::Value = resp.json().await?;
         if !status.is_success() {
-            return Err(HueError::Bridge(format!("HTTP {status}")));
+            return Err(HueError::HttpStatus(status));
         }
-        validate_clip(body)
+        Ok(resp.json().await?)
     }
 
     /// The application identity from authenticated CLIP, used to check
@@ -252,7 +281,7 @@ impl HueClient {
             .await?;
         let status = resp.status();
         if !status.is_success() {
-            return Err(HueError::Bridge(format!("HTTP {status}")));
+            return Err(HueError::HttpStatus(status));
         }
         resp.headers()
             .get("hue-application-id")
