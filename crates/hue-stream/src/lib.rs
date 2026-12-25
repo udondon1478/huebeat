@@ -1,11 +1,11 @@
 //! Hue Entertainment API streaming: DTLS 1.2 with PSK
 //! (TLS_PSK_WITH_AES_128_GCM_SHA256) over UDP port 2100,
-//! sending HueStream v2 binary frames at up to 60 Hz.
+//! sending HueStream v2 binary frames. See the provisional wire settings.
 
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use core_types::LegacyLightFrame;
-use webrtc_dtls::cipher_suite::CipherSuiteId;
+use core_types::{Delivery, LegacyLightFrame, LightFrame, MonotonicMs, Submission};
 use webrtc_dtls::config::Config;
 use webrtc_dtls::conn::DTLSConn;
 use webrtc_util::Conn;
@@ -14,8 +14,10 @@ use webrtc_util::Conn;
 pub enum StreamError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
-    #[error("dtls error: {0}")]
-    Dtls(String),
+    #[error("DTLS handshake or send failed")]
+    Dtls,
+    #[error("invalid bridge address or missing application identity")]
+    BadEndpoint,
     #[error("invalid client key (expected 32 hex chars)")]
     BadClientKey,
     #[error("entertainment configuration id must be 36 chars, got {0}")]
@@ -24,7 +26,7 @@ pub enum StreamError {
 
 pub type Result<T> = std::result::Result<T, StreamError>;
 
-const HUE_STREAM_PORT: u16 = 2100;
+pub mod unverified;
 const PROTOCOL_NAME: &[u8; 9] = b"HueStream";
 /// Max channels per HueStream v2 frame.
 pub const MAX_CHANNELS: usize = 20;
@@ -56,8 +58,7 @@ pub fn encode_frame(config_id: &str, sequence: u8, frame: &LegacyLightFrame) -> 
         buf.push(*channel_id);
         // 8-bit sRGB expanded to 16-bit big-endian.
         for c in [color.r, color.g, color.b] {
-            let v = u16::from(c) * 257;
-            buf.extend_from_slice(&v.to_be_bytes());
+            buf.extend_from_slice(&unverified::rgb_component(c));
         }
     }
     Ok(buf)
@@ -73,6 +74,7 @@ pub struct HueStreamer {
     conn: DTLSConn,
     config_id: String,
     sequence: u8,
+    last_sent_at_ms: Option<MonotonicMs>,
 }
 
 impl HueStreamer {
@@ -84,8 +86,27 @@ impl HueStreamer {
         client_key: &str,
         config_id: &str,
     ) -> Result<Self> {
+        let ip: IpAddr = bridge_ip.parse().map_err(|_| StreamError::BadEndpoint)?;
+        Self::connect_endpoint(
+            SocketAddr::new(ip, unverified::PORT),
+            application_id,
+            client_key,
+            config_id,
+        )
+        .await
+    }
+
+    pub async fn connect_endpoint(
+        endpoint: SocketAddr,
+        application_id: &str,
+        client_key: &str,
+        config_id: &str,
+    ) -> Result<Self> {
         if config_id.len() != 36 {
             return Err(StreamError::BadConfigId(config_id.len()));
+        }
+        if application_id.is_empty() {
+            return Err(StreamError::BadEndpoint);
         }
         // webrtc-dtls uses rustls internally; a process-level crypto
         // provider must be installed once or the handshake panics.
@@ -95,15 +116,19 @@ impl HueStreamer {
         });
 
         let psk = decode_hex(client_key)?;
-        let socket = tokio::net::UdpSocket::bind("0.0.0.0:0").await?;
-        socket.connect((bridge_ip, HUE_STREAM_PORT)).await?;
+        let bind_address = if endpoint.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        };
+        let socket = tokio::net::UdpSocket::bind(bind_address).await?;
+        socket.connect(endpoint).await?;
 
-        let identity = application_id.as_bytes().to_vec();
         let config = Config {
             psk: Some(Arc::new(move |_hint: &[u8]| Ok(psk.clone()))),
-            psk_identity_hint: Some(identity),
-            cipher_suites: vec![CipherSuiteId::Tls_Psk_With_Aes_128_Gcm_Sha256],
-            server_name: bridge_ip.to_string(),
+            psk_identity_hint: Some(unverified::psk_identity(application_id)),
+            cipher_suites: vec![unverified::CIPHER_SUITE],
+            server_name: endpoint.ip().to_string(),
             ..Default::default()
         };
         let conn = tokio::time::timeout(
@@ -111,13 +136,13 @@ impl HueStreamer {
             DTLSConn::new(Arc::new(socket), config, true, None),
         )
         .await
-        .map_err(|_| StreamError::Dtls("handshake timed out (no DTLS response)".into()))?
-        .map_err(|e| StreamError::Dtls(e.to_string()))?;
-        tracing::info!(bridge_ip, config_id, "hue entertainment DTLS session established");
+        .map_err(|_| StreamError::Dtls)?
+        .map_err(|_| StreamError::Dtls)?;
         Ok(Self {
             conn,
             config_id: config_id.to_string(),
             sequence: 0,
+            last_sent_at_ms: None,
         })
     }
 
@@ -127,8 +152,26 @@ impl HueStreamer {
         self.conn
             .send(&packet)
             .await
-            .map_err(|e| StreamError::Dtls(e.to_string()))?;
+            .map_err(|_| StreamError::Dtls)?;
         Ok(())
+    }
+
+    /// DTLS acceptance is not physical delivery. Poll CLIP independently.
+    pub async fn submit(&mut self, frame: &LightFrame, now_ms: MonotonicMs) -> Result<Submission> {
+        if self.last_sent_at_ms.is_some_and(|last| {
+            u128::from(now_ms.saturating_sub(last)) < unverified::FRAME_INTERVAL.as_millis()
+        }) {
+            return Ok(Submission {
+                delivery: Delivery::NotSent,
+                last_sent_at_ms: self.last_sent_at_ms,
+            });
+        }
+        self.send(&unverified::rgb_frame(frame)).await?;
+        self.last_sent_at_ms = Some(now_ms);
+        Ok(Submission {
+            delivery: Delivery::SentUnconfirmed,
+            last_sent_at_ms: Some(now_ms),
+        })
     }
 
     pub async fn close(self) {
@@ -167,6 +210,75 @@ mod tests {
         assert_eq!(
             decode_hex("000102030405060708090a0b0c0d0e0f").unwrap(),
             (0..16).collect::<Vec<u8>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn loopback_dtls_sends_multiple_gradient_channels_without_confirming_delivery() {
+        use core_types::LightChannel;
+        use std::time::Duration;
+        use tokio::{net::UdpSocket, time::timeout};
+
+        let key = "000102030405060708090a0b0c0d0e0f";
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = socket.local_addr().unwrap();
+        // DTLSConn expects both UDP sockets to have a fixed peer. The
+        // listener fixture learns the client peer without consuming a packet.
+        let server = tokio::spawn(async move {
+            let mut probe = [0; 2048];
+            let (_, peer) = socket.peek_from(&mut probe).await.unwrap();
+            socket.connect(peer).await.unwrap();
+            let config = Config {
+                psk: Some(Arc::new(move |identity| {
+                    assert_eq!(identity, b"fixture-app");
+                    Ok(decode_hex(key).unwrap())
+                })),
+                psk_identity_hint: Some(b"fixture-server".to_vec()),
+                cipher_suites: vec![unverified::CIPHER_SUITE],
+                ..Default::default()
+            };
+            let conn = DTLSConn::new(Arc::new(socket), config, false, None)
+                .await
+                .unwrap();
+            let mut packet = [0; 128];
+            let size = conn.recv(&mut packet).await.unwrap();
+            packet[..size].to_vec()
+        });
+        let mut client = timeout(
+            Duration::from_secs(3),
+            HueStreamer::connect_endpoint(endpoint, "fixture-app", key, CFG_ID),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let frame = LightFrame {
+            channels: vec![
+                LightChannel {
+                    lamp_id: "gradient".into(),
+                    channel_id: 4,
+                    rgb: [1.0, 0.0, 0.0],
+                },
+                LightChannel {
+                    lamp_id: "gradient".into(),
+                    channel_id: 8,
+                    rgb: [0.0, 0.0, 1.0],
+                },
+            ],
+        };
+        let sent = client.submit(&frame, 100).await.unwrap();
+        assert_eq!(sent.delivery, Delivery::SentUnconfirmed);
+        assert_eq!(sent.last_sent_at_ms, Some(100));
+        assert_eq!(
+            client.submit(&frame, 105).await.unwrap().delivery,
+            Delivery::NotSent
+        );
+        let packet = timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            &packet[52..],
+            &[4, 255, 255, 0, 0, 0, 0, 8, 0, 0, 0, 0, 255, 255]
         );
     }
 }
