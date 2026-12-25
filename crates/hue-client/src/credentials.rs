@@ -229,12 +229,16 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let mut store =
-            WindowsCredentials::new(&format!("test-{}-{nonce}", std::process::id())).unwrap();
+        WindowsCredentials::new("pw.hue2.app.bridge").unwrap();
+        let mut store = WindowsCredentials::new(&format!(
+            "pw.hue2.app.bridge.test.{}.{nonce}",
+            std::process::id()
+        ))
+        .unwrap();
         let value = credentials();
-        store.put("fixture", value.clone()).unwrap();
-        let readback = store.get("fixture");
-        store.remove("fixture").unwrap();
+        store.put("hue-192.0.2.1", value.clone()).unwrap();
+        let readback = store.get("hue-192.0.2.1");
+        store.remove("hue-192.0.2.1").unwrap();
         assert!(readback.unwrap() == Some(value));
     }
 }

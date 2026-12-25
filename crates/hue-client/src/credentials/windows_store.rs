@@ -43,7 +43,7 @@ fn validate_name(name: &str) -> Result<(), StoreError> {
         || name.len() > 100
         || !name
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     {
         return Err(StoreError);
     }

@@ -143,6 +143,25 @@ impl TrustedBridge {
     pub(crate) fn client(self) -> Result<reqwest::Client> {
         http(Verification::Require(self.fingerprint))
     }
+
+    /// Read the hardware ID without an application key. The endpoint must
+    /// present the approved certificate, including after an IP change.
+    pub async fn bridge_id(self) -> Result<String> {
+        let response = self
+            .client()?
+            .get(format!("https://{}/api/config", self.endpoint))
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(HueError::HttpStatus(response.status()));
+        }
+        let body: serde_json::Value = response.json().await?;
+        body["bridgeid"]
+            .as_str()
+            .filter(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(str::to_ascii_lowercase)
+            .ok_or_else(|| HueError::Unexpected("missing or invalid bridge hardware ID".into()))
+    }
 }
 
 #[cfg(test)]
@@ -158,6 +177,91 @@ mod tests {
     };
     use tokio_rustls::TlsAcceptor;
 
+    #[tokio::test]
+    async fn restore_reads_back_light_warning() {
+        use crate::{ClipControl, LampSnapshot};
+        let id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        let lamp: LampSnapshot = serde_json::from_value(serde_json::json!({
+            "lamp_id":id,"update":{"on":{"on":false}}
+        }))
+        .unwrap();
+        let (bridge, server) = scripted_fixture(vec![
+            r#"{"errors":[{"description":"Update may not have effect"}],"data":[]}"#.into(),
+            format!(r#"{{"errors":[],"data":[{{"id":"{id}","on":{{"on":false}}}}]}}"#),
+        ])
+        .await;
+        let client = HueClient::with_trust(bridge, &credentials()).unwrap();
+        client.restore(&lamp).await.unwrap();
+        assert_eq!(server.await.unwrap().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn restore_rejects_unapplied_warning_and_mixed_errors() {
+        use crate::{ClipControl, LampSnapshot};
+        let id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        let lamp: LampSnapshot = serde_json::from_value(serde_json::json!({
+            "lamp_id":id,"update":{"on":{"on":false},"dimming":{"brightness":44}}
+        }))
+        .unwrap();
+        let scripts = [
+            vec![r#"{"errors":[{"description":"Update may not have effect"}],"data":[]}"#.into(),
+                 format!(r#"{{"errors":[],"data":[{{"id":"{id}","on":{{"on":true}}}}]}}"#)],
+            vec![r#"{"errors":[{"description":"Update may not have effect"},{"description":"invalid parameter"}],"data":[]}"#.into()],
+        ];
+        for script in scripts {
+            let (bridge, server) = scripted_fixture(script).await;
+            let client = HueClient::with_trust(bridge, &credentials()).unwrap();
+            assert!(matches!(
+                client.restore(&lamp).await,
+                Err(HueError::Rejected)
+            ));
+            assert!(server.await.unwrap().unwrap()[0].ends_with(r#"{"on":{"on":false}}"#));
+        }
+    }
+
+    #[tokio::test]
+    async fn start_retries_429_and_503_after_a_delay_but_does_not_retry_403() {
+        use crate::ClipControl;
+        let id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        let inactive = format!(r#"{{"errors":[],"data":[{{"id":"{id}","status":"inactive"}}]}}"#);
+        let (bridge, server) = response_fixture(vec![
+            (200, inactive.clone()),
+            (429, "unparseable".into()),
+            (200, inactive.clone()),
+            (503, "unparseable".into()),
+            (200, inactive.clone()),
+            (200, r#"{"errors":[],"data":[]}"#.into()),
+            (200, inactive),
+            (403, "unparseable".into()),
+        ])
+        .await;
+        let client = HueClient::with_trust(bridge, &credentials()).unwrap();
+        let began = tokio::time::Instant::now();
+        client.action(id, true).await.unwrap();
+        assert!(began.elapsed() >= 2 * crate::RETRY_INTERVAL);
+        let error = client.action(id, true).await.unwrap_err();
+        assert!(
+            matches!(error, HueError::HttpStatus(status) if status == reqwest::StatusCode::FORBIDDEN)
+        );
+        assert!(error.start_rejected());
+        let requests = server.await.unwrap().unwrap();
+        assert_eq!(requests.iter().filter(|r| r.starts_with("PUT ")).count(), 4);
+    }
+
+    #[tokio::test]
+    async fn hardware_id_uses_the_pinned_unauthenticated_config_endpoint() {
+        let (bridge, server) = fixture(r#"{"bridgeid":"001788FFFE2009D2"}"#).await;
+        assert_eq!(bridge.bridge_id().await.unwrap(), "001788fffe2009d2");
+        let request = server.await.unwrap().unwrap();
+        assert!(request.starts_with("GET /api/config "));
+        assert!(!request.contains("hue-application-key"));
+
+        let (mut bridge, server) = fixture(r#"{"bridgeid":"001788FFFE2009D2"}"#).await;
+        bridge.fingerprint.0[0] ^= 1;
+        assert!(bridge.bridge_id().await.is_err());
+        assert!(server.await.unwrap().is_none());
+    }
+
     async fn fixture(body: &'static str) -> (TrustedBridge, JoinHandle<Option<String>>) {
         let (bridge, script) = scripted_fixture(vec![body.into()]).await;
         let request = tokio::spawn(async move { script.await.unwrap()?.into_iter().next() });
@@ -166,6 +270,12 @@ mod tests {
 
     async fn scripted_fixture(
         bodies: Vec<String>,
+    ) -> (TrustedBridge, JoinHandle<Option<Vec<String>>>) {
+        response_fixture(bodies.into_iter().map(|body| (200, body)).collect()).await
+    }
+
+    async fn response_fixture(
+        responses: Vec<(u16, String)>,
     ) -> (TrustedBridge, JoinHandle<Option<Vec<String>>>) {
         let certificate = generate_simple_self_signed(vec!["mock.invalid".into()]).unwrap();
         let der = certificate.cert.der().clone();
@@ -186,7 +296,7 @@ mod tests {
         let task = tokio::spawn(async move {
             let acceptor = TlsAcceptor::from(Arc::new(config));
             let mut requests = Vec::new();
-            for body in bodies {
+            for (status, body) in responses {
                 let (socket, _) = listener.accept().await.ok()?;
                 let mut tls = acceptor.accept(socket).await.ok()?;
                 let mut request = Vec::new();
@@ -203,7 +313,7 @@ mod tests {
                     request.push_str(std::str::from_utf8(&payload).ok()?);
                 }
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status} Mock\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 tls.write_all(response.as_bytes()).await.ok()?;

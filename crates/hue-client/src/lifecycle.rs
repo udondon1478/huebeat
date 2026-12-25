@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::time::Instant;
 
-use crate::{HueClient, HueError, Result};
+use crate::{validate_clip, HueClient, HueError, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AreaStatus {
@@ -78,6 +78,8 @@ pub struct AreaLease {
     owner: String,
     pending: Vec<LampSnapshot>,
     phase: Phase,
+    ever_owned: bool,
+    recovery: RecoveryStep,
 }
 
 /// Persist alongside the selected bridge ID using the settings writer. It
@@ -87,6 +89,21 @@ pub struct RestoreJournal {
     area: String,
     pending: Vec<LampSnapshot>,
     phase: Phase,
+    #[serde(default)]
+    ever_owned: bool,
+    #[serde(default)]
+    recovery: RecoveryStep,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+enum RecoveryStep {
+    #[default]
+    Inspect,
+    StopIssued,
+    WaitInactive,
+    Start,
+    Confirm,
+    Ready,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +134,8 @@ impl AreaLease {
             owner: application_id,
             pending: Vec::new(),
             phase: Phase::Idle,
+            ever_owned: false,
+            recovery: RecoveryStep::Inspect,
         })
     }
 
@@ -129,6 +148,8 @@ impl AreaLease {
             area: self.area.clone(),
             pending: self.pending.clone(),
             phase: self.phase,
+            ever_owned: self.ever_owned,
+            recovery: self.recovery,
         }
     }
 
@@ -139,6 +160,9 @@ impl AreaLease {
         }
         lease.pending = journal.pending;
         lease.phase = journal.phase;
+        lease.ever_owned =
+            journal.ever_owned || matches!(journal.phase, Phase::Owned | Phase::Released);
+        lease.recovery = journal.recovery;
         Ok(lease)
     }
 
@@ -180,7 +204,7 @@ impl AreaLease {
             return Err(error);
         }
         if let Err(error) = clip.action(&self.area, true).await {
-            if matches!(error, HueError::Rejected) {
+            if error.start_rejected() {
                 self.phase = Phase::Idle;
                 self.pending.clear();
                 save(self.journal())?;
@@ -189,6 +213,7 @@ impl AreaLease {
         }
         if self.owns(clip.status(&self.area).await?) {
             self.phase = Phase::Owned;
+            self.ever_owned = true;
             save(self.journal())?;
             return Ok(());
         }
@@ -213,6 +238,7 @@ impl AreaLease {
         let status = clip.status(&self.area).await?;
         if self.owns(status.clone()) {
             self.phase = Phase::Owned;
+            self.ever_owned = true;
             save(self.journal())?;
             return Ok(status);
         }
@@ -225,9 +251,90 @@ impl AreaLease {
         let status = clip.status(&self.area).await?;
         if self.owns(status.clone()) {
             self.phase = Phase::Owned;
+            self.ever_owned = true;
             save(self.journal())?;
         }
         Ok(status)
+    }
+
+    /// Restart an owned CLIP stream after the DTLS transport was closed.
+    /// Reuse the same lease across attempts. Only returned active ownership
+    /// matching this lease authorizes a new DTLS handshake.
+    pub async fn restart_for_recovery(
+        &mut self,
+        clip: &impl ClipControl,
+        mut save: impl FnMut(RestoreJournal) -> Result<()> + Send,
+    ) -> Result<AreaStatus> {
+        if self.pending.is_empty() || !matches!(self.phase, Phase::Owned | Phase::StartIssued) {
+            return Err(HueError::Bridge("no stream lease to recover".into()));
+        }
+        let mut status = clip.status(&self.area).await?;
+        if status != AreaStatus::Inactive && !self.owns(status.clone()) {
+            return Ok(status);
+        }
+        if self.owns(status.clone())
+            && matches!(
+                self.recovery,
+                RecoveryStep::Inspect | RecoveryStep::StopIssued
+            )
+        {
+            if !self.ever_owned {
+                return Err(HueError::Bridge(
+                    "stream was not previously confirmed".into(),
+                ));
+            }
+            self.recovery = RecoveryStep::StopIssued;
+            save(self.journal())?;
+            clip.action(&self.area, false).await?;
+            self.recovery = RecoveryStep::WaitInactive;
+            save(self.journal())?;
+            status = clip.status(&self.area).await?;
+        }
+        if self.owns(status.clone()) {
+            if matches!(self.recovery, RecoveryStep::Confirm | RecoveryStep::Ready) {
+                self.phase = Phase::Owned;
+                self.ever_owned = true;
+                self.recovery = RecoveryStep::Ready;
+                save(self.journal())?;
+                return Ok(status);
+            }
+            return Err(HueError::Bridge(
+                "waiting for stream to become inactive".into(),
+            ));
+        }
+        if status != AreaStatus::Inactive {
+            return Ok(status);
+        }
+        if self.recovery == RecoveryStep::Confirm {
+            // START was acknowledged, but the bridge now reports inactivity.
+            // A later attempt can retry after a fresh observation.
+            self.recovery = RecoveryStep::Start;
+            save(self.journal())?;
+            return Ok(status);
+        }
+        self.phase = Phase::StartIssued;
+        self.recovery = RecoveryStep::Confirm;
+        save(self.journal())?;
+        if let Err(error) = clip.action(&self.area, true).await {
+            if error.start_rejected() {
+                self.recovery = RecoveryStep::Start;
+                save(self.journal())?;
+            }
+            return Err(error);
+        }
+        status = clip.status(&self.area).await?;
+        if self.owns(status.clone()) {
+            self.phase = Phase::Owned;
+            self.ever_owned = true;
+            self.recovery = RecoveryStep::Ready;
+            save(self.journal())?;
+        }
+        Ok(status)
+    }
+
+    /// Call after the recovered DTLS connection is installed.
+    pub fn finish_recovery(&mut self) {
+        self.recovery = RecoveryStep::Inspect;
     }
 
     fn owns(&self, status: AreaStatus) -> bool {
@@ -264,7 +371,7 @@ impl AreaLease {
             let _ = result;
         } else {
             require_inactive(status)?;
-            if self.phase == Phase::StartIssued {
+            if self.phase == Phase::StartIssued && !self.ever_owned {
                 // No observed ownership. Retain the ambiguous start for a
                 // later reconciliation rather than assuming it never arrived.
                 return Err(HueError::Bridge("start outcome is unresolved".into()));
@@ -278,12 +385,24 @@ impl AreaLease {
             if Instant::now() >= deadline {
                 break;
             }
-            require_inactive(bounded(deadline, clip.status(&self.area)).await?)?;
+            let mut attempts = 0;
+            let restored = loop {
+                require_inactive(bounded(deadline, clip.status(&self.area)).await?)?;
+                attempts += 1;
+                match bounded(deadline, clip.restore(&self.pending[index])).await {
+                    Ok(()) => break true,
+                    Err(error) if error.retry_status() && attempts < crate::HTTP_ATTEMPTS => {
+                        let retry_at = Instant::now() + crate::RETRY_INTERVAL;
+                        if retry_at >= deadline {
+                            break false;
+                        }
+                        tokio::time::sleep_until(retry_at).await;
+                    }
+                    Err(_) => break false,
+                }
+            };
             let next_update = Instant::now() + Duration::from_millis(125);
-            if bounded(deadline, clip.restore(&self.pending[index]))
-                .await
-                .is_ok()
-            {
+            if restored {
                 self.pending.remove(index);
                 save(self.journal())?;
             } else {
@@ -295,6 +414,8 @@ impl AreaLease {
         }
         if self.pending.is_empty() {
             self.phase = Phase::Idle;
+            self.ever_owned = false;
+            self.recovery = RecoveryStep::Inspect;
             save(self.journal())?;
         }
         Ok(self
@@ -454,22 +575,38 @@ impl ClipControl for HueClient {
 
     async fn action(&self, area: &str, start: bool) -> Result<()> {
         let area = resource_id(area)?;
-        if start {
-            require_inactive(self.status(area).await?)?;
+        let owner = if start {
+            None
         } else {
-            let id = self.application_id().await?;
-            match self.status(area).await? {
-                AreaStatus::Active { owner: Some(owner) } if owner == id => {}
-                _ => return Err(HueError::Bridge("cannot verify stream ownership".into())),
+            Some(self.application_id().await?)
+        };
+        let path = format!("resource/entertainment_configuration/{area}");
+        let body = json!({"action": if start { "start" } else { "stop" }});
+        let mut ambiguous = false;
+        for attempt in 1..=crate::HTTP_ATTEMPTS {
+            let status = self.status(area).await?;
+            if let Some(id) = &owner {
+                match status {
+                    AreaStatus::Active { owner: Some(owner) } if &owner == id => {}
+                    _ => return Err(HueError::Bridge("cannot verify stream ownership".into())),
+                }
+            } else {
+                require_inactive(status)?;
+            }
+            match self.put(&path, body.clone()).await {
+                Ok(_) => return Ok(()),
+                Err(error) if error.retry_status() && attempt < crate::HTTP_ATTEMPTS => {
+                    ambiguous |=
+                        matches!(error, HueError::HttpStatus(status) if status.as_u16() == 503);
+                    tokio::time::sleep(crate::RETRY_INTERVAL).await;
+                }
+                Err(error) if ambiguous && error.start_rejected() => {
+                    return Err(HueError::Transport)
+                }
+                Err(error) => return Err(error),
             }
         }
-        let action = if start { "start" } else { "stop" };
-        self.put(
-            &format!("resource/entertainment_configuration/{area}"),
-            json!({"action":action}),
-        )
-        .await?;
-        Ok(())
+        unreachable!()
     }
 
     async fn snapshot(&self, area: &str) -> Result<Vec<LampSnapshot>> {
@@ -482,9 +619,47 @@ impl ClipControl for HueClient {
 
     async fn restore(&self, lamp: &LampSnapshot) -> Result<()> {
         let id = resource_id(&lamp.lamp_id)?;
-        self.put(&format!("resource/light/{id}"), lamp.update.clone())
-            .await?;
-        Ok(())
+        let path = format!("resource/light/{id}");
+        let off = json!({"on":{"on":false}});
+        let update = if lamp.update.pointer("/on/on").and_then(Value::as_bool) == Some(false) {
+            &off
+        } else {
+            &lamp.update
+        };
+        let envelope = self.put_envelope(&path, update).await?;
+        let warnings_only = envelope["errors"].as_array().is_some_and(|errors| {
+            !errors.is_empty()
+                && errors.iter().all(|error| {
+                    error["description"].as_str().is_some_and(|text| {
+                        text.to_ascii_lowercase().contains("may not have effect")
+                    })
+                })
+        });
+        if !warnings_only {
+            validate_clip(envelope)?;
+            return Ok(());
+        }
+        let readback = self.get(&path).await?;
+        if records(&readback).any(|light| light["id"] == id && includes_update(light, update)) {
+            return Ok(());
+        }
+        Err(HueError::Rejected)
+    }
+}
+
+fn includes_update(actual: &Value, requested: &Value) -> bool {
+    match requested {
+        Value::Object(fields) => fields.iter().all(|(key, value)| {
+            actual
+                .get(key)
+                .is_some_and(|found| includes_update(found, value))
+        }),
+        Value::Array(items) => actual.as_array().is_some_and(|found| {
+            items.len() == found.len()
+                && found.iter().zip(items).all(|(a, b)| includes_update(a, b))
+        }),
+        Value::Number(_) => actual.as_f64() == requested.as_f64(),
+        _ => actual == requested,
     }
 }
 
@@ -494,6 +669,9 @@ fn snapshot_light(lamp_id: String, value: &Value) -> Result<LampSnapshot> {
         .and_then(Value::as_bool)
         .ok_or_else(|| HueError::Unexpected("missing light power state".into()))?;
     let mut update = json!({ "on": { "on": on } });
+    if !on {
+        return Ok(LampSnapshot { lamp_id, update });
+    }
     if let Some(brightness) = value.pointer("/dimming/brightness").and_then(Value::as_f64) {
         update["dimming"] = json!({"brightness": brightness});
     }
@@ -637,10 +815,7 @@ mod tests {
 
         async fn restore(&self, lamp: &LampSnapshot) -> Result<()> {
             self.commands.lock().unwrap().push(lamp.lamp_id.clone());
-            assert_eq!(
-                lamp.update,
-                json!({"on":{"on":false},"dimming":{"brightness":36.0}})
-            );
+            assert_eq!(lamp.update, json!({"on":{"on":false}}));
             if lamp.lamp_id == LAMP_B
                 && std::mem::take(&mut *self.fail_second_restore.lock().unwrap())
             {
@@ -771,5 +946,99 @@ mod tests {
         *clip.fail_status.lock().unwrap() = false;
         *clip.status.lock().unwrap() = AreaStatus::Inactive;
         assert_eq!(monitor.poll(&clip).await, StreamHealth::Lost);
+    }
+
+    #[tokio::test]
+    async fn failed_reacquire_preserves_confirmed_stream_for_cleanup() {
+        let mut clip = Mock::new(AreaStatus::Inactive);
+        let mut lease = lease();
+        lease.start(&clip).await.unwrap();
+        *clip.status.lock().unwrap() = AreaStatus::Inactive;
+        clip.lose_start_response = true;
+        assert!(lease.reacquire(&clip, |_| Ok(())).await.is_err());
+        *clip.status.lock().unwrap() = AreaStatus::Inactive;
+        let saved = serde_json::to_vec(&lease.journal()).unwrap();
+        let mut resumed =
+            AreaLease::resume(serde_json::from_slice(&saved).unwrap(), "local".into()).unwrap();
+        assert!(resumed
+            .stop_restore(&clip, deadline())
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn staged_restart_resumes_after_stop_and_does_not_repeat_confirmed_start() {
+        let clip = Mock::new(AreaStatus::Inactive);
+        let mut lease = lease();
+        lease.start(&clip).await.unwrap();
+        let mut checkpoint = None;
+        assert!(lease
+            .restart_for_recovery(&clip, |journal| {
+                let stopped = journal.recovery == RecoveryStep::WaitInactive;
+                checkpoint = Some(journal);
+                if stopped {
+                    Err(HueError::Transport)
+                } else {
+                    Ok(())
+                }
+            })
+            .await
+            .is_err());
+        let mut lease = AreaLease::resume(checkpoint.unwrap(), "local".into()).unwrap();
+        assert_eq!(
+            *clip.commands.lock().unwrap(),
+            ["snapshot", "start", "stop"]
+        );
+        for owner in [None, Some("other")] {
+            *clip.status.lock().unwrap() = active(owner);
+            assert_eq!(
+                lease.restart_for_recovery(&clip, |_| Ok(())).await.unwrap(),
+                active(owner)
+            );
+            assert_eq!(
+                *clip.commands.lock().unwrap(),
+                ["snapshot", "start", "stop"]
+            );
+        }
+        *clip.status.lock().unwrap() = AreaStatus::Inactive;
+        for _ in 0..2 {
+            assert_eq!(
+                lease.restart_for_recovery(&clip, |_| Ok(())).await.unwrap(),
+                active(Some("local"))
+            );
+        }
+        assert_eq!(
+            *clip.commands.lock().unwrap(),
+            ["snapshot", "start", "stop", "start"]
+        );
+        lease.finish_recovery();
+        assert_eq!(
+            lease.restart_for_recovery(&clip, |_| Ok(())).await.unwrap(),
+            active(Some("local"))
+        );
+        assert_eq!(
+            *clip.commands.lock().unwrap(),
+            ["snapshot", "start", "stop", "start", "stop", "start"]
+        );
+    }
+
+    #[tokio::test]
+    async fn old_owned_journal_defaults_to_confirmed_for_cleanup() {
+        let clip = Mock::new(AreaStatus::Inactive);
+        let mut lease = lease();
+        lease.start(&clip).await.unwrap();
+        let mut old = serde_json::to_value(lease.journal()).unwrap();
+        old.as_object_mut().unwrap().remove("ever_owned");
+        old.as_object_mut().unwrap().remove("recovery");
+        let mut lease =
+            AreaLease::resume(serde_json::from_value(old).unwrap(), "local".into()).unwrap();
+        assert!(lease.ever_owned);
+        *clip.status.lock().unwrap() = AreaStatus::Inactive;
+        assert!(lease
+            .stop_restore(&clip, deadline())
+            .await
+            .unwrap()
+            .is_empty());
     }
 }
