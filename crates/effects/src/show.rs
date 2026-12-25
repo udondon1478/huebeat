@@ -1,4 +1,5 @@
 use crate::governor::{luminance, saturated_red, spacing_ms, OutputGovernor};
+use crate::wave;
 use core_types::{
     Band, BeatUpdate, Color, FrameGovernor, FrameMode, Genre, GovernedFrame, LightChannel,
     LightFrame, LinearRgb, OutputLamp, Palette, SafetyPolicy,
@@ -69,10 +70,11 @@ const HOLD_HEARTBEAT_MS: u64 = 750;
 struct Lamp {
     output: OutputLamp,
     horizontal: f32,
+    room_x: f32,
     height: usize,
 }
 
-fn layout(outputs: &[OutputLamp]) -> Vec<Lamp> {
+fn layout(outputs: &[OutputLamp]) -> (Vec<Lamp>, f32) {
     let mut lamps: Vec<_> = outputs
         .iter()
         .filter(|lamp| !lamp.channels.is_empty())
@@ -80,6 +82,7 @@ fn layout(outputs: &[OutputLamp]) -> Vec<Lamp> {
         .map(|output| Lamp {
             output,
             horizontal: 0.0,
+            room_x: 0.0,
             height: 0,
         })
         .collect();
@@ -96,8 +99,16 @@ fn layout(outputs: &[OutputLamp]) -> Vec<Lamp> {
             .then(a.output.id.cmp(&b.output.id))
     });
     let span = lamps.len().saturating_sub(1).max(1) as f32;
+    let room_coordinate = |lamp: &Lamp| coordinate(lamp, 0).clamp(-1.0, 1.0);
+    let left = lamps.first().map_or(0.0, room_coordinate);
+    let right = lamps.last().map_or(0.0, room_coordinate);
     for (index, lamp) in lamps.iter_mut().enumerate() {
         lamp.horizontal = index as f32 / span;
+        lamp.room_x = if left == right {
+            0.0
+        } else {
+            (room_coordinate(lamp) - left) / (right - left)
+        };
     }
     lamps.sort_by(|a, b| {
         coordinate(a, 2)
@@ -107,7 +118,7 @@ fn layout(outputs: &[OutputLamp]) -> Vec<Lamp> {
     for (index, lamp) in lamps.iter_mut().enumerate() {
         lamp.height = index;
     }
-    lamps
+    (lamps, right - left)
 }
 
 #[derive(Clone, Copy)]
@@ -141,11 +152,11 @@ impl Scene {
         let (min, max, decay_ms, chase_ms, period_beats) = match self {
             Self::Calm => (0.16, 0.42, 1400.0, 0.0, 4),
             Self::FloorKick => (0.05, 1.0, 330.0, 0.0, 1),
-            Self::Sweep => (0.05, 1.0, 300.0, 380.0, 1),
+            Self::Sweep => (0.05, 1.0, 300.0, 0.0, 1),
             Self::Split => (0.08, 0.95, 260.0, 80.0, 1),
             Self::Sparse => (0.03, 0.90, 420.0, 0.0, 1),
             Self::Unison => (0.04, 1.0, 240.0, 0.0, 1),
-            Self::Afterglow => (0.12, 0.80, 1100.0, 260.0, 1),
+            Self::Afterglow => (0.12, 0.80, 1100.0, 0.0, 2),
             Self::Full => (0.35, 1.0, 380.0, 60.0, 1),
         };
         Motion {
@@ -232,7 +243,6 @@ fn sample(
             0.47,
             0,
         ),
-        Scene::Sweep => (1.0, if count == 1 { 0.54 } else { x }, 0.60, 0),
         Scene::Split => (
             if count == 1 || upper == pulse.split_group {
                 1.0
@@ -254,12 +264,11 @@ fn sample(
             1,
         ),
         Scene::Unison => (1.0, 0.0, 0.35, 2),
-        Scene::Afterglow => (0.56, 1.0 - x, 0.67, 1),
         Scene::Full => {
             let stagger = if beat % 2 == 0 { x } else { 1.0 - x };
             (1.0, if count == 1 { 0.0 } else { stagger }, 0.74, 0)
         }
-        Scene::Calm => unreachable!(),
+        Scene::Calm | Scene::Sweep | Scene::Afterglow => unreachable!(),
     };
     // Leave a shared recovery interval before the next kick. A long nominal
     // chase fits into the beat without generating overlapping area pulses.
@@ -271,24 +280,8 @@ fn sample(
         pulse.duration - delay
     };
     let envelope = pulse_envelope(age, window, motion.decay_ms, release_at);
-    let tail = if scene == Scene::Afterglow && pulse.strength > 0.0 {
-        // Keep a quiet bed across kicks. The accent has its own recovery
-        // interval so the next kick remains legible over the wash.
-        span * 0.44
-            * pulse.strength
-            * (-(now.saturating_sub(pulse.start) as f32) / motion.decay_ms).exp()
-    } else {
-        0.0
-    };
-    let tail_swing = if scene == Scene::Afterglow {
-        span * 0.44 * (1.0 - (-pulse.duration / motion.decay_ms).exp())
-    } else {
-        0.0
-    };
     (
-        motion.min
-            + tail
-            + (span * amount * pulse.strength).min((contrast - tail_swing).max(0.0)) * envelope,
+        motion.min + (span * amount * pulse.strength).min(contrast) * envelope,
         slot,
     )
 }
@@ -405,6 +398,7 @@ fn full_handoff(rank: usize, count: usize, phase: f32, drive: f32) -> f32 {
 /// owns session authorization, hold IDs and cancellation on loss of focus.
 pub struct ShowEngine {
     lamps: Vec<Lamp>,
+    room_span: f32,
     palettes: [Palette; 8],
     color: Option<Palette>,
     scene: Scene,
@@ -427,8 +421,10 @@ impl ShowEngine {
         scene: Scene,
         palette_for: impl FnMut(Genre) -> Palette,
     ) -> Self {
+        let (lamps, room_span) = layout(outputs);
         Self {
-            lamps: layout(outputs),
+            lamps,
+            room_span,
             palettes: Scene::ALL.map(Scene::default_genre).map(palette_for),
             color: None,
             scene,
@@ -643,6 +639,9 @@ impl ShowEngine {
         let colors: [LinearRgb; 4] = std::array::from_fn(|i| linear(palette.slot(i)));
         let pulse = self.pulse.unwrap_or(IDLE_PULSE);
         let clock = self.clock_pulse.unwrap_or(IDLE_PULSE);
+        if matches!(self.scene, Scene::Sweep | Scene::Afterglow) {
+            return self.render_wave(colors, pulse, clock, now, policy);
+        }
         let chromatic_full =
             self.scene == Scene::Full && colors[1..].iter().any(|&rgb| rgb != colors[0]);
         if chromatic_full {
@@ -673,6 +672,59 @@ impl ShowEngine {
                     lamp_id: lamp.output.id.clone(),
                     channel_id,
                     rgb: colors[slot].map(|v| v * level),
+                });
+            }
+        }
+        LightFrame { channels }
+    }
+
+    fn render_wave(
+        &self,
+        colors: [LinearRgb; 4],
+        pulse: Pulse,
+        clock: Pulse,
+        now: u64,
+        policy: &SafetyPolicy,
+    ) -> LightFrame {
+        let afterglow = self.scene == Scene::Afterglow;
+        let motion = self.scene.motion();
+        let color = colors[usize::from(afterglow)];
+        let clock_age = now.saturating_sub(clock.start) as f32;
+        let head = wave::head(
+            clock.beat,
+            clock_age / clock.duration,
+            motion.period_beats,
+            self.room_span,
+            afterglow,
+            self.lamps.len() <= 3,
+        );
+        let positions: Vec<_> = self.lamps.iter().map(|lamp| lamp.room_x).collect();
+        let weights = wave::weights(&positions, head, if afterglow { 0.58 } else { 1.15 });
+        // Bound the complete wave and kick excursion, not just each control
+        // separately. An area's mean then also stays within this excursion.
+        let span = motion.max - motion.min;
+        let peak_luma = luminance(color) * policy.brightness_limit.clamp(0.0, 1.0);
+        let swing = span.min(0.098 / peak_luma.max(0.098));
+        let carry = if self.clock_pulse.is_some() {
+            (-(clock_age - clock.duration * 1.20).max(0.0) / motion.decay_ms).exp()
+        } else {
+            0.0
+        };
+        let kick_age = now.saturating_sub(pulse.start) as f32;
+        let kick = pulse_envelope(
+            kick_age,
+            pulse.duration,
+            motion.decay_ms,
+            if afterglow { 0.76 } else { 0.54 },
+        );
+        let drive = swing * (0.25 * carry + 0.75 * kick * pulse.strength);
+        let mut channels = Vec::new();
+        for (lamp, weight) in self.lamps.iter().zip(weights) {
+            for &channel_id in &lamp.output.channels {
+                channels.push(LightChannel {
+                    lamp_id: lamp.output.id.clone(),
+                    channel_id,
+                    rgb: color.map(|value| value * (motion.min + drive * weight)),
                 });
             }
         }
@@ -812,11 +864,11 @@ mod motion_tests {
         let planned = [
             (0.16, 0.42, 1400.0, 0.0, 4),
             (0.05, 1.00, 330.0, 0.0, 1),
-            (0.05, 1.00, 300.0, 380.0, 1),
+            (0.05, 1.00, 300.0, 0.0, 1),
             (0.08, 0.95, 260.0, 80.0, 1),
             (0.03, 0.90, 420.0, 0.0, 1),
             (0.04, 1.00, 240.0, 0.0, 1),
-            (0.12, 0.80, 1100.0, 260.0, 1),
+            (0.12, 0.80, 1100.0, 0.0, 2),
             (0.35, 1.00, 380.0, 60.0, 1),
         ];
         for (scene, (min, max, decay, chase, period)) in Scene::ALL.into_iter().zip(planned) {
