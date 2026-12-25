@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 mod governor;
 mod show;
+mod wave;
 
 pub use governor::OutputGovernor;
 pub use show::{scene_score, CueWhen, Scene, ShowEngine};

@@ -65,6 +65,84 @@ fn gray(levels: &[f32]) -> LightFrame {
     }
 }
 
+#[test]
+fn room_waves_keep_a_lit_head_in_ribbon_and_bulb_layouts() {
+    let placements = [
+        (0.50, 0.75, [0.10, 0.91, 0.36, 0.70]),
+        (0.00, 0.75, [0.88, 0.73, 0.69, 0.96]),
+        (0.65, 0.12, [0.20, 0.28, 0.65, 0.82]),
+    ];
+    let period = 60_000.0 / 128.0;
+    for (ribbon_x, ribbon_z, bulbs) in placements {
+        for count in 1..=4 {
+            let mut outputs = lamps(count + 1, false);
+            outputs[0].position = Some([ribbon_x, 0.0, ribbon_z]);
+            for (lamp, x) in outputs[1..].iter_mut().zip(bulbs) {
+                lamp.position = Some([x, 0.0, 0.65]);
+            }
+            let position = |channel: u8| outputs[usize::from(channel)].position.unwrap()[0];
+            for brightness_limit in [0.30, 1.0] {
+                let policy = SafetyPolicy {
+                    brightness_limit,
+                    ..SafetyPolicy::default()
+                };
+                for (scene, floor) in [(Scene::Sweep, 0.05), (Scene::Afterglow, 0.12)] {
+                    let mut show = ShowEngine::new(&outputs, scene, |_| white());
+                    let mut next = 0;
+                    for now in (0..(12.0 * period) as u64).step_by(17) {
+                        let due = (next as f32 * period).round() as u64;
+                        if now >= due {
+                            show.ingest(&update(due, 128.0, next % 4 == 0), now, &policy);
+                            next += 1;
+                        }
+                        let frame = show.tick(now, &policy, false);
+                        assert!(!frame.general_limited && !frame.red_limited);
+                        let mut active_x = Vec::new();
+                        let floor = floor * brightness_limit;
+                        for lamp in &frame.frame.channels {
+                            if lamp.rgb[0] - floor > 0.0001
+                                && !active_x.contains(&position(lamp.channel_id))
+                            {
+                                active_x.push(position(lamp.channel_id));
+                            }
+                            for same_x in frame.frame.channels.iter().filter(|other| {
+                                position(other.channel_id) == position(lamp.channel_id)
+                            }) {
+                                assert_eq!(lamp.rgb, same_x.rgb);
+                            }
+                        }
+                        assert!(
+                            (1..=2).contains(&active_x.len()),
+                            "{scene:?} {count} bulbs {now} ms"
+                        );
+                        if now == 0 {
+                            let end = if scene == Scene::Sweep {
+                                outputs
+                                    .iter()
+                                    .map(|lamp| lamp.position.unwrap()[0])
+                                    .fold(1.0, f32::min)
+                            } else {
+                                outputs
+                                    .iter()
+                                    .map(|lamp| lamp.position.unwrap()[0])
+                                    .fold(-1.0, f32::max)
+                            };
+                            assert_eq!(active_x, [end]);
+                        }
+                        let peak = frame
+                            .frame
+                            .channels
+                            .iter()
+                            .map(|lamp| lamp.rgb[0])
+                            .fold(0.0, f32::max);
+                        assert!(peak - floor >= 0.024, "wave disappeared between kicks");
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn mean_light(frame: &LightFrame) -> f32 {
     frame
         .channels
