@@ -142,6 +142,63 @@ fn measure(rate: u32, bpm: f64, complex: bool, ramp: f64, gain: f32) -> (f64, f6
 }
 
 #[test]
+fn a_mark_for_the_old_tempo_is_not_an_inferred_downbeat_for_a_new_song() {
+    let mut clock = AudioBeatClock::default();
+    let mut p = Pattern::new(48_000, 120., 32, false, 0.);
+    p.beat_times
+        .extend((0..32).map(|i| 16_100. + f64::from(i) * 60_000. / 140.));
+    while p.next_sample / 48 < 25_000 {
+        let (input, now) = p.next();
+        clock.feed(input, now);
+        if now == 12100 {
+            clock.control(BeatControl::MarkDownbeat, now).unwrap();
+            assert!(clock.snapshot(now).next_bar_ms.is_some());
+        }
+    }
+    let grid = clock.snapshot(25_000);
+    assert!((grid.bpm.unwrap() - 140.).abs() < 0.3);
+    assert!(grid.next_bar_ms.is_none());
+}
+
+#[test]
+fn downbeat_mark_survives_an_already_corrected_half_beat_switch() {
+    for bpm in [122., 128.] {
+        let mut p = Pattern::new(48_000, bpm, 72, false, 0.);
+        let period = 60_000. / bpm;
+        for t in &mut p.beat_times[32..] {
+            *t += period / 2.;
+        }
+        let mark = p.beat_times[44].round() as u64;
+        let mut clock = AudioBeatClock::default();
+        let mut marked = false;
+        let mut bars = Vec::new();
+        while p.next_sample / 48 < p.beat_times[66] as u64 {
+            let (input, now) = p.next();
+            if !marked && now >= mark {
+                clock.control(BeatControl::MarkDownbeat, now).unwrap();
+                marked = true;
+            }
+            let update = clock.feed(input, now);
+            if marked {
+                assert!(
+                    update.grid.next_bar_ms.is_some(),
+                    "lost bar at {bpm} BPM, {} ms after Y",
+                    now - mark
+                );
+                bars.extend(update.downbeats);
+            }
+        }
+        for beat in (48..=64).step_by(4) {
+            assert!(
+                bars.iter()
+                    .any(|&t| (t as f64 - p.beat_times[beat]).abs() < 30.),
+                "missing downbeat {beat} at {bpm} BPM"
+            );
+        }
+    }
+}
+
+#[test]
 fn abrupt_changes_relock_with_bass_hats_and_syncopation() {
     abrupt(25., 0.12);
 }

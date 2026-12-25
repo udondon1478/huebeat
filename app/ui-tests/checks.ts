@@ -37,6 +37,17 @@ export async function checkInteractions(mock: ReturnType<typeof mockTransport>) 
   pass('scene queued', mock.snapshot.pending_cue?.scene_id === 'floor_kick' && document.querySelectorAll('.queued').length === 1)
   mock.update({ pending_cue: { ...mock.snapshot.pending_cue!, due_ms: null } }); await wait(60)
   pass('unresolved bar cue explains Y', document.querySelector('.queued-label')?.textContent?.includes('1拍目で Y'))
+  const lockedGrid = mock.snapshot.grid
+  mock.update({ grid: { ...lockedGrid, sync: 'free', bpm: null, beat_in_bar: null, next_bar_ms: null, next_beat_ms: null, phase: null } })
+  await wait(500)
+  const hint = document.querySelector('.queued-label')?.textContent
+  pass('searching does not ask for Y', hint?.includes('拍を探索中') && !hint.includes('Y') && button('1拍目に合わせる Y').disabled)
+  const marks = () => mock.calls.filter(entry => entry.name === 'v1_live' && JSON.stringify(entry.args).includes('mark_downbeat')).length
+  const marksBeforeSearchKey = marks()
+  key('KeyY'); await wait(40)
+  pass('Y is ignored while searching', marks() === marksBeforeSearchKey)
+  mock.update({ grid: lockedGrid }); await wait(500)
+  pass('bar prompt returns when locked', document.querySelector('.queued-label')?.textContent?.includes('1拍目で Y'))
   key('Digit4'); await wait(40)
   pass('active scene cancels', mock.snapshot.pending_cue === null)
   key('Digit2'); await wait(40)

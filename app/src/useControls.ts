@@ -65,6 +65,7 @@ export function useControls(console: Console, performing: boolean, scenes: strin
       return
     }
     if (!session_id || state.state === 'starting' || state.state === 'stopping') return
+    if (command.kind === 'mark_downbeat' && (console.telemetry?.grid ?? state.grid).sync === 'free') return
     switch (command.kind) {
       case 'scene':
         if (scenes[command.slot]) void run('v1_live', { session_id, action: cueAction(state, scenes[command.slot], mode, command.immediate) })

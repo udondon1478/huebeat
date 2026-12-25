@@ -361,8 +361,21 @@ impl AudioBeatClock {
         self.matched.clear();
         self.detected = Some(next);
         if self.manual.is_none() {
-            // A downbeat or phase correction for the old song is no longer valid.
-            self.bar_index = None;
+            // Y may have already aligned the audible beat with this song.
+            // Compare at the latest attack, not at a potentially distant
+            // mark. Latency compensation applies equally to both lattices.
+            self.bar_index = self.bar_index.and_then(|bar| {
+                let corrected = Lattice {
+                    anchor: old.anchor + self.nudge,
+                    period: old.period / self.scale,
+                };
+                let at = times[SWITCH_EVENTS - 1];
+                let i = corrected.index(at).round();
+                let j = next.index(at).round();
+                let aligned = (corrected.period / next.period - 1.).abs() < 0.012
+                    && (corrected.time(i) - next.time(j)).abs() <= 45.;
+                aligned.then(|| j - (i - bar).rem_euclid(4.))
+            });
             self.nudge = 0.0;
             self.scale = 1.0;
         }

@@ -78,7 +78,11 @@ export function Performance({ console, controls, side, motion, sceneIds, colors,
     : s.hold?.kind === 'white' ? '白を保持中'
     : s.freeze ? 'フリーズ中' : active?.name ?? '演奏'
   const waitingForBar = s?.pending_cue?.when === 'bar' && s.pending_cue.due_ms === null
-  const candidate = pending ? '予約 ' + pending.name + (waitingForBar ? ' · 1拍目で Y を押してください' : s?.pending_cue?.due_ms === null ? ' · 位相待ち' : '') : undefined
+  const searching = !grid || grid.sync === 'free'
+  const cueHint = waitingForBar
+    ? searching ? ' · 拍を探索中' : ' · 1拍目で Y を押してください'
+    : s?.pending_cue?.due_ms === null ? ' · 位相待ち' : ''
+  const candidate = pending ? '予約 ' + pending.name + cueHint : undefined
   const nextPalette = console.palettes.find(palette => palette.id === (s?.color.kind === 'scene' ? pending?.palette_id : s?.palette_id))
 
   return <main className="performance">
@@ -127,7 +131,7 @@ export function Performance({ console, controls, side, motion, sceneIds, colors,
             : <div className="beat-label">{grid?.sync === 'locked' ? (grid.beat_in_bar ? '拍に追従中' : '小節位置が未確定') : grid?.sync === 'holding' ? '拍を保持中' : '拍を探索中'}</div>}
           <div className="beat-actions">
             <button disabled={disabled} onClick={() => controls.dispatch({ kind: 'tap' })}>タップ <kbd>T</kbd></button>
-            <button disabled={disabled} onClick={() => controls.dispatch({ kind: 'mark_downbeat' })}>1拍目に合わせる <kbd>Y</kbd></button>
+            <button disabled={disabled || searching} onClick={() => controls.dispatch({ kind: 'mark_downbeat' })}>1拍目に合わせる <kbd>Y</kbd></button>
             <button onClick={() => controls.dispatch({ kind: 'switch_mode' })}>切替は{controls.mode === 'bar' ? '次の小節' : 'すぐ'} <kbd>U</kbd></button>
             <button disabled={disabled || !manual} onClick={() => controls.dispatch({ kind: 'auto_tempo' })}>自動に戻す <kbd>I</kbd></button>
           </div>
