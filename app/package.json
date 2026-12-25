@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",
+    "test:ipc": "node scripts/check-ipc.mjs",
     "release": "tauri build --bundles nsis"
   },
   "dependencies": {

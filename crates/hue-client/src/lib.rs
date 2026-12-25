@@ -297,3 +297,4 @@ impl HueClient {
         Ok(())
     }
 }
+pub mod credentials;

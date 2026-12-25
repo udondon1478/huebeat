@@ -135,6 +135,7 @@ dependencies = [
  "toml 0.8.2",
  "tracing",
  "tracing-subscriber",
+ "windows",
 ]
 
 [[package]]
@@ -742,6 +743,10 @@ name = "const-oid"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
+
+[[package]]
+name = "control-input"
+version = "0.1.0"
 
 [[package]]
 name = "cookie"
@@ -2037,6 +2042,7 @@ dependencies = [
  "thiserror 2.0.19",
  "tokio",
  "tracing",
+ "windows",
 ]
 
 [[package]]

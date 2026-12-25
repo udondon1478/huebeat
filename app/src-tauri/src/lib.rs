@@ -1,5 +1,9 @@
 mod config;
 mod engine;
+#[allow(dead_code)]
+mod ipc;
+#[allow(dead_code)]
+mod settings;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -354,5 +358,3 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
-#[allow(dead_code)]
-mod ipc;
