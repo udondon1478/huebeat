@@ -45,10 +45,31 @@ pub async fn v1_start(app: AppHandle, args: Value) -> StartResult {
 
 #[tauri::command]
 pub async fn v1_stop(app: AppHandle, args: Value) -> StopResult {
-    match decode::<StopArgs>("v1_stop", args) {
+    match decode_stop(args) {
         Ok(_) => WireResult::success(app.state::<Session>().stop().await),
         Err(error) => WireResult::failure(error),
     }
+}
+
+fn decode_stop(mut args: Value) -> Result<StopArgs, Fault> {
+    // A session ID added by an older caller cannot prevent emergency stop.
+    if let Some(fields) = args.as_object_mut() {
+        if fields
+            .get("session_id")
+            .is_some_and(|id| id.is_string() || id.is_null())
+        {
+            fields.remove("session_id");
+        }
+    }
+    decode("v1_stop", args)
+}
+
+#[cfg(test)]
+#[test]
+fn stop_accepts_a_stale_session_id() {
+    assert!(decode_stop(serde_json::json!({"session_id": "old"})).is_ok());
+    assert!(decode_stop(serde_json::json!({"session_id": null})).is_ok());
+    assert!(decode_stop(serde_json::json!({"session_id": false})).is_err());
 }
 
 #[tauri::command]
@@ -61,9 +82,43 @@ pub fn v1_live(session: State<'_, Session>, args: Value) -> LiveResult {
     reply(decode("v1_live", args).and_then(|args| session.live(args)))
 }
 
+pub(crate) fn validate_settings(args: &Value) -> bool {
+    super::validate::args("v1_update_settings", args)
+}
+
 #[tauri::command]
-pub fn v1_get_settings(args: Value) -> GetSettingsResult {
-    reply(decode::<GetSettingsArgs>("v1_get_settings", args).map(|_| settings::defaults()))
+pub fn v1_get_settings(
+    store: State<'_, std::sync::Mutex<settings::Store>>,
+    args: Value,
+) -> GetSettingsResult {
+    reply(decode::<GetSettingsArgs>("v1_get_settings", args).map(|_| store.lock().unwrap().state()))
+}
+
+#[tauri::command]
+pub fn v1_update_settings(
+    session: State<'_, Session>,
+    store: State<'_, std::sync::Mutex<settings::Store>>,
+    app: AppHandle,
+    args: Value,
+) -> UpdateSettingsResult {
+    reply(decode("v1_update_settings", args).and_then(|args| {
+        let mut store = store.lock().unwrap();
+        let result = store.update(args);
+        let state = store.state();
+        session.apply_settings(&state);
+        crate::platform::update_hotkey(&app, &state.settings.keyboard);
+        if let Err(error) = &result {
+            session.report_fault(error.clone());
+        }
+        result
+    }))
+}
+
+#[tauri::command]
+pub async fn v1_test_pattern(app: AppHandle, args: Value) -> TestPatternResult {
+    reply(
+        decode("v1_test_pattern", args).and_then(|args| app.state::<Session>().test_pattern(args)),
+    )
 }
 
 macro_rules! with_no_devices {
@@ -81,8 +136,27 @@ with_no_devices!(
     ListSavedBridgesArgs,
     ListSavedBridgesResult
 );
-with_no_devices!(v1_list_scenes, ListScenesArgs, ListScenesResult);
-with_no_devices!(v1_list_palettes, ListPalettesArgs, ListPalettesResult);
+#[tauri::command]
+pub fn v1_list_scenes(
+    store: State<'_, std::sync::Mutex<settings::Store>>,
+    args: Value,
+) -> ListScenesResult {
+    reply(
+        decode::<ListScenesArgs>("v1_list_scenes", args)
+            .map(|_| store.lock().unwrap().state().settings.show.scenes),
+    )
+}
+
+#[tauri::command]
+pub fn v1_list_palettes(
+    store: State<'_, std::sync::Mutex<settings::Store>>,
+    args: Value,
+) -> ListPalettesResult {
+    reply(
+        decode::<ListPalettesArgs>("v1_list_palettes", args)
+            .map(|_| store.lock().unwrap().state().settings.show.palettes),
+    )
+}
 
 macro_rules! unsupported {
     ($command:ident, $args:ty, $result:ty) => {
@@ -120,9 +194,13 @@ unsupported!(
 unsupported!(v1_check_bridge, CheckBridgeArgs, CheckBridgeResult);
 unsupported!(v1_forget_bridge, ForgetBridgeArgs, ForgetBridgeResult);
 unsupported!(v1_list_areas, ListAreasArgs, ListAreasResult);
-unsupported!(v1_test_pattern, TestPatternArgs, TestPatternResult);
-unsupported!(v1_restore, RestoreArgs, RestoreResult);
-unsupported!(v1_update_settings, UpdateSettingsArgs, UpdateSettingsResult);
+#[tauri::command]
+pub async fn v1_restore(app: AppHandle, args: Value) -> RestoreResult {
+    match decode("v1_restore", args) {
+        Ok(args) => reply(app.state::<Session>().restore(args).await),
+        Err(error) => WireResult::failure(error),
+    }
+}
 unsupported!(v1_scene_previews, ScenePreviewsArgs, ScenePreviewsResult);
 unsupported!(
     v1_list_midi_inputs,
