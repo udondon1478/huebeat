@@ -304,6 +304,18 @@ async fn recovery_boundaries_with_manual_clock() {
         assert_eq!(state.snapshot.state, SessionState::Degraded);
         assert!(!state.snapshot.armed);
         drop(state);
+        assert_eq!(
+            session
+                .snapshot()
+                .recovery
+                .as_ref()
+                .and_then(|value| value.deadline_ms.as_u64()),
+            if elapsed <= 30_000 {
+                Some(30_000)
+            } else {
+                None
+            }
+        );
         if blackout {
             session
                 .blackout(BlackoutArgs {
@@ -311,10 +323,12 @@ async fn recovery_boundaries_with_manual_clock() {
                     session_id: Some("old".into()),
                 })
                 .unwrap();
+            assert!(session.snapshot().recovery.is_none());
         }
         let mut state = session.state.lock().unwrap();
         session.observe(&mut state, AudioState::Signal, OutputState::Ready, None);
         assert_eq!(state.snapshot.state, expected);
+        assert!(state.snapshot.recovery.is_none());
         assert_eq!(state.snapshot.armed, expected == SessionState::Running);
         if state.snapshot.armed {
             assert_eq!(state.fade_from_ms, elapsed);

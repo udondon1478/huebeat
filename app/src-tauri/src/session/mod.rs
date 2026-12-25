@@ -325,8 +325,11 @@ impl Session {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        let mut snapshot = self.state.lock().unwrap().snapshot.clone();
-        snapshot.t_ms = self.clock.now_ms().into();
+        let state = self.state.lock().unwrap();
+        let mut snapshot = state.snapshot.clone();
+        let now = self.clock.now_ms();
+        snapshot.t_ms = now.into();
+        snapshot.recovery = recovery(&state, now);
         snapshot
     }
 
@@ -724,12 +727,22 @@ impl Session {
                 hold_id,
                 phase,
             } => self.white(&mut state, hold_id, phase)?,
-            _ => {
+            LiveAction::Hold {
+                effect: HoldKind::Strobe,
+                ..
+            } => {
                 return Err(fault(
                     FaultCode::Unsupported,
                     FaultSource::Session,
-                    "Action unavailable in the mock session",
+                    "Strobe is reserved for a later release",
                 ))
+            }
+            LiveAction::Rearm | LiveAction::Cue { .. } | LiveAction::Color { .. } => {
+                return Err(fault(
+                    FaultCode::Busy,
+                    FaultSource::Session,
+                    "The current session state prevents this action",
+                ));
             }
         }
         Ok(self.publish(&mut state))
