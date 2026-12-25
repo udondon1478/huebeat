@@ -1,6 +1,18 @@
 //! Persistent app configuration (TOML in the Tauri app-config dir).
 
 use std::path::PathBuf;
+use std::sync::Mutex;
+
+static LEGACY_WRITER: Mutex<()> = Mutex::new(());
+
+pub(crate) fn replace_after_migration(
+    path: &std::path::Path,
+    original: &[u8],
+    replacement: &[u8],
+) -> std::io::Result<()> {
+    let _writer = LEGACY_WRITER.lock().unwrap();
+    hue_client::credentials::replace_legacy_settings(path, original, replacement)
+}
 
 use effects::EffectSettings;
 use hue_client::PairedBridge;
@@ -39,19 +51,6 @@ impl Default for AnalyzerSettings {
     }
 }
 
-impl AnalyzerSettings {
-    pub fn to_analyzer_config(&self) -> analysis::AnalyzerConfig {
-        analysis::AnalyzerConfig {
-            bands: Default::default(),
-            sensitivity: self.sensitivity,
-            min_interval_ms: self.min_interval_ms,
-            low_only: self.low_only,
-            threshold_mode: self.threshold_mode,
-            manual_threshold: self.manual_threshold,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AppConfig {
     pub bridge: Option<PairedBridge>,
@@ -75,22 +74,4 @@ pub fn config_path(app_config_dir: &std::path::Path) -> PathBuf {
 
 pub fn palettes_path(app_config_dir: &std::path::Path) -> PathBuf {
     app_config_dir.join("palettes.toml")
-}
-
-pub fn load(app_config_dir: &std::path::Path) -> AppConfig {
-    let path = config_path(app_config_dir);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => toml::from_str(&text).unwrap_or_else(|e| {
-            tracing::warn!("config parse error, using defaults: {e}");
-            AppConfig::default()
-        }),
-        Err(_) => AppConfig::default(),
-    }
-}
-
-pub fn save(app_config_dir: &std::path::Path, config: &AppConfig) -> std::io::Result<()> {
-    std::fs::create_dir_all(app_config_dir)?;
-    let text = toml::to_string_pretty(config)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    std::fs::write(config_path(app_config_dir), text)
 }

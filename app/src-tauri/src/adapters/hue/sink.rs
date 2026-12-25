@@ -1,0 +1,392 @@
+use std::{future::Future, sync::Arc, time::Duration};
+
+use core_types::{
+    LightFrame, LightSink, Operation, OutputLamp, OutputRecovery, OutputTarget, PortFuture,
+    SinkHealth, Submission,
+};
+use hue_client::{AreaMonitor, StreamHealth};
+use hue_stream::HueStreamer;
+use tokio::{sync::watch, task::JoinHandle, time};
+
+use super::*;
+
+pub struct HueSink {
+    service: Arc<Service>,
+    bridge_id: Id,
+    area_id: Id,
+    connected: Option<Connection>,
+    streamer: Option<HueStreamer>,
+    monitor: Option<(JoinHandle<()>, watch::Receiver<SinkHealth>)>,
+    lease_lock: Option<fs::File>,
+}
+
+struct Connection {
+    entry: Entry,
+    clip: Arc<HueClient>,
+    credentials: Credentials,
+    owner: Id,
+    lease: AreaLease,
+    lamps: Vec<OutputLamp>,
+}
+
+impl HueSink {
+    pub fn new(service: Arc<Service>, bridge_id: Id, area_id: Id) -> Self {
+        Self {
+            service,
+            bridge_id,
+            area_id,
+            connected: None,
+            streamer: None,
+            monitor: None,
+            lease_lock: None,
+        }
+    }
+
+    async fn prepare_inner(&mut self, target: &OutputTarget) -> Result<Vec<OutputLamp>, PortError> {
+        if !self.matches(target) {
+            return Err(port_error("Output target changed"));
+        }
+        self.lease_lock = Some(self.service.lease_lock().map_err(port_fault)?);
+        let (entry, clip, credentials) =
+            self.service.client(&self.bridge_id).map_err(port_fault)?;
+        let trust = entry.trust().map_err(port_fault)?;
+        let observed = pin::probe(trust.endpoint).await.map_err(|_| {
+            port_fault(failure(
+                FaultCode::BridgeUnavailable,
+                "The bridge certificate could not be checked",
+            ))
+        })?;
+        if observed != trust.fingerprint {
+            return Err(port_fault(failure(
+                FaultCode::TrustChanged,
+                "The bridge certificate changed",
+            )));
+        }
+        if self.service.read_journal().map_err(port_fault)?.is_some() {
+            return Err(port_error("Previous restoration is unresolved"));
+        }
+        match clip
+            .status(&self.area_id)
+            .await
+            .map_err(|error| port_fault(wire_error(error)))?
+        {
+            AreaStatus::Inactive => {}
+            AreaStatus::Missing => {
+                return Err(port_fault(failure(
+                    FaultCode::AreaMissing,
+                    "The selected area was not found",
+                )))
+            }
+            AreaStatus::Active { .. } => {
+                return Err(port_fault(failure(
+                    FaultCode::AreaBusy,
+                    "The selected area is occupied",
+                )))
+            }
+        }
+        let lamps = clip
+            .area_lamps(&self.area_id)
+            .await
+            .map(output_lamps)
+            .map_err(|error| port_fault(wire_error(error)))?;
+        let owner = clip
+            .application_id()
+            .await
+            .map_err(|error| port_fault(wire_error(error)))?;
+        let lease = AreaLease::new(self.area_id.clone(), owner.clone())
+            .map_err(|_| port_error("Invalid output lease"))?;
+        let connected = self.connected.insert(Connection {
+            entry,
+            clip: Arc::new(clip),
+            credentials,
+            owner,
+            lease,
+            lamps: lamps.clone(),
+        });
+        let transition = ConfirmTransition::new(&connected.clip, &connected.owner);
+        connected
+            .lease
+            .start_with_checkpoint(&transition, |journal| {
+                self.service
+                    .checkpoint(&connected.entry, &self.area_id, &connected.owner, journal)
+            })
+            .await
+            .map_err(|error| port_fault(wire_error(error)))?;
+        self.open_stream().await?;
+        Ok(lamps)
+    }
+
+    fn matches(&self, target: &OutputTarget) -> bool {
+        matches!(target, OutputTarget::Hue { bridge_id, area_id } if bridge_id == &self.bridge_id && area_id == &self.area_id)
+    }
+
+    async fn open_stream(&mut self) -> Result<(), PortError> {
+        let connection = self
+            .connected
+            .as_ref()
+            .ok_or_else(|| port_error("Bridge connection is missing"))?;
+        let endpoint = SocketAddr::new(connection.entry.endpoint.ip(), self.service.dtls_port);
+        let streamer = HueStreamer::connect_endpoint(
+            endpoint,
+            &connection.owner,
+            &connection.credentials.client_key,
+            &self.area_id,
+        )
+        .await
+        .map_err(|_| port_error("Entertainment stream could not connect"))?;
+        let mut monitor = connection
+            .lease
+            .monitor()
+            .ok_or_else(|| port_error("Area ownership is unconfirmed"))?;
+        let clip = connection.clip.clone();
+        let (report, health) = watch::channel(SinkHealth::Ready);
+        let closed = streamer.transport_closed();
+        let task = tokio::spawn(async move {
+            tokio::pin!(closed);
+            let mut ticks = time::interval_at(
+                time::Instant::now() + AreaMonitor::INTERVAL,
+                AreaMonitor::INTERVAL,
+            );
+            ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = &mut closed => {
+                        report.send_replace(SinkHealth::Lost);
+                        return;
+                    }
+                    status = async {
+                        ticks.tick().await;
+                        monitor.poll(&*clip).await
+                    } => {
+                        if status == StreamHealth::Lost {
+                            report.send_replace(SinkHealth::Lost);
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        self.streamer = Some(streamer);
+        self.monitor = Some((task, health));
+        Ok(())
+    }
+
+    async fn close_stream(&mut self) {
+        if let Some((monitor, _)) = self.monitor.take() {
+            monitor.abort();
+            let _ = monitor.await;
+        }
+        if let Some(streamer) = self.streamer.take() {
+            let _ = time::timeout(Duration::from_millis(250), streamer.close()).await;
+        }
+    }
+
+    async fn recover_inner(&mut self, target: &OutputTarget) -> Result<OutputRecovery, PortError> {
+        if !self.matches(target) {
+            return Ok(OutputRecovery::TargetChanged);
+        }
+        self.close_stream().await;
+        let Some(connection) = &mut self.connected else {
+            return Ok(OutputRecovery::Waiting);
+        };
+        let approved = connection.entry.trust().map_err(port_fault)?;
+        if self
+            .service
+            .entry(&self.bridge_id)
+            .map_err(port_fault)?
+            .fingerprint
+            != connection.entry.fingerprint
+        {
+            return Ok(OutputRecovery::TargetChanged);
+        }
+        match pin::probe(approved.endpoint).await {
+            Ok(fingerprint) if fingerprint != approved.fingerprint => {
+                return Ok(OutputRecovery::TargetChanged)
+            }
+            Err(_) => return Ok(OutputRecovery::Waiting),
+            Ok(_) => {}
+        }
+        match connection.clip.status(&self.area_id).await {
+            Ok(AreaStatus::Missing) => return Ok(OutputRecovery::TargetChanged),
+            Ok(AreaStatus::Active { owner })
+                if owner.as_deref() != Some(connection.owner.as_str()) =>
+            {
+                return Ok(OutputRecovery::Occupied)
+            }
+            Err(_) => return Ok(OutputRecovery::Waiting),
+            _ => {}
+        }
+        let lamps = connection
+            .clip
+            .area_lamps(&self.area_id)
+            .await
+            .map(output_lamps)
+            .map_err(|_| port_error("Area membership could not be checked"))?;
+        if lamps.len() != connection.lamps.len()
+            || lamps
+                .iter()
+                .zip(&connection.lamps)
+                .any(|(new, previous)| new.id != previous.id || new.channels != previous.channels)
+        {
+            return Ok(OutputRecovery::TargetChanged);
+        }
+        let transition = ConfirmTransition::new(&connection.clip, &connection.owner);
+        match connection
+            .lease
+            .restart_for_recovery(&transition, |journal| {
+                self.service.checkpoint(
+                    &connection.entry,
+                    &self.area_id,
+                    &connection.owner,
+                    journal,
+                )
+            })
+            .await
+            .map_err(|_| port_error("Area recovery is unresolved"))?
+        {
+            AreaStatus::Active { owner: Some(owner) } if owner == connection.owner => {
+                self.open_stream().await?;
+                self.connected.as_mut().unwrap().lease.finish_recovery();
+                Ok(OutputRecovery::SameTarget)
+            }
+            AreaStatus::Active { .. } => Ok(OutputRecovery::Occupied),
+            AreaStatus::Missing => Ok(OutputRecovery::TargetChanged),
+            AreaStatus::Inactive => Ok(OutputRecovery::Waiting),
+        }
+    }
+}
+
+impl Drop for HueSink {
+    fn drop(&mut self) {
+        if let Some((monitor, _)) = self.monitor.take() {
+            monitor.abort();
+        }
+    }
+}
+
+impl LightSink for HueSink {
+    fn prepare<'a>(
+        &'a mut self,
+        target: &'a OutputTarget,
+        operation: &'a Operation,
+    ) -> PortFuture<'a, Vec<OutputLamp>> {
+        let clock = self.service.clock.clone();
+        Box::pin(bounded(clock, operation, self.prepare_inner(target)))
+    }
+
+    fn submit<'a>(
+        &'a mut self,
+        frame: &'a LightFrame,
+        operation: &'a Operation,
+    ) -> PortFuture<'a, Submission> {
+        self.submit_at(frame, self.service.clock.now_ms(), false, operation)
+    }
+
+    fn can_submit(&self, now_ms: u64) -> bool {
+        self.streamer
+            .as_ref()
+            .is_some_and(|stream| stream.can_submit(now_ms))
+    }
+
+    fn submit_at<'a>(
+        &'a mut self,
+        frame: &'a LightFrame,
+        now: u64,
+        forced_black: bool,
+        operation: &'a Operation,
+    ) -> PortFuture<'a, Submission> {
+        Box::pin(async move {
+            let clock = self.service.clock.clone();
+            if !forced_black
+                && self
+                    .monitor
+                    .as_ref()
+                    .is_none_or(|(_, health)| *health.borrow() != SinkHealth::Ready)
+            {
+                return Err(port_error("Area stream is unavailable"));
+            }
+            let stream = self
+                .streamer
+                .as_mut()
+                .ok_or_else(|| port_error("Area stream is unavailable"))?;
+            let result = bounded(clock, operation, async {
+                let result = if forced_black {
+                    stream.submit_forced_black(frame, now).await
+                } else {
+                    stream.submit(frame, now).await
+                };
+                result.map_err(|_| port_error("Entertainment send failed"))
+            })
+            .await;
+            if result.is_err() && !forced_black && !operation.cancellation.is_cancelled() {
+                self.close_stream().await;
+            }
+            result
+        })
+    }
+
+    fn health<'a>(&'a mut self, _: &'a Operation) -> PortFuture<'a, SinkHealth> {
+        Box::pin(async {
+            Ok(self
+                .monitor
+                .as_ref()
+                .map_or(SinkHealth::Lost, |(_, rx)| *rx.borrow()))
+        })
+    }
+
+    fn recover<'a>(
+        &'a mut self,
+        target: &'a OutputTarget,
+        operation: &'a Operation,
+    ) -> PortFuture<'a, OutputRecovery> {
+        let clock = self.service.clock.clone();
+        Box::pin(async move {
+            let result = bounded(clock, operation, self.recover_inner(target)).await;
+            tracing::debug!(result = ?result, "Hue stream recovery attempt");
+            result
+        })
+    }
+
+    fn stop_restore<'a>(
+        &'a mut self,
+        operation: &'a Operation,
+    ) -> PortFuture<'a, Vec<RestoreFailure>> {
+        Box::pin(async move {
+            self.close_stream().await;
+            let Some(connection) = &mut self.connected else {
+                return Ok(Vec::new());
+            };
+            self.service
+                .cleanup(
+                    &mut connection.lease,
+                    &connection.clip,
+                    &connection.entry,
+                    &self.area_id,
+                    &connection.owner,
+                    operation,
+                )
+                .await
+        })
+    }
+}
+
+async fn bounded<T>(
+    clock: Arc<dyn Clock>,
+    operation: &Operation,
+    future: impl Future<Output = Result<T, PortError>>,
+) -> Result<T, PortError> {
+    if operation.is_finished(clock.now_ms()) {
+        return Err(port_error("Operation cancelled or expired"));
+    }
+    let remaining = Duration::from_millis(operation.deadline_ms.saturating_sub(clock.now_ms()));
+    let cancelled = async {
+        while !operation.cancellation.is_cancelled() {
+            time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = cancelled => Err(port_error("Operation cancelled")),
+        result = time::timeout(remaining, future) => result.map_err(|_| port_error("Operation expired"))?,
+    }
+}

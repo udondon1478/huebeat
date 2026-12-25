@@ -5,8 +5,15 @@
 //! reacts to (kick at the floor, hats at the ceiling) and a left-to-right
 //! chase offset within a band group.
 
-use core_types::{Band, BandBeatEvent, Color, LightFrame, Palette};
+use core_types::{Band, BandBeatEvent, Color, LegacyLightFrame, Palette};
 use serde::{Deserialize, Serialize};
+
+mod governor;
+mod show;
+mod wave;
+
+pub use governor::OutputGovernor;
+pub use show::{scene_score, CueWhen, Scene, ShowEngine};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -80,7 +87,7 @@ pub struct EffectSettings {
     /// 0 disables the chase.
     #[serde(default = "default_chase_ms")]
     pub chase_ms: f32,
-    /// Extra white flicker on very strong hits (Auto/Strobe modes).
+    /// Legacy setting retained for config and IPC compatibility.
     pub strobe_on_peaks: bool,
 }
 
@@ -97,7 +104,7 @@ impl Default for EffectSettings {
             assignment: default_assignment(),
             channel_bands: Vec::new(),
             chase_ms: default_chase_ms(),
-            strobe_on_peaks: true,
+            strobe_on_peaks: false,
         }
     }
 }
@@ -109,7 +116,6 @@ struct ChannelState {
     color: Color,
     target: Color,
     brightness: f32,
-    strobe_until_ms: f64,
 }
 
 /// A beat flash scheduled in the future (chase stagger).
@@ -118,7 +124,6 @@ struct PendingFlash {
     channel: usize,
     color: Color,
     peak: f32,
-    strobe: bool,
 }
 
 pub struct EffectEngine {
@@ -129,8 +134,7 @@ pub struct EffectEngine {
     intensity: f32,
     panic: Option<Panic>,
     clock_ms: f64,
-    strobe_phase: bool,
-    frozen: Option<LightFrame>,
+    frozen: Option<LegacyLightFrame>,
 }
 
 /// Height-based band routing: rank channels by z and spread them across the
@@ -218,7 +222,6 @@ impl EffectEngine {
                     color: base,
                     target: base,
                     brightness: settings.brightness_min,
-                    strobe_until_ms: 0.0,
                 })
                 .collect(),
             settings,
@@ -227,7 +230,6 @@ impl EffectEngine {
             intensity: 0.0,
             panic: None,
             clock_ms: 0.0,
-            strobe_phase: false,
             frozen: None,
         }
     }
@@ -263,10 +265,6 @@ impl EffectEngine {
         let color = self.palette.slot(s.band_slots[beat.band.index()]);
         let peak = s.brightness_min
             + (s.brightness_max - s.brightness_min) * beat.strength.clamp(0.2, 1.0);
-        let strobe = s.strobe_on_peaks
-            && beat.strength > 0.9
-            && (s.mode == EffectMode::Strobe
-                || (s.mode == EffectMode::Auto && self.intensity > 0.75));
         let prob = s.per_light_probability;
         let chase_ms = s.chase_ms.max(0.0) as f64;
 
@@ -285,51 +283,46 @@ impl EffectEngine {
                 0.0
             };
             if delay <= 0.0 {
-                self.apply_flash(idx, color, peak, strobe);
+                self.apply_flash(idx, color, peak);
             } else {
                 self.pending.push(PendingFlash {
                     due_ms: self.clock_ms + delay,
                     channel: idx,
                     color,
                     peak,
-                    strobe,
                 });
             }
         }
     }
 
-    fn apply_flash(&mut self, idx: usize, color: Color, peak: f32, strobe: bool) {
-        let strobe_until = self.clock_ms + 120.0;
+    fn apply_flash(&mut self, idx: usize, color: Color, peak: f32) {
         let ch = &mut self.channels[idx];
         ch.target = color;
         ch.brightness = ch.brightness.max(peak);
-        if strobe {
-            ch.strobe_until_ms = strobe_until;
-        }
     }
 
     /// Advance time and produce the next frame; call at the stream rate.
-    pub fn tick(&mut self, dt_ms: f64) -> LightFrame {
+    pub fn tick(&mut self, dt_ms: f64) -> LegacyLightFrame {
         self.clock_ms += dt_ms;
 
         // Fire chase flashes that have come due.
         let mut due = Vec::new();
         self.pending.retain(|p| {
             if p.due_ms <= self.clock_ms {
-                due.push((p.channel, p.color, p.peak, p.strobe));
+                due.push((p.channel, p.color, p.peak));
                 false
             } else {
                 true
             }
         });
-        for (idx, color, peak, strobe) in due {
-            self.apply_flash(idx, color, peak, strobe);
+        for (idx, color, peak) in due {
+            self.apply_flash(idx, color, peak);
         }
 
         if let Some(p) = self.panic {
             match p {
                 Panic::Blackout => {
-                    return LightFrame {
+                    return LegacyLightFrame {
                         channels: self
                             .channels
                             .iter()
@@ -338,7 +331,7 @@ impl EffectEngine {
                     }
                 }
                 Panic::WhiteFlash => {
-                    return LightFrame {
+                    return LegacyLightFrame {
                         channels: self
                             .channels
                             .iter()
@@ -354,7 +347,6 @@ impl EffectEngine {
             }
         }
 
-        self.strobe_phase = !self.strobe_phase;
         let s = &self.settings;
         let floor = s.brightness_min
             + (s.brightness_max - s.brightness_min) * 0.25 * self.intensity;
@@ -368,23 +360,12 @@ impl EffectEngine {
         self.render()
     }
 
-    fn render(&self) -> LightFrame {
-        LightFrame {
+    fn render(&self) -> LegacyLightFrame {
+        LegacyLightFrame {
             channels: self
                 .channels
                 .iter()
-                .map(|ch| {
-                    let mut b = ch.brightness.clamp(0.0, 1.0);
-                    let mut color = ch.color;
-                    if self.clock_ms < ch.strobe_until_ms {
-                        if self.strobe_phase {
-                            color = Color::new(255, 255, 255);
-                        } else {
-                            b = 0.0;
-                        }
-                    }
-                    (ch.info.id, color.scaled(b))
-                })
+                .map(|ch| (ch.info.id, ch.color.scaled(ch.brightness.clamp(0.0, 1.0))))
                 .collect(),
         }
     }
@@ -419,7 +400,7 @@ mod tests {
         }
     }
 
-    fn color_of(frame: &LightFrame, id: u8) -> Color {
+    fn color_of(frame: &LegacyLightFrame, id: u8) -> Color {
         frame.channels.iter().find(|(cid, _)| *cid == id).unwrap().1
     }
 
@@ -490,6 +471,39 @@ mod tests {
         let f = e.tick(20.0);
         assert!(color_of(&f, 0).r > 100);
         assert!(color_of(&f, 1).r < 60);
+    }
+
+    #[test]
+    fn peak_remains_a_colored_pulse_with_legacy_strobe_settings() {
+        assert!(!EffectSettings::default().strobe_on_peaks);
+        for (mode, strobe_on_peaks) in [
+            (EffectMode::Auto, false),
+            (EffectMode::Auto, true),
+            (EffectMode::Strobe, true),
+        ] {
+            let mut engine = EffectEngine::new(
+                &[ch(0, 0.0, 0.0)],
+                palette(),
+                EffectSettings {
+                    mode,
+                    strobe_on_peaks,
+                    assignment: BandAssignment::All,
+                    ..no_chase_settings()
+                },
+            );
+            engine.set_intensity(1.0);
+            engine.on_beat(&beat(Band::Low));
+
+            let mut previous = color_of(&engine.tick(20.0), 0);
+            assert!(previous.r > 100);
+            assert_eq!((previous.g, previous.b), (0, 0));
+            for _ in 0..5 {
+                let current = color_of(&engine.tick(20.0), 0);
+                assert_eq!((current.g, current.b), (0, 0));
+                assert!(current.r > 0 && current.r < previous.r);
+                previous = current;
+            }
+        }
     }
 
     #[test]

@@ -126,15 +126,21 @@ dependencies = [
  "hue-stream",
  "osc-io",
  "palette",
+ "rcgen",
+ "rustls",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-opener",
  "tokio",
+ "tokio-rustls",
  "toml 0.8.2",
  "tracing",
  "tracing-subscriber",
+ "webrtc-dtls",
+ "webrtc-util",
+ "windows",
 ]
 
 [[package]]
@@ -742,6 +748,10 @@ name = "const-oid"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
+
+[[package]]
+name = "control-input"
+version = "0.1.0"
 
 [[package]]
 name = "cookie"
@@ -2031,12 +2041,17 @@ name = "hue-client"
 version = "0.1.0"
 dependencies = [
  "mdns-sd",
+ "rcgen",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.19",
  "tokio",
+ "tokio-rustls",
  "tracing",
+ "windows",
 ]
 
 [[package]]

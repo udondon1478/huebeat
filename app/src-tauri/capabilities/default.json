@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window",
+  "description": "Main window core events and legacy opener. Native controls stay in Rust.",
   "windows": ["main"],
   "permissions": [
     "core:default",

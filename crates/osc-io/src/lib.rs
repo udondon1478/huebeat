@@ -82,12 +82,7 @@ impl OscSender {
 
     pub fn send_palette(&self, palette: &Palette) -> Result<()> {
         let mut args = vec![OscType::String(palette.name.clone())];
-        args.extend(
-            palette
-                .colors
-                .iter()
-                .map(|c| OscType::String(c.to_hex())),
-        );
+        args.extend(palette.colors.iter().map(|c| OscType::String(c.to_hex())));
         self.send("/hue2/palette", args)
     }
 }
@@ -107,6 +102,9 @@ mod tests {
         let sender = OscSender::new(&target).unwrap();
 
         sender.send_bpm(174.0).unwrap();
+        sender.send_beat(Band::LowMid, 0.75).unwrap();
+        sender.send_intensity(0.5).unwrap();
+        sender.send_genre("deep_house").unwrap();
         sender
             .send_palette(&Palette {
                 name: "Hardcore".into(),
@@ -114,26 +112,34 @@ mod tests {
             })
             .unwrap();
 
+        let expected = [
+            ("/hue2/bpm", vec![OscType::Float(174.0)]),
+            (
+                "/hue2/beat",
+                vec![OscType::String("low_mid".into()), OscType::Float(0.75)],
+            ),
+            ("/hue2/intensity", vec![OscType::Float(0.5)]),
+            ("/hue2/genre", vec![OscType::String("deep_house".into())]),
+            (
+                "/hue2/palette",
+                vec![
+                    OscType::String("Hardcore".into()),
+                    OscType::String("#ff1744".into()),
+                ],
+            ),
+        ];
         let mut buf = [0u8; 1024];
-        let (n, _) = receiver.recv_from(&mut buf).unwrap();
-        let (_, packet) = rosc::decoder::decode_udp(&buf[..n]).unwrap();
-        match packet {
-            OscPacket::Message(m) => {
-                assert_eq!(m.addr, "/hue2/bpm");
-                assert_eq!(m.args, vec![OscType::Float(174.0)]);
-            }
-            _ => panic!("expected message"),
-        }
-
-        let (n, _) = receiver.recv_from(&mut buf).unwrap();
-        let (_, packet) = rosc::decoder::decode_udp(&buf[..n]).unwrap();
-        match packet {
-            OscPacket::Message(m) => {
-                assert_eq!(m.addr, "/hue2/palette");
-                assert_eq!(m.args[0], OscType::String("Hardcore".into()));
-                assert_eq!(m.args[1], OscType::String("#ff1744".into()));
-            }
-            _ => panic!("expected message"),
+        for (address, args) in expected {
+            let (n, _) = receiver.recv_from(&mut buf).unwrap();
+            let (remaining, packet) = rosc::decoder::decode_udp(&buf[..n]).unwrap();
+            assert!(remaining.is_empty());
+            assert_eq!(
+                packet,
+                OscPacket::Message(OscMessage {
+                    addr: address.into(),
+                    args
+                })
+            );
         }
     }
 }
