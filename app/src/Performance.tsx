@@ -76,6 +76,7 @@ export function Performance({ console, controls, side, motion, sceneIds, colors,
   const disabled = !canPlay(s)
   const delivery = telemetry?.lamps.some(lamp => lamp.delivery === 'sent_unconfirmed')
   const unknown = telemetry?.lamps.some(lamp => lamp.delivery === 'unknown')
+  const unsent = ready && s?.armed && !s.blackout && (telemetry?.lamps.some(lamp => lamp.delivery === 'not_sent') ?? !telemetry)
   const heading = unavailable || s?.restore || !ready ? status
     : s?.blackout ? '消灯中'
     : !s?.armed ? status
@@ -89,8 +90,8 @@ export function Performance({ console, controls, side, motion, sceneIds, colors,
       <strong className="indicator">{status}{ready && s?.target?.kind === 'hue' && lamps ? ' ' + lamps.length + '灯' : ''}</strong>
       <span className="indicator">音 {audioStatus(s)}{telemetry?.meter.clipping ? ' · 音割れ' : ''}</span>
       {console.settings?.settings.output.low_stimulation && <span>おだやか出力</span>}
-      {delivery && <span>送信未確認</span>}
       {unknown && <span>送信状態不明</span>}
+      {unsent && <span>未送信</span>}
       {telemetry?.limited && <span>出力制限中</span>}
       <div className="header-actions">
         {s?.session_id && <button className="text-button" disabled={s.state === 'stopping'} onClick={() => controls.dispatch({ kind: 'stop' })}>停止</button>}

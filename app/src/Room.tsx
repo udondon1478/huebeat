@@ -29,7 +29,8 @@ export function Room({ lamps, frames, selected, onSelect, onMove, children, inte
         top: (51.5 - clamp(z, -1, 1) * 37.5) + '%',
         '--light': color,
       } as CSSProperties
-      const shape = z > .5 ? 'top' : z < -.5 ? 'floor' : z < 0 ? 'strip' : 'round'
+      const strip = /light\s*strip|ライトリボン/i.test(lamp.name)
+      const shape = strip ? 'strip' : z > .5 ? 'top' : z < -.5 ? 'floor' : z < 0 ? 'strip' : 'round'
       const className = 'lamp ' + shape + (color ? ' luminous' : '')
       return onSelect
         ? <button key={lamp.id} style={style} className={className} aria-pressed={selected === lamp.id}

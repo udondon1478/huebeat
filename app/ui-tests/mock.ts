@@ -14,7 +14,7 @@ const samples = [
   ['left', '左の床', [-.88, 0, -.75]], ['floor', 'フロアランプ', [-.31, 0, .25]],
   ['desk', '机の裏', [.06, 0, -.45]], ['top', '吊り下げ灯', [.43, 0, .82]], ['right', '右の床', [.88, 0, -.75]],
 ] as const
-const area: Area = { id: 'dj-room', name: 'DJ部屋', availability: 'available',
+const referenceArea: Area = { id: 'dj-room', name: 'DJ部屋', availability: 'available',
   lamps: samples.map(([id, name, position], index) => ({ id, name, channels: [index],
     bridge_position: [...position], position: [...position], role: null })) }
 const specs = [
@@ -46,11 +46,18 @@ const fault = (code: Fault['code'], source: Fault['source'], message: string): F
   ({ code, source, message, retryable: true, lamp_ids: [] })
 
 export function mockTransport(scenario: string, ticking: boolean, recordCalls = true) {
+  const lampCount = Number(/^lamps-([234])$/.exec(scenario)?.[1])
+  const area: Area = !lampCount ? referenceArea : {
+    ...referenceArea, lamps: [referenceArea.lamps[0], { ...referenceArea.lamps[2], name: 'ライトリボンプラス' },
+      referenceArea.lamps[1], referenceArea.lamps[3]].slice(0, lampCount),
+  }
   const fresh = scenario === 'first'
-  const setup = ['first', 'configured', 'error'].includes(scenario)
-  let state: Snapshot = { ...initial, grid, area: fresh ? null : area, master: .68,
+  const intermediate = scenario === 'progress'
+  const unset = fresh || intermediate
+  const setup = ['first', 'progress', 'configured', 'error'].includes(scenario)
+  let state: Snapshot = { ...initial, grid, area: unset ? null : area, master: .68,
     session_id: setup ? null : 'show-1', mode: setup ? null : { kind: 'show' },
-    target: fresh ? null : target, state: setup ? 'idle' : 'running', armed: !setup,
+    target: unset ? null : target, state: setup ? 'idle' : 'running', armed: !setup,
     input_state: setup ? 'off' : 'signal', output_state: setup ? 'off' : 'ready',
     active_scene_id: 'by_height', palette_id: 'reggaeton', color: { kind: 'scene' } }
   if (scenario === 'queued') state.pending_cue = { id: 'cue', scene_id: 'all_in', when: 'bar', due_ms: grid.next_bar_ms }
@@ -70,7 +77,7 @@ export function mockTransport(scenario: string, ticking: boolean, recordCalls = 
   ]
 
   let settings: SettingsState = { revision: 0, saved_revision: 0, dirty: scenario === 'error', settings: {
-    schema_version: 1, input: fresh ? inputNone : input, target: fresh ? { kind: 'sim' } : target,
+    schema_version: 1, input: fresh ? inputNone : input, target: unset ? null : target,
     analyzer: { sensitivity: [.5, .5, .5, .5], min_interval_ms: [340, 340, 340, 340], low_only: false,
       threshold_mode: 'auto', manual_threshold: [.5, .5, .5, .5], silence_dbfs: -60,
       silence_free_ms: 8000, hold_bars: 32, latency_offset_ms: 0 },
@@ -83,7 +90,7 @@ export function mockTransport(scenario: string, ticking: boolean, recordCalls = 
   } }
   let monitor: Monitor | null = null
   let detail = false
-  let registered = !fresh
+  let registered = !unset
   let telemetrySeq = 0
   let setupSeq = 0
   const since = performance.now()

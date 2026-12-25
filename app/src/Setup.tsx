@@ -9,6 +9,10 @@ import fontLicense from './assets/fonts/OFL.txt?url'
 const bands = ['低音', '中低音', '中高音', '高音']
 const bandIds = ['low', 'low_mid', 'high_mid', 'high']
 const initialInput: Input = { kind: 'line', device_id: null, channels: null }
+const setupSteps = [
+  ['setup-input', '音'], ['setup-bridge', 'ブリッジ'], ['setup-area', 'エリア'],
+  ['setup-layout', '配置'], ['setup-start', '開始'],
+] as const
 const setupText = {
   discovering: 'ブリッジを検索中', checking: 'ブリッジを確認中',
   waiting_for_button: 'ブリッジのボタンを押してください', loading_areas: 'エリアを取得中', idle: '',
@@ -46,9 +50,10 @@ export function Setup({ console, side, setSide, perform }: {
   for (let i = 0; device && i + 1 < device.channels.length; i += 2) {
     pairs.push([device.channels[i].index, device.channels[i + 1].index])
   }
-  const bridgeId = bridgeSelection ?? (saved?.target.kind === 'hue' ? saved.target.bridge_id : '')
+  const output = saved?.target
+  const bridgeId = bridgeSelection ?? (output?.kind === 'hue' ? output.bridge_id : '')
   const selectedBridge = bridges.find(item => item.bridge.id === bridgeId)
-  const areaId = saved?.target.kind === 'hue' && saved.target.bridge_id === bridgeId ? saved.target.area_id : ''
+  const areaId = output?.kind === 'hue' && output.bridge_id === bridgeId ? output.area_id : ''
   const target = console.snapshot?.target
   const sessionArea = target?.kind === 'hue' && target.bridge_id === bridgeId ? console.snapshot?.area : null
   const chosenArea = area?.id === areaId ? area : areas.find(candidate => candidate.id === areaId)
@@ -145,11 +150,11 @@ export function Setup({ console, side, setSide, perform }: {
   }
 
   async function start() {
-    if (!saved || !inputSelected(saved.input) || locked || snapshot?.restore || saved.target.kind !== 'hue' && saved.input.kind !== 'synthetic') return
+    if (!saved || !output || !canStart || locked) return
     setProcessing(true)
     try {
       await stopMonitor()
-      await run('v1_start', { input: saved.input, target: saved.target })
+      await run('v1_start', { input: saved.input, target: output })
       if (console.latest.current?.session_id) perform()
     } finally { setProcessing(false) }
   }
@@ -160,8 +165,8 @@ export function Setup({ console, side, setSide, perform }: {
   }
 
   async function saveLamp(lamp: Lamp, reset = false) {
-    if (!saved || !chosenArea || saved.target.kind !== 'hue') return
-    const ref = { bridge_id: saved.target.bridge_id, area_id: chosenArea.id, lamp_id: lamp.id }
+    if (!saved || !chosenArea || output?.kind !== 'hue') return
+    const ref = { bridge_id: output.bridge_id, area_id: chosenArea.id, lamp_id: lamp.id }
     const matches = (entry: typeof saved.layout.lamps[number]) =>
       entry.ref.bridge_id === ref.bridge_id && entry.ref.area_id === ref.area_id && entry.ref.lamp_id === ref.lamp_id
     const previous = saved.layout.lamps.find(matches)
@@ -183,11 +188,21 @@ export function Setup({ console, side, setSide, perform }: {
   }) ?? []
   const shownLamp = overlayLamps.find(lamp => lamp.id === selectedLamp?.id)
   const location = shownLamp ? lampPosition(shownLamp) ?? [0, 0, 0] : [0, 0, 0]
-  const canStart = Boolean(saved && inputSelected(saved.input) && !snapshot?.restore &&
-    (saved.target.kind === 'hue' ? chosenArea?.availability === 'available' : saved.input.kind === 'synthetic'))
+  const inputReady = Boolean(saved && inputSelected(saved.input))
+  const simulationReady = output?.kind === 'sim' && saved?.input.kind === 'synthetic'
+  const areaReady = chosenArea?.availability === 'available'
+  const layoutReady = Boolean(chosenArea?.lamps.length && overlayLamps.every(lampPosition) && !position && role === undefined)
+  const canStart = inputReady && !snapshot?.restore &&
+    (output?.kind === 'hue' && saved.input.kind !== 'synthetic' ? areaReady : simulationReady)
+  const nextStep = !inputReady ? 0 : simulationReady ? 4 : !selectedBridge ? 1 : !areaReady ? 2 : !layoutReady ? 3 : 4
+  const nextInstructions = ['入力機器とチャンネル対を選びます。', '照明を使うブリッジを探します。',
+    '演奏に使うエリアを選びます。', '灯具を選んで配置を確認します。', '準備がそろいました。']
+  const meterStatus = monitor?.clipping ? '音割れ' : monitor?.input_state === 'signal' ? '信号あり'
+    : monitor?.input_state === 'lost' ? '入力切れ' : monitor?.input_state === 'silent' ? '無音'
+    : monitorId || monitoring ? '確認中' : '確認前'
   const globalBlackout = saved?.keyboard.some(binding => binding.action === 'blackout' && binding.scope === 'global') ?? false
 
-  return <main className="setup">
+  return <main className={'setup' + (areaReady ? ' area-ready' : '')}>
     <header className="setup-header">
       <h1>準備</h1>
       <span>{active ? 'セッション実行中' : canStart ? '演奏を開始できます' : '音声入力とエリアを選んでください'}</span>
@@ -197,22 +212,28 @@ export function Setup({ console, side, setSide, perform }: {
       }}>演奏画面</button>
       {active
         ? <button onClick={() => void run('v1_stop', {})} disabled={snapshot?.state === 'stopping'}>停止</button>
-        : <button className="start" onClick={() => void start()} disabled={!canStart || locked}>演奏をはじめる</button>}
+        : <button id="setup-start" className="start" onClick={() => void start()} disabled={!canStart || locked}>演奏をはじめる</button>}
     </header>
+    <nav className="setup-progress" aria-label="準備の手順">
+      <ol>{setupSteps.map(([id, label], index) => <li key={id}>
+        <a href={'#' + id} aria-current={index === nextStep ? 'step' : undefined}>
+          <span>{index + 1}</span> {label}<small>{index === nextStep ? '次へ' : index < nextStep
+            ? simulationReady && index > 0 ? '省略' : '準備済み' : '未完了'}</small>
+        </a>
+      </li>)}</ol>
+      <p>{active ? 'セッションを停止すると準備を変更できます。' : nextInstructions[nextStep]}</p>
+    </nav>
     <Faults console={console}/>
     <RestorePanel console={console}/>
     {settings?.dirty && <p role="status">設定に保存されていない変更があります。</p>}
     {(retryPatch || settings?.dirty) && <button disabled={locked} onClick={() => void save(retryPatch ?? {})}>保存を再試行</button>}
     <div className="setup-grid">
       <div className="setup-options">
-        <section>
+        <section id="setup-input" className="setup-step">
           <h2>音の入口</h2>
-          <p className="indicator">{monitor?.clipping ? '音割れ' : monitor?.input_state === 'signal' ? '信号あり'
-            : monitor?.input_state === 'lost' ? '入力切れ' : monitor?.input_state === 'silent' ? '無音'
-            : console.monitor ? '信号を確認中' : inputSelected(currentInput) ? '入力を選択済み' : '入力未選択'}
-            {monitor?.rms_dbfs != null && '　' + monitor.rms_dbfs.toFixed(1) + ' dBFS'}</p>
           <label>入力機器<select disabled={locked || monitoring} value={currentInput.kind === 'synthetic' ? 'synthetic' :
             currentInput.device_id ?? (currentInput.kind === 'loopback' ? 'loopback-default' : '')}
+            className={nextStep === 0 && !device ? 'next-control' : undefined}
             onChange={event => {
               const value = event.currentTarget.value
               const selected = devices.find(item => item.id === value)
@@ -221,13 +242,13 @@ export function Setup({ console, side, setSide, perform }: {
               void chooseInput(next)
             }}>
             <option value="">機器を選択</option>
-            {currentInput.kind === 'synthetic' && <option value="synthetic">模擬入力</option>}
+            <option value="synthetic">模擬入力（クリック）</option>
             {currentInput.kind !== 'synthetic' && currentInput.device_id && !device &&
               <option value={currentInput.device_id}>保存済みの機器が見つかりません</option>}
             {devices.map(item => <option key={item.id} value={item.id}>{item.label}（{item.kind === 'line' ? 'ライン' : 'ループバック'}）</option>)}
             <option value="loopback-default">既定の再生機器（ループバック）</option>
           </select></label>
-          <label>チャンネル対<select disabled={locked || monitoring || !pairs.length} value={currentInput.kind === 'synthetic' ? '' : currentInput.channels?.join(',') ?? ''}
+          <label>チャンネル対<select disabled={locked || monitoring || !pairs.length} className={nextStep === 0 && device ? 'next-control' : undefined} value={currentInput.kind === 'synthetic' ? '' : currentInput.channels?.join(',') ?? ''}
             onChange={event => {
               if (currentInput.kind === 'synthetic') return
               const pair = pairs.find(candidate => candidate.join(',') === event.currentTarget.value)
@@ -236,6 +257,13 @@ export function Setup({ console, side, setSide, perform }: {
             <option value="">{currentInput.kind === 'loopback' ? '先頭のチャンネル' : 'チャンネルを選択'}</option>
             {pairs.map(pair => <option key={pair.join(',')} value={pair.join(',')}>{pair[0] + 1}–{pair[1] + 1}</option>)}
           </select></label>
+          <div className="input-meter">
+          <div className="input-level">
+            <div><span>入力レベル</span><strong>{monitor?.rms_dbfs?.toFixed(1) ?? '—'} <small>dBFS</small></strong></div>
+            <p className="meter-state" data-clipping={monitor?.clipping || undefined} role="status">{meterStatus}</p>
+          </div>
+          <meter className="overall-meter" aria-label="入力レベル dBFS" min={-60} max={0}
+            value={Math.max(-60, Math.min(0, monitor?.rms_dbfs ?? -60))}/>
           <div className="meter-bands">
             {bands.map((band, index) => {
               const current = monitorId && detail?.monitor_id === monitorId ? detail : undefined
@@ -245,11 +273,12 @@ export function Setup({ console, side, setSide, perform }: {
               return <div key={band}>
                 <span className="meter-track">
                   <meter aria-label={band} min={0} max={max} value={current ? flux : monitor?.energy[index] ?? 0}/>
-                  {current && <i aria-hidden="true" style={{ left: 100 * threshold / max + '%' }}/>}
+                  {current && <i aria-hidden="true" style={{ bottom: 100 * threshold / max + '%' }}/>}
                 </span>
                 <span>{band}</span>
               </div>
             })}
+          </div>
           </div>
           <div className="button-row">
             <button disabled={locked || monitoring || !inputSelected(currentInput)} onClick={() => {
@@ -259,7 +288,7 @@ export function Setup({ console, side, setSide, perform }: {
             <button disabled={locked} onClick={() => void request('v1_list_inputs', {}).then(value => { if (value) setDevices(value) })}>機器を更新</button>
           </div>
         </section>
-        <section>
+        <section id="setup-bridge" className="setup-step">
           <h2>Hueブリッジ</h2>
           <p className="indicator" role="status">{setupText[operation] || (selectedBridge?.health === 'reachable' ? '接続済み' :
             selectedBridge?.health === 'unreachable' ? '通信断' : selectedBridge?.health === 'trust_changed' ? '指紋が変わりました' :
@@ -270,7 +299,7 @@ export function Setup({ console, side, setSide, perform }: {
             {bridges.map(item => <option key={item.bridge.id} value={item.bridge.id}>{item.bridge.label} · {item.bridge.ip}</option>)}
           </select></label>}
           <div className="button-row">
-            <button disabled={locked} onClick={() => void withOperation('discovering', operation_id =>
+            <button className={nextStep === 1 && !addressOpen && !discoveries.length ? 'next-control' : undefined} disabled={locked} onClick={() => void withOperation('discovering', operation_id =>
               request('v1_discover_bridges', { operation_id })).then(items => {
                 if (items) { setDiscoveries(items); setDiscoverDone(true) }
               })}>ブリッジを探す</button>
@@ -280,7 +309,7 @@ export function Setup({ console, side, setSide, perform }: {
               })}>接続を確認</button>}
           </div>
           {discoverDone && !discoveries.length && <p>ブリッジが見つかりませんでした。</p>}
-          {discoveries.map(item => <button key={item.ip} disabled={locked} onClick={() => {
+          {discoveries.map(item => <button className={nextStep === 1 && !addressOpen ? 'next-control' : undefined} key={item.ip} disabled={locked} onClick={() => {
             setIp(item.ip)
             setAddressOpen(true)
           }}>{item.label} · {item.ip}</button>)}
@@ -289,9 +318,10 @@ export function Setup({ console, side, setSide, perform }: {
             setAddressOpen(value => !value)
           }}>{selectedBridge ? '指紋の確認・ペアリング' : 'IPアドレスで追加'}</button>
           {addressOpen && <div>
+          <p className="trust-help">指紋はブリッジを識別するための文字列です。手元のブリッジであることを確かめてから登録すると、別の機器への接続を防げます。</p>
           <label>ブリッジのIPアドレス<input disabled={locked} value={ip} placeholder="192.0.2.10"
             onChange={event => { setIp(event.currentTarget.value); setTrust(undefined) }}/></label>
-          <button disabled={locked || !ip.trim()} onClick={() => {
+          <button className={nextStep === 1 && !trust ? 'next-control' : undefined} disabled={locked || !ip.trim()} onClick={() => {
             setAccepted(false)
             setTrust(undefined)
             setTrustBridge(selectedBridge?.bridge.ip === ip.trim() ? selectedBridge.bridge.id : undefined)
@@ -302,7 +332,7 @@ export function Setup({ console, side, setSide, perform }: {
             <label className="check"><input type="checkbox" checked={accepted} disabled={locked} onChange={e => setAccepted(e.currentTarget.checked)}/>
               {trust.ip} のブリッジの指紋を確認しました</label>
             <p>{trustBridge ? '確認した指紋を登録します。' : 'ブリッジ本体のボタンを押してからペアリングします。'}</p>
-            <button disabled={locked || !accepted} onClick={() => void withOperation(trustBridge ? 'checking' : 'waiting_for_button', async operation_id => {
+            <button className="next-control" disabled={locked || !accepted} onClick={() => void withOperation(trustBridge ? 'checking' : 'waiting_for_button', async operation_id => {
               const args = { operation_id, probe_id: trust.probe_id, accepted_sha256: trust.fingerprint_sha256 }
               const bridge = trustBridge ? await request('v1_confirm_bridge_trust', { ...args, bridge_id: trustBridge }) : await request('v1_pair_bridge', args)
               if (bridge) {
@@ -315,8 +345,12 @@ export function Setup({ console, side, setSide, perform }: {
             })}>{trustBridge ? '指紋を登録' : 'ペアリング'}</button>
           </div>}
           </div>}
+        </section>
+        <section id="setup-area" className="setup-step">
+          <h2>エリア</h2>
+          {!bridgeId && <p>ブリッジを登録するとエリアを選べます。</p>}
           {bridgeId && <>
-            <label>エンターテインメントエリア<select disabled={locked || !areas.length} value={areaId}
+            <label>エンターテインメントエリア<select className={nextStep === 2 && areas.length ? 'next-control' : undefined} disabled={locked || !areas.length} value={areaId}
               onChange={event => {
                 const chosen = areas.find(item => item.id === event.currentTarget.value)
                 if (chosen) void save({ target: { kind: 'hue', bridge_id: bridgeId, area_id: chosen.id } }).then(ok => {
@@ -330,16 +364,24 @@ export function Setup({ console, side, setSide, perform }: {
               {areas.map(item => <option key={item.id} value={item.id}>{item.name}（{item.lamps.length}灯）{item.availability === 'busy' ? ' · 使用中' : ''}</option>)}
             </select></label>
             <div className="button-row">
-              <button disabled={locked} onClick={() => void loadAreas(bridgeId)}>エリアを更新</button>
+              <button className={nextStep === 2 && !areas.length ? 'next-control' : undefined} disabled={locked} onClick={() => void loadAreas(bridgeId)}>エリアを更新</button>
               <button disabled={locked || chosenArea?.availability !== 'available' || Boolean(snapshot?.restore || snapshot?.blackout)}
                 onClick={() => {
-                  if (!saved || saved.target.kind !== 'hue') return
+                  if (output?.kind !== 'hue') return
                   setProcessing(true)
-                  void run('v1_test_pattern', { target: saved.target, pattern: { kind: 'rainbow' }, duration_ms: 3000 })
+                  void run('v1_test_pattern', { target: output, pattern: { kind: 'rainbow' }, duration_ms: 3000 })
                     .finally(() => setProcessing(false))
                 }}>全灯をテスト</button>
             </div>
           </>}
+          {currentInput.kind === 'synthetic' && <label>出力先<select
+            className={output?.kind !== 'sim' ? 'next-control' : undefined} disabled={locked} value={output?.kind === 'sim' ? 'sim' : ''}
+            onChange={event => {
+              if (event.currentTarget.value === 'sim') void save({ target: { kind: 'sim' } })
+            }}>
+            <option value="" disabled>出力先を選択</option>
+            <option value="sim">模擬出力</option>
+          </select></label>}
         </section>
         <section>
           <h2>おだやか出力</h2>
@@ -362,7 +404,7 @@ export function Setup({ console, side, setSide, perform }: {
             }}/>別アプリの操作中も消灯キーを使う（Ctrl+Shift+B）</label>
         </section>
       </div>
-      <section className="layout">
+      <section className="layout" id="setup-layout">
         <header><div><h2>灯具の配置</h2><p>DJの位置から見た正面。低い灯は低音、高い灯は高音に反応します。</p></div>
           {selectedLamp && <button disabled={locked} onClick={() => void saveLamp(selectedLamp, true)}>Hueの配置に戻す</button>}
         </header>
@@ -395,9 +437,9 @@ export function Setup({ console, side, setSide, perform }: {
             <button disabled={locked || (!position && role === undefined)} onClick={() => void saveLamp(selectedLamp)}>配置を保存</button>
             <button disabled={locked || chosenArea?.availability !== 'available' || Boolean(snapshot?.restore || snapshot?.blackout)}
               onClick={() => {
-                if (!saved || saved.target.kind !== 'hue') return
+                if (output?.kind !== 'hue') return
                 setProcessing(true)
-                void run('v1_test_pattern', { target: saved.target, pattern: { kind: 'identify', lamp_id: shownLamp.id }, duration_ms: 1500 })
+                void run('v1_test_pattern', { target: output, pattern: { kind: 'identify', lamp_id: shownLamp.id }, duration_ms: 1500 })
                   .finally(() => setProcessing(false))
               }}>この灯だけ光らせる</button>
           </div>
