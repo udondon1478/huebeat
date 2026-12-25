@@ -26,12 +26,66 @@ pub use sink::HueSink;
 #[cfg(test)]
 mod tests;
 
+struct ConfirmTransition<'a> {
+    client: &'a HueClient,
+    owner: &'a str,
+    pending: Mutex<Option<(bool, tokio::time::Instant)>>,
+}
+
+impl<'a> ConfirmTransition<'a> {
+    fn new(client: &'a HueClient, owner: &'a str) -> Self {
+        Self {
+            client,
+            owner,
+            pending: Mutex::new(None),
+        }
+    }
+}
+
+impl ClipControl for ConfirmTransition<'_> {
+    async fn status(&self, area: &str) -> hue_client::Result<AreaStatus> {
+        let pending = self.pending.lock().unwrap().take();
+        loop {
+            let status = self.client.status(area).await?;
+            let Some((start, deadline)) = pending else {
+                return Ok(status);
+            };
+            let settling = if start {
+                status == AreaStatus::Inactive
+            } else {
+                matches!(&status, AreaStatus::Active { owner: Some(owner) } if owner == self.owner)
+            };
+            if !settling || tokio::time::Instant::now() >= deadline {
+                return Ok(status);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    async fn action(&self, area: &str, start: bool) -> hue_client::Result<()> {
+        self.client.action(area, start).await?;
+        *self.pending.lock().unwrap() =
+            Some((start, tokio::time::Instant::now() + Duration::from_secs(2)));
+        Ok(())
+    }
+
+    async fn snapshot(&self, area: &str) -> hue_client::Result<Vec<hue_client::LampSnapshot>> {
+        self.client.snapshot(area).await
+    }
+
+    async fn restore(&self, lamp: &hue_client::LampSnapshot) -> hue_client::Result<()> {
+        self.client.restore(lamp).await
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     bridge: Bridge,
     endpoint: SocketAddr,
     fingerprint: String,
+    #[serde(default)]
+    hardware_id: Option<Id>,
 }
 
 impl Entry {
@@ -264,9 +318,13 @@ impl Service {
         let trust = self.approved(probe_id, accepted)?;
         self.require_writable()?;
         let ip = trust.endpoint.ip().to_string();
-        let id = bridge_id(&ip);
-        if self.known.lock().unwrap().entries.contains_key(&id)
-            || self.legacy()?.is_some_and(|(_, legacy, _)| legacy.ip == ip)
+        let hardware = trust.bridge_id().await.map_err(wire_error)?;
+        let id = bridge_id(&hardware);
+        if self.known.lock().unwrap().entries.values().any(|entry| {
+            entry.bridge.id == id
+                || entry.bridge.ip == ip
+                || entry.hardware_id.as_deref() == Some(hardware.as_str())
+        }) || self.legacy()?.is_some_and(|(_, legacy, _)| legacy.ip == ip)
         {
             return Err(failure(
                 FaultCode::TrustRequired,
@@ -286,7 +344,7 @@ impl Service {
             if keys.get(&id).map_err(|_| credential_fault())?.as_ref() != Some(&value) {
                 return Err(credential_fault());
             }
-            self.upsert(id.clone(), trust)
+            self.upsert(id.clone(), trust, hardware.clone())
         })();
         if result.is_err() {
             let _ = keys.remove(&id);
@@ -305,18 +363,31 @@ impl Service {
         let legacy = self
             .legacy()?
             .filter(|(_, bridge, _)| bridge_id(&bridge.ip) == id);
-        if saved
-            .as_ref()
-            .map(|entry| entry.bridge.ip.as_str())
-            .or_else(|| legacy.as_ref().map(|(_, bridge, _)| bridge.ip.as_str()))
-            != Some(ip.as_str())
-        {
+        if saved.is_none() && legacy.as_ref().is_none_or(|(_, bridge, _)| bridge.ip != ip) {
             return Err(failure(
                 FaultCode::TrustRequired,
                 "Probe the address of the selected bridge",
             ));
         }
+        let hardware = trust.bridge_id().await.map_err(wire_error)?;
+        if let Some(entry) = &saved {
+            if entry.hardware_id.as_ref().is_some_and(|id| id != &hardware)
+                || (entry.bridge.ip != ip
+                    && (entry.hardware_id.as_ref() != Some(&hardware)
+                        || entry.fingerprint != trust.fingerprint.to_string()))
+            {
+                return Err(failure(
+                    FaultCode::TrustChanged,
+                    "The selected address does not match the saved bridge",
+                ));
+            }
+        }
         let mut keys = self.vault()?;
+        let stored_id = if legacy.is_some() && saved.is_none() {
+            bridge_id(&hardware)
+        } else {
+            id.to_owned()
+        };
         if let Some((original, pair, config)) = legacy {
             let new_settings = toml::to_string_pretty(&config).map_err(|_| save_fault())?;
             let path = crate::config::config_path(&self.dir);
@@ -324,8 +395,8 @@ impl Service {
                 application_key: pair.app_key,
                 client_key: pair.client_key,
             };
-            credentials::migrate_legacy(trust, id, &creds, &mut keys, || {
-                self.upsert(id.to_owned(), trust)
+            credentials::migrate_legacy(trust, &stored_id, &creds, &mut keys, || {
+                self.upsert(stored_id.clone(), trust, hardware.clone())
                     .map_err(|_| io::Error::other("bridge settings save failed"))?;
                 crate::config::replace_after_migration(&path, &original, new_settings.as_bytes())
             })
@@ -346,10 +417,10 @@ impl Service {
                 .application_id()
                 .await
                 .map_err(|_| credential_fault())?;
-            self.upsert(id.to_owned(), trust)?;
+            self.upsert(stored_id.clone(), trust, hardware)?;
         }
         self.known.lock().unwrap().probes.remove(probe_id);
-        Ok(self.entry(id)?.bridge)
+        Ok(self.entry(&stored_id)?.bridge)
     }
 
     fn require_writable(&self) -> Result<(), Fault> {
@@ -362,7 +433,7 @@ impl Service {
         Ok(())
     }
 
-    fn upsert(&self, id: Id, trust: TrustedBridge) -> Result<Bridge, Fault> {
+    fn upsert(&self, id: Id, trust: TrustedBridge, hardware_id: Id) -> Result<Bridge, Fault> {
         let mut known = self.known.lock().unwrap();
         let bridge = Bridge {
             id: id.clone(),
@@ -373,6 +444,7 @@ impl Service {
             bridge: bridge.clone(),
             endpoint: trust.endpoint,
             fingerprint: trust.fingerprint.to_string(),
+            hardware_id: Some(hardware_id),
         };
         let mut entries = known.entries.clone();
         entries.insert(id.clone(), entry);
@@ -665,8 +737,9 @@ impl Service {
     ) -> Result<Vec<RestoreFailure>, PortError> {
         let deadline = tokio::time::Instant::now()
             + Duration::from_millis(operation.deadline_ms.saturating_sub(self.clock.now_ms()));
+        let transition = ConfirmTransition::new(clip, owner);
         let result = lease
-            .stop_restore_with_checkpoint(clip, deadline, |journal| {
+            .stop_restore_with_checkpoint(&transition, deadline, |journal| {
                 self.checkpoint(entry, area, owner, journal)
             })
             .await;
@@ -756,6 +829,11 @@ fn wire_error(error: HueError) -> Fault {
             "Press the bridge link button, then retry",
         ),
         HueError::Rejected => credential_fault(),
+        HueError::HttpStatus(status) if matches!(status.as_u16(), 401 | 403) => credential_fault(),
+        HueError::HttpStatus(status) if status.as_u16() == 404 => failure(
+            FaultCode::AreaMissing,
+            "The requested bridge resource was not found",
+        ),
         _ => failure(FaultCode::BridgeUnavailable, "The bridge request failed"),
     }
 }

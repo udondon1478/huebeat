@@ -2,8 +2,11 @@
 //! (TLS_PSK_WITH_AES_128_GCM_SHA256) over UDP port 2100,
 //! sending HueStream v2 binary frames. See the provisional wire settings.
 
-use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::{
+    future::Future,
+    net::{IpAddr, SocketAddr},
+};
 
 use core_types::{Delivery, LegacyLightFrame, LightFrame, MonotonicMs, Submission};
 use webrtc_dtls::config::Config;
@@ -75,7 +78,7 @@ fn packet_header(config_id: &str, sequence: u8) -> Result<Vec<u8>> {
 /// few seconds, then send frames continuously while CLIP confirms the
 /// session, then `close` before the guarded CLIP stop and restoration.
 pub struct HueStreamer {
-    conn: DTLSConn,
+    conn: Arc<DTLSConn>,
     config_id: String,
     sequence: u8,
     last_sent_at_ms: Option<MonotonicMs>,
@@ -143,11 +146,21 @@ impl HueStreamer {
         .map_err(|_| StreamError::Dtls)?
         .map_err(|_| StreamError::Dtls)?;
         Ok(Self {
-            conn,
+            conn: Arc::new(conn),
             config_id: config_id.to_string(),
             sequence: 0,
             last_sent_at_ms: None,
         })
+    }
+
+    /// Resolves if the peer closes the DTLS connection or the receive path fails.
+    /// A silent peer that sends no alert is still checked independently via CLIP.
+    pub fn transport_closed(&self) -> impl Future<Output = ()> + Send + 'static {
+        let conn = self.conn.clone();
+        async move {
+            let mut ignored = [0; 2048];
+            while conn.read(&mut ignored, None).await.is_ok() {}
+        }
     }
 
     pub async fn send(&mut self, frame: &LegacyLightFrame) -> Result<()> {

@@ -189,6 +189,8 @@ fn load(path: &Path, dir: &Path) -> io::Result<SettingsState> {
                     }) {
                         scene.id.clone_from(&builtin.id);
                         scene.name.clone_from(&builtin.name);
+                        scene.crossfade_ms.clone_from(&builtin.crossfade_ms);
+                        scene.bands.clone_from(&builtin.bands);
                         if builtin.chase_ms.is_none() {
                             scene.period_beats.clone_from(&builtin.period_beats);
                             scene.chase_ms = None;
@@ -381,7 +383,15 @@ mod tests {
             FaultCode::SettingsCorrupt
         );
         assert_eq!(fs::read(&path).unwrap(), b"{invalid");
-        fs::remove_file(&path).unwrap();
+        store.repair().unwrap();
+        assert!(store.load_fault().is_none());
+        let archived = fs::read_dir(&dir)
+            .unwrap()
+            .map(|file| file.unwrap().path())
+            .find(|entry| entry != &path)
+            .unwrap();
+        assert_eq!(fs::read(&archived).unwrap(), b"{invalid");
+        fs::remove_file(archived).unwrap();
 
         let mut store = Store::open(&dir);
         for (revision, flag) in [(0, true), (1, false)] {
@@ -415,6 +425,35 @@ mod tests {
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_line_input_requires_one_exact_matching_device() {
+        let input = |id: &str| audio_capture::AudioDeviceInfo {
+            id: id.into(),
+            name: "Mixer".into(),
+            kind: audio_capture::DeviceKind::Input,
+            is_default: false,
+            channels: 2,
+        };
+        let migrate = |devices| {
+            migrate_with_devices("audio_device = 'input:Mixer'", || devices)
+                .unwrap()
+                .settings
+                .input
+        };
+        assert_eq!(
+            migrate(vec![input("input:id:fixture")]),
+            Input::Line {
+                device_id: Some("input:id:fixture".into()),
+                channels: Some([0.into(), 1.into()]),
+            }
+        );
+        assert_eq!(
+            migrate(vec![input("input:id:fixture"), input("input:id:other")]),
+            defaults().settings.input
+        );
+        assert_eq!(migrate(Vec::new()), defaults().settings.input);
     }
 }
 #[test]

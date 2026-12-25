@@ -269,6 +269,20 @@ pub struct RestoreFailure {
 pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, PortError>> + Send + 'a>>;
 
 pub trait LightSink: Send {
+    fn can_submit(&self, _now_ms: MonotonicMs) -> bool {
+        true
+    }
+
+    fn submit_at<'a>(
+        &'a mut self,
+        frame: &'a LightFrame,
+        _now_ms: MonotonicMs,
+        _forced_black: bool,
+        operation: &'a Operation,
+    ) -> PortFuture<'a, Submission> {
+        self.submit(frame, operation)
+    }
+
     fn recover<'a>(
         &'a mut self,
         _target: &'a OutputTarget,

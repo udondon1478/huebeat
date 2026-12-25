@@ -215,6 +215,7 @@ type Commands = {
   v1_restore: Command<{ restore_id: Id; action: 'retry' | 'dismiss' }, Snapshot>
   v1_get_settings: Command<None, SettingsState>
   v1_update_settings: Command<{ expected_rev: number; patch: SettingsPatch; persist: boolean }, SettingsState>
+  v1_repair_files: Command<{ kind: 'settings' | 'bridges' | 'restore'; confirmed: boolean }, boolean>
   v1_list_scenes: Command<None, Scene[]>
   v1_list_palettes: Command<None, Palette[]>
   v1_scene_previews: Command<{ scene_ids: Id[]; color: ColorChoice }, ScenePreview[]>

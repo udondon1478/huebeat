@@ -30,6 +30,7 @@ export function Setup({ console, side, perform }: {
   const [bridgeSelection, setBridgeSelection] = useState<string>()
   const [ip, setIp] = useState('')
   const [addressOpen, setAddressOpen] = useState(false)
+  const [moveBridge, setMoveBridge] = useState(false)
   const [trust, setTrust] = useState<Trust>()
   const [trustBridge, setTrustBridge] = useState<string>()
   const [accepted, setAccepted] = useState(false)
@@ -357,9 +358,15 @@ export function Setup({ console, side, perform }: {
           <button className={nextStep === 1 && !trust ? 'next-control' : undefined} disabled={locked || !ip.trim()} onClick={() => {
             setAccepted(false)
             setTrust(undefined)
-            setTrustBridge(selectedBridge?.bridge.ip === ip.trim() ? selectedBridge.bridge.id : undefined)
+            setTrustBridge(selectedBridge && (moveBridge || selectedBridge.bridge.ip === ip.trim())
+              ? selectedBridge.bridge.id : undefined)
             void withOperation('checking', operation_id => request('v1_probe_bridge', { operation_id, ip: ip.trim() })).then(setTrust)
           }}>指紋を取得</button>
+          {selectedBridge && selectedBridge.bridge.ip !== ip.trim() &&
+            <label><input type="checkbox" checked={moveBridge} disabled={locked}
+              onChange={event => { setMoveBridge(event.target.checked); setTrust(undefined) }}/>
+              選択中のブリッジのアドレスを更新
+            </label>}
           {trust && <div className="trust">
             <strong>SHA-256 指紋</strong><code>{trust.fingerprint_sha256}</code>
             <label className="check"><input type="checkbox" checked={accepted} disabled={locked} onChange={e => setAccepted(e.currentTarget.checked)}/>
@@ -371,7 +378,7 @@ export function Setup({ console, side, perform }: {
               if (bridge) {
                 setTrust(undefined)
                 setBridgeSelection(bridge.id)
-                setBridges(list => [...list.filter(item => item.bridge.id !== bridge.id), { bridge, health: 'reachable', checked_at_ms: null }])
+                setBridges(list => [...list.filter(item => item.bridge.id !== bridge.id && item.bridge.id !== trustBridge), { bridge, health: 'reachable', checked_at_ms: null }])
                 const result = await request('v1_list_areas', { operation_id, bridge_id: bridge.id })
                 if (result) setAreas(result)
               }

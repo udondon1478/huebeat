@@ -39,7 +39,7 @@ impl ShowRenderer for Renderer {
                 .iter()
                 .find(|value| value.id == scene.id())
                 .and_then(|value| value.crossfade_ms.as_u64())
-                .unwrap_or(300);
+                .unwrap_or(250);
             engine.cue(scene, effects::CueWhen::Now, now, fade);
         }
         self.color = color_for(show, scene, &snapshot.color, snapshot.genre_id.as_deref());
@@ -109,7 +109,12 @@ pub fn scenes() -> Vec<Scene> {
                 } else {
                     1.into()
                 },
-                bands: vec![Band::Low],
+                bands: match scene {
+                    Preset::Split | Preset::Full => {
+                        vec![Band::Low, Band::LowMid, Band::HighMid, Band::High]
+                    }
+                    _ => vec![Band::Low],
+                },
             }
         })
         .collect()

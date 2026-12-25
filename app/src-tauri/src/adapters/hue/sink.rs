@@ -103,9 +103,10 @@ impl HueSink {
             lease,
             lamps: lamps.clone(),
         });
+        let transition = ConfirmTransition::new(&connected.clip, &connected.owner);
         connected
             .lease
-            .start_with_checkpoint(&*connected.clip, |journal| {
+            .start_with_checkpoint(&transition, |journal| {
                 self.service
                     .checkpoint(&connected.entry, &self.area_id, &connected.owner, journal)
             })
@@ -139,20 +140,29 @@ impl HueSink {
             .ok_or_else(|| port_error("Area ownership is unconfirmed"))?;
         let clip = connection.clip.clone();
         let (report, health) = watch::channel(SinkHealth::Ready);
+        let closed = streamer.transport_closed();
         let task = tokio::spawn(async move {
+            tokio::pin!(closed);
             let mut ticks = time::interval_at(
                 time::Instant::now() + AreaMonitor::INTERVAL,
                 AreaMonitor::INTERVAL,
             );
             ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
             loop {
-                ticks.tick().await;
-                match monitor.poll(&*clip).await {
-                    StreamHealth::Lost => {
+                tokio::select! {
+                    _ = &mut closed => {
                         report.send_replace(SinkHealth::Lost);
                         return;
                     }
-                    StreamHealth::Owned | StreamHealth::ProbeFailed => {}
+                    status = async {
+                        ticks.tick().await;
+                        monitor.poll(&*clip).await
+                    } => {
+                        if status == StreamHealth::Lost {
+                            report.send_replace(SinkHealth::Lost);
+                            return;
+                        }
+                    }
                 }
             }
         });
@@ -220,9 +230,10 @@ impl HueSink {
         {
             return Ok(OutputRecovery::TargetChanged);
         }
+        let transition = ConfirmTransition::new(&connection.clip, &connection.owner);
         match connection
             .lease
-            .reacquire(&*connection.clip, |journal| {
+            .restart_for_recovery(&transition, |journal| {
                 self.service.checkpoint(
                     &connection.entry,
                     &self.area_id,
@@ -235,6 +246,7 @@ impl HueSink {
         {
             AreaStatus::Active { owner: Some(owner) } if owner == connection.owner => {
                 self.open_stream().await?;
+                self.connected.as_mut().unwrap().lease.finish_recovery();
                 Ok(OutputRecovery::SameTarget)
             }
             AreaStatus::Active { .. } => Ok(OutputRecovery::Occupied),
@@ -267,13 +279,29 @@ impl LightSink for HueSink {
         frame: &'a LightFrame,
         operation: &'a Operation,
     ) -> PortFuture<'a, Submission> {
+        self.submit_at(frame, self.service.clock.now_ms(), false, operation)
+    }
+
+    fn can_submit(&self, now_ms: u64) -> bool {
+        self.streamer
+            .as_ref()
+            .is_some_and(|stream| stream.can_submit(now_ms))
+    }
+
+    fn submit_at<'a>(
+        &'a mut self,
+        frame: &'a LightFrame,
+        now: u64,
+        forced_black: bool,
+        operation: &'a Operation,
+    ) -> PortFuture<'a, Submission> {
         Box::pin(async move {
             let clock = self.service.clock.clone();
-            let now = clock.now_ms();
-            if self
-                .monitor
-                .as_ref()
-                .is_none_or(|(_, health)| *health.borrow() != SinkHealth::Ready)
+            if !forced_black
+                && self
+                    .monitor
+                    .as_ref()
+                    .is_none_or(|(_, health)| *health.borrow() != SinkHealth::Ready)
             {
                 return Err(port_error("Area stream is unavailable"));
             }
@@ -282,13 +310,15 @@ impl LightSink for HueSink {
                 .as_mut()
                 .ok_or_else(|| port_error("Area stream is unavailable"))?;
             let result = bounded(clock, operation, async {
-                stream
-                    .submit(frame, now)
-                    .await
-                    .map_err(|_| port_error("Entertainment send failed"))
+                let result = if forced_black {
+                    stream.submit_forced_black(frame, now).await
+                } else {
+                    stream.submit(frame, now).await
+                };
+                result.map_err(|_| port_error("Entertainment send failed"))
             })
             .await;
-            if result.is_err() && !operation.cancellation.is_cancelled() {
+            if result.is_err() && !forced_black && !operation.cancellation.is_cancelled() {
                 self.close_stream().await;
             }
             result

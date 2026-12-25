@@ -117,6 +117,99 @@ async fn repeated_start_stop_and_stale_worker_completion() {
     }
 }
 
+#[tokio::test]
+async fn stop_invalidates_a_start_waiting_outside_the_session_and_preserves_master() {
+    let session = Session::new(Arc::new(ManualClock::default()), |_| {});
+    let waiting = session.stop_generation();
+    session.stop().await;
+    assert!(session.start_if_current(start_args(), waiting).is_err());
+    let active = session.start(start_args()).unwrap().session_id.unwrap();
+    wait_state(&session, SessionState::Running).await;
+    session
+        .live(LiveArgs {
+            session_id: active,
+            action: LiveAction::Master {
+                value: number(0.42),
+            },
+        })
+        .unwrap();
+    assert_eq!(session.stop().await.master, number(0.42));
+    assert_eq!(session.start(start_args()).unwrap().master, number(0.42));
+    session.stop().await;
+}
+
+#[tokio::test]
+async fn blackout_and_stop_do_not_wait_for_blocked_audio_reopen() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct BlockingInput {
+        opened: bool,
+        reopening: Arc<AtomicBool>,
+        release: Arc<AtomicBool>,
+    }
+    impl AudioSource for BlockingInput {
+        fn open(&mut self, _: &InputSelection, _: &Operation) -> Result<(), PortError> {
+            if self.opened {
+                self.reopening.store(true, Ordering::Release);
+                let end = std::time::Instant::now() + Duration::from_secs(3);
+                while !self.release.load(Ordering::Acquire) && std::time::Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+            self.opened = true;
+            Ok(())
+        }
+        fn read(&mut self, now: u64) -> Result<AudioRead, PortError> {
+            Ok(AudioRead::Lost {
+                at_ms: now,
+                reason: "fixture unplugged".into(),
+            })
+        }
+        fn close(&mut self) -> Result<(), PortError> {
+            Ok(())
+        }
+    }
+    let reopening = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
+    let fixture_reopening = reopening.clone();
+    let fixture_release = release.clone();
+    let mut adapters = SessionAdapters::simulation();
+    adapters.open = Box::new(move |clock, _, _, _| {
+        let mut ports = SessionPorts::simulation(clock);
+        ports.input = Box::new(BlockingInput {
+            opened: false,
+            reopening: fixture_reopening.clone(),
+            release: fixture_release.clone(),
+        });
+        Ok(ports)
+    });
+    let session = Session::with_adapters(
+        Arc::new(crate::adapters::sim::AppClock::default()),
+        |_| {},
+        adapters,
+        None,
+    );
+    session.start(start_args()).unwrap();
+    wait_state(&session, SessionState::Degraded).await;
+    time::timeout(Duration::from_secs(2), async {
+        while !reopening.load(Ordering::Acquire) {
+            time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let blackout = session
+        .blackout(BlackoutArgs {
+            enabled: true,
+            session_id: None,
+        })
+        .unwrap();
+    assert!(blackout.blackout);
+    let result = time::timeout(Duration::from_millis(400), session.stop()).await;
+    release.store(true, Ordering::Release);
+    assert_eq!(result.unwrap().state, SessionState::Idle);
+}
+
 struct DelayedPrepare {
     entered: Arc<tokio::sync::Notify>,
     proceed: Arc<tokio::sync::Notify>,

@@ -24,6 +24,7 @@ const LAMPS: [&str; 3] = [
     "33333333-3333-3333-3333-333333333333",
 ];
 const OWNER: &str = "fixture-application";
+const BRIDGE_ID: &str = "001788fffeabcdef";
 const APP_KEY: &str = "fixture-secret-application-key";
 const CLIENT_KEY: &str = "000102030405060708090a0b0c0d0e0f";
 
@@ -50,6 +51,7 @@ impl Clock for FixtureClock {
 #[derive(Default)]
 struct MockClip {
     offline: AtomicBool,
+    area_missing: AtomicBool,
     refuse_restore: AtomicBool,
     warn_restore: AtomicBool,
     request_delay_ms: AtomicU64,
@@ -176,7 +178,8 @@ impl Fixture {
             .confirm(&id, &trust.probe_id, &trust.fingerprint_sha256)
             .await
             .unwrap();
-        assert_eq!(bridge.id, id);
+        assert_eq!(bridge.id, format!("hue-{BRIDGE_ID}"));
+        let id = bridge.id;
         for path in [legacy_path, self.service.registry_path()] {
             let text = fs::read_to_string(path).unwrap();
             assert!(!text.contains(APP_KEY));
@@ -601,11 +604,97 @@ async fn ribbon_and_two_bulbs_recover_and_restore_through_the_production_session
     assert!(fixture.service.pending().unwrap().is_none());
     let restored = fixture.clip.restored.lock().unwrap();
     for lamp in LAMPS {
-        assert_eq!(
-            restored[lamp],
-            json!({"on":{"on":false},"dimming":{"brightness":37.0}})
-        );
+        assert_eq!(restored[lamp], json!({"on":{"on":false}}));
     }
+}
+
+#[tokio::test]
+async fn slow_clip_and_active_dtls_disconnect_recover_and_stop_to_black() {
+    let fixture = Fixture::new().await;
+    let bridge = fixture.register_legacy().await;
+    let session = fixture.session();
+    fixture
+        .clip
+        .transition_delay_ms
+        .store(80, Ordering::Relaxed);
+    fixture.clip.warn_restore.store(true, Ordering::Relaxed);
+    start(&session, &bridge);
+    state(&session, SessionState::Running).await;
+    fixture.frame_after(0, Some(false)).await;
+    let initial_starts = fixture.clip.starts.load(Ordering::Relaxed);
+    fixture.clip.request_delay_ms.store(350, Ordering::Relaxed);
+    fixture.clip.drop_dtls.store(true, Ordering::Relaxed);
+    let began = Instant::now();
+    state(&session, SessionState::Degraded).await;
+    let resumed = state(&session, SessionState::Running).await;
+    assert!(resumed.armed && began.elapsed() < Duration::from_secs(30));
+    println!("DTLS recovery with 350 ms CLIP responses: {} ms", began.elapsed().as_millis());
+    assert_eq!(
+        fixture.clip.starts.load(Ordering::Relaxed),
+        initial_starts + 1
+    );
+    fixture
+        .frame_after(fixture.clock.now_ms(), Some(false))
+        .await;
+    let stopped = fixture.clock.now_ms();
+    assert_eq!(session.stop().await.state, SessionState::Idle);
+    let frames = fixture.frames.lock().unwrap();
+    let black: Vec<_> = frames
+        .iter()
+        .filter(|(when, packet)| *when >= stopped && dark(packet))
+        .collect();
+    assert!(
+        black.len() >= 3,
+        "received {} final black packets",
+        black.len()
+    );
+    assert!(black
+        .windows(2)
+        .all(|pair| pair[1].0.saturating_sub(pair[0].0) >= 18));
+    assert_eq!(fixture.clip.restored.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn clip_rejection_and_throttled_start_remain_distinct() {
+    for status in [403, 429, 503] {
+        let fixture = Fixture::new().await;
+        let bridge = fixture.register_legacy().await;
+        let session = fixture.session();
+        fixture
+            .clip
+            .next_start_status
+            .store(status, Ordering::Relaxed);
+        start(&session, &bridge);
+        if status == 403 {
+            let result = state(&session, SessionState::Faulted).await;
+            assert!(result
+                .faults
+                .iter()
+                .any(|fault| fault.code == FaultCode::Authentication));
+            assert!(result.restore.is_none());
+        } else {
+            state(&session, SessionState::Running).await;
+            assert_eq!(fixture.clip.starts.load(Ordering::Relaxed), 1);
+            assert_eq!(session.stop().await.state, SessionState::Idle);
+        }
+    }
+}
+
+#[tokio::test]
+async fn start_reports_busy_and_missing_areas_without_claiming_them() {
+    let fixture = Fixture::new().await;
+    let bridge = fixture.register_legacy().await;
+    let session = fixture.session();
+    *fixture.clip.owner.lock().unwrap() = Some("another-app".into());
+    start(&session, &bridge);
+    let busy = state(&session, SessionState::Faulted).await;
+    assert_eq!(busy.faults[0].code, FaultCode::AreaBusy);
+    fixture.clip.area_missing.store(true, Ordering::Relaxed);
+    start(&session, &bridge);
+    let missing = state(&session, SessionState::Faulted).await;
+    assert_eq!(missing.faults[0].code, FaultCode::AreaMissing);
+    assert_eq!(fixture.clip.starts.load(Ordering::Relaxed), 0);
+    assert_eq!(fixture.clip.stops.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test]
@@ -888,6 +977,12 @@ async fn request(
     let mut status = 200;
     let response = match (method, path) {
         ("GET", "/") | ("GET", "/auth/v2") => json!({}),
+        ("GET", "/api/config") => {
+            assert!(!header.contains(APP_KEY), "hardware identity must be requested without credentials");
+            json!({"bridgeid": BRIDGE_ID})
+        }
+        ("GET", "/clip/v2/resource/entertainment_configuration")
+            if fixture.area_missing.load(Ordering::Relaxed) => json!({"errors":[],"data":[]}),
         ("GET", "/clip/v2/resource/entertainment_configuration") => {
             let owner = fixture.owner.lock().unwrap().clone();
             let channels: Vec<_> = (0..3)
@@ -918,6 +1013,17 @@ async fn request(
                 })
                 .collect();
             json!({"errors":[],"data":data})
+        }
+        ("GET", path) if path.starts_with("/clip/v2/resource/light/") => {
+            let id = path.rsplit('/').next().unwrap();
+            let restored = fixture.restored.lock().unwrap();
+            if let Some(update) = restored.get(id) {
+                let mut light = update.clone();
+                light["id"] = id.into();
+                json!({"errors":[],"data":[light]})
+            } else {
+                json!({"errors":[],"data":[]})
+            }
         }
         ("PUT", path)
             if path == format!("/clip/v2/resource/entertainment_configuration/{AREA}") =>

@@ -1160,16 +1160,15 @@ impl Session {
             let policy = crate::settings::safety_policy(&self.state.lock().unwrap().output);
             for _ in 0..3 {
                 time::sleep(TICK).await;
-                let frame = run.ports.governor.apply(
-                    self.clock.now_ms(),
-                    &policy,
-                    FrameMode::ForcedBlack,
-                    black.clone(),
-                );
+                let now = self.clock.now_ms();
+                let frame =
+                    run.ports
+                        .governor
+                        .apply(now, &policy, FrameMode::ForcedBlack, black.clone());
                 let sent = run
                     .ports
                     .sink
-                    .submit(&frame.frame, &self.operation())
+                    .submit_at(&frame.frame, now, true, &self.operation())
                     .await
                     .is_ok_and(|result| was_sent(&result));
                 run.ports.governor.finish_submission(sent);
@@ -1560,45 +1559,61 @@ impl Session {
                     state.in_flight_frame.clone(),
                 )
             };
-            let mut frame = match &snapshot.mode {
-                Some(SessionMode::Test {
-                    pattern: TestPattern::Identify { lamp_id },
-                }) => lamp_frame(lamps, [0.7; 3], Some(lamp_id)),
-                Some(SessionMode::Test {
-                    pattern: TestPattern::Rainbow,
-                }) => {
-                    let theta = now.saturating_sub(started_ms) as f32 * 0.002;
-                    lamp_frame(
-                        lamps,
-                        [0.0, 2.094, 4.189].map(|phase| (1.0 + (theta + phase).cos()) * 0.5),
-                        None,
-                    )
-                }
-                _ => {
-                    let mut positioned = lamps.clone();
-                    if let Some(area) = &snapshot.area {
-                        for item in &mut positioned {
-                            if let Some(lamp) = area.lamps.iter().find(|lamp| lamp.id == item.id) {
-                                item.position = lamp
-                                    .position
-                                    .as_ref()
-                                    .map(|position| position.each_ref().map(float));
+            let sent_at = self.clock.now_ms();
+            let forced_black = mode == FrameMode::ForcedBlack;
+            if ready && !forced_black && !ports.sink.can_submit(sent_at) {
+                frame_drops += 1;
+                continue;
+            }
+            let mut frame = if forced_black {
+                lamp_frame(lamps, [0.0; 3], None)
+            } else {
+                match &snapshot.mode {
+                    Some(SessionMode::Test {
+                        pattern: TestPattern::Identify { lamp_id },
+                    }) => lamp_frame(lamps, [0.7; 3], Some(lamp_id)),
+                    Some(SessionMode::Test {
+                        pattern: TestPattern::Rainbow,
+                    }) => {
+                        let theta = now.saturating_sub(started_ms) as f32 * 0.002;
+                        lamp_frame(
+                            lamps,
+                            [0.0, 2.094, 4.189].map(|phase| (1.0 + (theta + phase).cos()) * 0.5),
+                            None,
+                        )
+                    }
+                    _ => {
+                        let mut positioned = lamps.clone();
+                        if let Some(area) = &snapshot.area {
+                            for item in &mut positioned {
+                                if let Some(lamp) =
+                                    area.lamps.iter().find(|lamp| lamp.id == item.id)
+                                {
+                                    item.position = lamp
+                                        .position
+                                        .as_ref()
+                                        .map(|position| position.each_ref().map(float));
+                                }
                             }
                         }
+                        let frame = ports.renderer.render(
+                            now,
+                            &snapshot,
+                            &show,
+                            &positioned,
+                            &beat,
+                            &policy,
+                        );
+                        let transition = ports.renderer.transition_until_ms().map(Number::from);
+                        let mut state = self.state.lock().unwrap();
+                        if !frame_cancel.is_cancelled()
+                            && transition != state.snapshot.transition_until_ms
+                        {
+                            state.snapshot.transition_until_ms = transition;
+                            self.publish(&mut state);
+                        }
+                        frame
                     }
-                    let frame =
-                        ports
-                            .renderer
-                            .render(now, &snapshot, &show, &positioned, &beat, &policy);
-                    let transition = ports.renderer.transition_until_ms().map(Number::from);
-                    let mut state = self.state.lock().unwrap();
-                    if !frame_cancel.is_cancelled()
-                        && transition != state.snapshot.transition_until_ms
-                    {
-                        state.snapshot.transition_until_ms = transition;
-                        self.publish(&mut state);
-                    }
-                    frame
                 }
             };
             if snapshot.freeze {
@@ -1617,16 +1632,21 @@ impl Session {
             for channel in &mut frame.channels {
                 channel.rgb = channel.rgb.map(|value| value * scale);
             }
-            let mut governed = ports.governor.apply(now, &policy, mode, frame);
+            let mut governed = ports.governor.apply(sent_at, &policy, mode, frame);
             if mode == FrameMode::ForcedBlack {
                 governed.frame = governed.frame.black();
             }
+            operation = self.operation();
             operation.cancellation = frame_cancel;
             let delivery = if ready
                 && !operation.cancellation.is_cancelled()
                 && !crate::platform::suspend_state().0
             {
-                match ports.sink.submit(&governed.frame, &operation).await {
+                match ports
+                    .sink
+                    .submit_at(&governed.frame, sent_at, forced_black, &operation)
+                    .await
+                {
                     Ok(delivery) => {
                         submit_failed = false;
                         delivery
