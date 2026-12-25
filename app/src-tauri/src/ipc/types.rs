@@ -302,7 +302,8 @@ pub struct Scene {
     pub brightness_min: serde_json::Number,
     pub brightness_max: serde_json::Number,
     pub fade_ms: serde_json::Number,
-    pub chase_ms: serde_json::Number,
+    #[serde(deserialize_with = "super::required_nullable")]
+    pub chase_ms: Option<serde_json::Number>,
     pub probability: serde_json::Number,
     pub bands: Vec<Band>,
 }

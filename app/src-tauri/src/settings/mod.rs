@@ -155,7 +155,12 @@ fn load(path: &Path, dir: &Path) -> io::Result<SettingsState> {
                     if let Some(builtin) = builtins.iter().find(|entry| {
                         entry.id == crate::adapters::show::canonical_scene_id(&scene.id)
                     }) {
-                        *scene = builtin.clone();
+                        scene.id.clone_from(&builtin.id);
+                        scene.name.clone_from(&builtin.name);
+                        if builtin.chase_ms.is_none() {
+                            scene.period_beats.clone_from(&builtin.period_beats);
+                            scene.chase_ms = None;
+                        }
                     }
                 }
             }

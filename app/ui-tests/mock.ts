@@ -25,10 +25,11 @@ const specs = [
   ['afterglow', '余韻', 'wash', 'rnb'], ['all_in', '全開', 'build', 'hardstyle'],
 ] as const
 const scenes: Scene[] = specs.map(([id, name, effect, palette_id]) => ({
-  id, name, effect, palette_id, strength: .8, period_beats: effect === 'breathe' ? 4 : 1,
+  id, name, effect, palette_id, strength: .8, period_beats: effect === 'breathe' ? 4 : id === 'afterglow' ? 2 : 1,
   group: id === 'floor_kick' ? { kind: 'lowest', count: 2 } : { kind: 'all' },
   crossfade_ms: 250, builtin: true, brightness_min: .05, brightness_max: .9,
-  fade_ms: 260, chase_ms: 320, probability: 1, bands: ['low', 'low_mid', 'high_mid', 'high'],
+  fade_ms: 260, chase_ms: id === 'left_to_right' || id === 'afterglow' ? null : 320,
+  probability: 1, bands: ['low', 'low_mid', 'high_mid', 'high'],
 }))
 const hex = (value: string): RGB => [0, 2, 4].map(start => Number.parseInt(value.slice(start, start + 2), 16)) as RGB
 const palettes: Palette[] = [

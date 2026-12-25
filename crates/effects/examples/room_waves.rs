@@ -34,6 +34,7 @@ fn positions(bulbs: usize, case: usize) -> Vec<OutputLamp> {
                 format!("Bulb {i}")
             },
             channels: vec![i as u8],
+            archetype: None,
             position: Some([x, 0.0, if i == 0 && case == 2 { 0.12 } else { 0.65 }]),
         })
         .collect();

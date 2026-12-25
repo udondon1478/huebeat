@@ -67,12 +67,14 @@
 |---|---|---|---|---|
 | quiet | しずか | Breathe、全灯を低い振幅でゆっくり | ambient | 0.16〜0.42 / 1400 / 0 |
 | floor_kick | 床でキック | Pulse、低い2灯をキックで発光 | house | 0.05〜1 / 330 / 0 |
-| left_to_right | 左から右 | Chase、x の昇順で発光 | techno | 0.05〜1 / 300 / 380 |
+| left_to_right | 左から右 | Chase、周期1拍。実際の左右位置に沿って隣の灯具へ発光を渡す | techno | 0.05〜1 / 300 / 1拍の58〜88% |
 | by_height | 高さで分担 | Split、低域を床、高域を上部へ | reggaeton | 0.08〜0.95 / 260 / 80 |
 | sparse | まばら | Pulse、全灯から seed 付きの0.38の確率で反応 | drum_and_bass | 0.03〜0.9 / 420 / 0 |
 | together | いっせい | Pulse、全灯を拍で同時に | trance | 0.04〜1 / 240 / 0 |
-| afterglow | 余韻 | Wash、低域に応じて長い減衰 | rnb | 0.12〜0.8 / 1100 / 260 |
+| afterglow | 余韻 | Wash、周期2拍。低域に応じて長く減衰し、左右の逆向きに発光を渡す | rnb | 0.12〜0.8 / 1100 / 2拍の58〜88% |
 | all_in | 全開 | Build、帯域の強さに応じて出力範囲を広げる | hardstyle | 0.35〜1 / 380 / 60 |
+
+「左から右」と「余韻」は、灯具が2〜3個のとき小節ごとに折り返す。この2シーンの `Scene.chase_ms` は `null` とし、移動時間を `period_beats` の58〜88%から求める。
 
 シーン色、ジャンル追従、固定パレットを独立選択し、シーン変更で色設定を失わない。固定6枠の初期値は house、techno、reggaeton、drum_and_bass、trance、hardstyle。A 案の「次を出す」は予約があれば即時適用、なければ現在の次のパッドを即時適用。B 案は既定で次小節、同じ予約を再度押すと即時、現在パッドは取消。位相不明の予約は時刻を null のまま待機し、明示即時も利用できる。新規予約は前の予約を置換。適用失敗は現在を維持して障害を出す。
 
@@ -98,7 +100,7 @@ type BridgeHealth = 'unchecked' | 'checking' | 'reachable' | 'unreachable' | 'tr
 type BridgeStatus = { bridge: Bridge; health: BridgeHealth; checked_at_ms: number | null }
 type Trust = { probe_id: Id; ip: string; fingerprint_sha256: string; expires_at_ms: number }
 type LampRef = { bridge_id: Id; area_id: Id; lamp_id: Id }
-type Lamp = { id: Id; name: string; channels: number[];
+type Lamp = { id: Id; name: string; channels: number[]; archetype: string | null;
   bridge_position: Position | null; position: Position | null; role: Id | null }
 type Area = { id: Id; name: string; availability: 'available' | 'busy' | 'unknown'; lamps: Lamp[] }
 type Delivery = 'not_sent' | 'simulated' | 'sent_unconfirmed' | 'unknown'
@@ -114,7 +116,7 @@ type Effect = 'wash' | 'breathe' | 'pulse' | 'chase' | 'split' | 'build'
 type Group = { kind: 'all' } | { kind: 'lowest'; count: number } | { kind: 'role'; role_id: Id }
 type Scene = { id: Id; name: string; effect: Effect; palette_id: Id; strength: number;
   period_beats: number; group: Group; crossfade_ms: number; builtin: boolean;
-  brightness_min: number; brightness_max: number; fade_ms: number; chase_ms: number;
+  brightness_min: number; brightness_max: number; fade_ms: number; chase_ms: number | null;
   probability: number; bands: Band[] }
 type CueWhen = 'now' | 'beat' | 'bar'
 type Cue = { id: Id; scene_id: Id; when: CueWhen; due_ms: number | null }

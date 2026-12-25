@@ -31,7 +31,7 @@ export type Effect = 'wash' | 'breathe' | 'pulse' | 'chase' | 'split' | 'build'
 export type Group = { kind: 'all' } | { kind: 'lowest'; count: number } | { kind: 'role'; role_id: Id }
 export type Scene = { id: Id; name: string; effect: Effect; palette_id: Id; strength: number;
   period_beats: number; group: Group; crossfade_ms: number; builtin: boolean;
-  brightness_min: number; brightness_max: number; fade_ms: number; chase_ms: number;
+  brightness_min: number; brightness_max: number; fade_ms: number; chase_ms: number | null;
   probability: number; bands: Band[] }
 export type CueWhen = 'now' | 'beat' | 'bar'
 export type Cue = { id: Id; scene_id: Id; when: CueWhen; due_ms: number | null }

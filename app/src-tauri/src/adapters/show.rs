@@ -78,11 +78,11 @@ pub fn scenes() -> Vec<Scene> {
             let (name, effect, low, high, decay, chase, period) = match scene {
                 Preset::Calm => ("しずか", Effect::Breathe, 0.16, 0.42, 1400, 0, 4),
                 Preset::FloorKick => ("床でキック", Effect::Pulse, 0.05, 1.0, 330, 0, 1),
-                Preset::Sweep => ("左から右", Effect::Chase, 0.05, 1.0, 300, 380, 1),
+                Preset::Sweep => ("左から右", Effect::Chase, 0.05, 1.0, 300, 0, 1),
                 Preset::Split => ("高さで分担", Effect::Split, 0.08, 0.95, 260, 80, 1),
                 Preset::Sparse => ("まばら", Effect::Pulse, 0.03, 0.9, 420, 0, 1),
                 Preset::Unison => ("いっせい", Effect::Pulse, 0.04, 1.0, 240, 0, 1),
-                Preset::Afterglow => ("余韻", Effect::Wash, 0.12, 0.8, 1100, 260, 1),
+                Preset::Afterglow => ("余韻", Effect::Wash, 0.12, 0.8, 1100, 0, 2),
                 Preset::Full => ("全開", Effect::Build, 0.35, 1.0, 380, 60, 1),
             };
             Scene {
@@ -102,7 +102,8 @@ pub fn scenes() -> Vec<Scene> {
                 brightness_min: crate::session::number(low),
                 brightness_max: crate::session::number(high),
                 fade_ms: decay.into(),
-                chase_ms: chase.into(),
+                chase_ms: (!matches!(scene, Preset::Sweep | Preset::Afterglow))
+                    .then(|| chase.into()),
                 probability: if scene == Preset::Sparse {
                     crate::session::number(0.38)
                 } else {
