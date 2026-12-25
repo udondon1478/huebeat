@@ -11,6 +11,9 @@ use core_types::{
 use rustfft::num_complex::Complex;
 use rustfft::Fft;
 
+mod grid;
+pub use grid::{AudioBeatClock, BeatClockConfig};
+
 pub const FFT_SIZE: usize = 2048;
 pub const HOP_SIZE: usize = 512;
 /// UI spectrum resolution (log-spaced bins).
