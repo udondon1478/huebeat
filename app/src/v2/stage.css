@@ -1,0 +1,43 @@
+.stage { min-height:100dvh; background:#242526; color:#eeede8; --key:#434447; --key-hover:#525357; --sub:#bdbdb9; --active:#dad9d2; font-variant-numeric:tabular-nums }
+.stage button,.stage select { font-size:18px; font-weight:400; padding:12px 20px; border:0; border-radius:7px; background:var(--key) }
+.stage button:hover:not(:disabled) {background:var(--key-hover)}
+.stage .go,.stage .go:hover:not(:disabled),.stage button[aria-pressed=true],.stage button[aria-pressed=true]:hover,.stage .on { color:#111; background:var(--active); font-weight:700 }
+.stage button.go { font-size:20px; padding:15px 30px }
+.stage button:disabled { background:transparent; color:var(--sub); box-shadow:inset 0 0 0 2px #6a6c6f }
+.stage .black {border:2px solid #dad9d2; font-weight:700; font-size:22px}
+.stage .warning { background:repeating-linear-gradient(135deg,#3b3c3e 0 9px,#0c0c0c 9px 18px) left center/12px 100% no-repeat; padding:8px 24px; margin-bottom:12px; font-size:20px; color:#eeede8 }
+.stageCenter { display:flex; flex-direction:column; justify-content:space-between; align-items:center; padding:32px; text-align:center }
+.stageCenter header { width:100%; display:flex; justify-content:space-between; align-items:center; font-size:22px }
+.stageCenter section { margin:auto }
+.stageCenter h1 { font-size:clamp(42px,7vw,92px); margin-bottom:36px }
+.stageCenter .black { min-width:320px; min-height:100px; font-size:36px }
+.setupStage { height:100dvh; display:grid; grid-template-columns:264px minmax(0,1fr) }
+.setupStage nav { display:flex; flex-direction:column; background:#303133; padding:28px 0 20px }
+.setupStage nav h2 {font-size:18px;padding:0 28px 22px}
+.setupStage nav ul {padding:0}
+.setupStage nav li {list-style:none;display:flex;align-items:baseline;justify-content:space-between;padding:13px 28px;font-size:18px}
+.setupStage nav li small {font-size:14px}
+.setupStage nav p {margin-top:auto;padding:0 28px 12px;font-size:14px;line-height:1.65;color:var(--sub)}
+.setupStage nav button {margin:5px 18px;padding:8px;font-size:16px}
+.setupStage section {padding:44px 56px 32px;display:flex;flex-direction:column;min-height:0;min-width:0;overflow:auto}
+.setupStage h1 {font-size:clamp(32px,3.1vw,44px);line-height:1.3;max-width:22em;text-wrap:balance}
+.setupStage h1+p {margin-top:10px;font-size:19px;color:var(--sub);max-width:40em;line-height:1.7}
+.setupStage .body {flex:1;min-height:210px;margin:28px 0 24px;display:flex;flex-direction:column}
+.setupStage .rows {display:flex;flex-direction:column;gap:4px;overflow:auto}
+.setupStage .row {display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.5fr) 150px;gap:24px;align-items:center;min-height:66px;padding:6px 20px;text-align:left;flex:none;overflow-wrap:anywhere}
+.setupStage .row small {text-align:right;font-size:15px}
+.setupStage .meter {height:14px;background:black;border-radius:2px;overflow:hidden}
+.setupStage .meter i {display:block;height:100%;background:#aaa}
+.setupStage .place {position:relative;background:black;flex:1;min-height:180px;border-radius:2px;overflow:hidden}
+.setupStage .body:has(.place) {min-height:370px}
+.setupStage canvas {position:absolute;inset:0;width:100%;height:100%}
+.setupStage .range {display:grid;grid-template-columns:1fr 190px;gap:32px;align-items:center;margin:18px 0}
+.setupStage .range input {appearance:none;width:100%;height:56px;background:black;border-radius:2px;cursor:ew-resize}
+.setupStage .range input::-webkit-slider-thumb {appearance:none;width:30px;height:68px;background:linear-gradient(90deg,#dad9d2 42%,#111 42% 58%,#dad9d2 58%);border-radius:3px}
+.setupStage output {font-size:76px;font-weight:700;line-height:1;text-align:right;letter-spacing:-.03em}
+.setupStage output small {font-size:26px}
+.stage .options,.stage footer {display:flex;align-items:center;gap:14px;flex-wrap:wrap;justify-content:center}
+.stage .options label {margin-left:auto}
+.stage footer {gap:20px;min-height:60px}
+.stage footer span {flex:1;font-size:17px;color:var(--sub)}
+@media(max-width:1000px){.setupStage{grid-template-columns:1fr;height:auto;min-height:100dvh;grid-template-rows:auto 1fr}.setupStage nav{padding:10px 18px;display:block}.setupStage nav ul{display:flex;justify-content:space-between}.setupStage nav li{padding:10px;gap:8px}.setupStage nav p,.setupStage nav h2{display:none}.setupStage section{padding:28px}.setupStage .rows{max-height:55vh}.setupStage .row{grid-template-columns:1fr 1fr 110px}}

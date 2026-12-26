@@ -1,4 +1,4 @@
 import { createRoot } from 'react-dom/client'
-import { App } from './App'
+import { Stage } from './v2/Stage'
 
-createRoot(document.getElementById('root')!).render(<App/>)
+createRoot(document.getElementById('root')!).render(<Stage/>)
