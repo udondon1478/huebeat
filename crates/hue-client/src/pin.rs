@@ -125,10 +125,15 @@ fn http(verification: Verification) -> Result<reqwest::Client> {
 /// which must be compared with an independently confirmed fingerprint.
 pub async fn probe(endpoint: SocketAddr) -> Result<Fingerprint> {
     let seen = Arc::new(OnceLock::new());
-    http(Verification::Observe(seen.clone()))?
+    let response = http(Verification::Observe(seen.clone()))?
         .get(format!("https://{endpoint}/"))
         .send()
         .await?;
+    crate::diag::record(format!(
+        "GET probe http={} bytes={:?}",
+        response.status().as_u16(),
+        response.content_length()
+    ));
     seen.get().copied().ok_or(HueError::TrustRequired)
 }
 
@@ -152,10 +157,7 @@ impl TrustedBridge {
             .get(format!("https://{}/api/config", self.endpoint))
             .send()
             .await?;
-        if !response.status().is_success() {
-            return Err(HueError::HttpStatus(response.status()));
-        }
-        let body: serde_json::Value = response.json().await?;
+        let body = crate::diag::body(response, "GET", "config").await?;
         body["bridgeid"]
             .as_str()
             .filter(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -385,7 +387,10 @@ mod tests {
             panic!("settings replacement requires an authenticated bridge")
         })
         .await;
-        assert!(matches!(result, Err(MigrationError::Authentication)));
+        assert!(matches!(
+            result,
+            Err(MigrationError::Bridge(HueError::Identity(None)))
+        ));
         assert!(store.get("fixture").unwrap().is_none());
         assert!(server.await.unwrap().is_none());
     }
@@ -398,6 +403,7 @@ mod tests {
         let error = client.lights().await.unwrap_err();
         assert!(matches!(error, HueError::Rejected));
         assert!(!error.to_string().contains("mock-secret-value"));
+        assert!(!crate::diag::export().contains("mock-secret-value"));
         assert!(server
             .await
             .unwrap()

@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core'
 import { useEffect, useRef, useState } from 'react'
 import type { AnalysisDetail, Area, BridgeStatus, ChannelPair, Device, Discovery, Input, Lamp, Position, SettingsPatch, SetupEvent, Trust } from './ipc/types'
 import { displayInterval, type Console } from './useConsole'
@@ -24,6 +25,7 @@ export function Setup({ console, side, perform }: {
   const { request, run, transport, report, refreshSettings, monitorInput, settings, setSettings, area, setArea } = console
   const saved = settings?.settings
   const [devices, setDevices] = useState<Device[]>([])
+  const [diagnostic, setDiagnostic] = useState<string>()
   const [bridges, setBridges] = useState<BridgeStatus[]>([])
   const [areas, setAreas] = useState<Area[]>([])
   const [discoveries, setDiscoveries] = useState<Discovery[]>([])
@@ -55,7 +57,7 @@ export function Setup({ console, side, perform }: {
     pairs.push([device.channels[i].index, device.channels[i + 1].index])
   }
   const output = saved?.target
-  const bridgeId = bridgeSelection ?? (output?.kind === 'hue' ? output.bridge_id : '')
+  const bridgeId = bridgeSelection ?? (output?.kind === 'hue' ? output.bridge_id : bridges[0]?.bridge.id ?? '')
   const selectedBridge = bridges.find(item => item.bridge.id === bridgeId)
   const areaId = output?.kind === 'hue' && output.bridge_id === bridgeId ? output.area_id : ''
   const target = console.snapshot?.target
@@ -145,9 +147,25 @@ export function Setup({ console, side, perform }: {
     }
   }
 
+  const [loaded, setLoaded] = useState<string>()
+  const attempted = useRef<string | undefined>(undefined)
+  const registered = selectedBridge && selectedBridge.health !== 'legacy'
+  function clearWarnings() {
+    for (const key of ['setup-event', 'v1_check_bridge', 'v1_confirm_bridge_trust', 'v1_pair_bridge', 'v1_probe_bridge', 'v1_list_areas', 'v1_forget_bridge']) report(key)
+    setLoaded(undefined)
+    attempted.current = undefined
+  }
+  useEffect(() => {
+    if (registered && !locked && attempted.current !== bridgeId) {
+      attempted.current = bridgeId
+      void loadAreas(bridgeId)
+    }
+  }, [registered, locked, bridgeId])
+
   async function loadAreas(id: string) {
     const options = await withOperation('loading_areas', operation_id => request('v1_list_areas', { operation_id, bridge_id: id }))
     if (options) {
+      setLoaded(id)
       setAreas(options)
       setArea(options.find(item => item.id === areaId))
     }
@@ -205,7 +223,7 @@ export function Setup({ console, side, perform }: {
   const layoutReady = Boolean(chosenArea?.lamps.length && overlayLamps.every(lampPosition) && !position && role === undefined)
   const canStart = inputReady && !snapshot?.restore &&
     (output?.kind === 'hue' && saved?.input.kind !== 'synthetic' ? areaReady : simulationReady)
-  const nextStep = !inputReady ? 0 : simulationReady ? 4 : simulationInput ? 2 : !selectedBridge ? 1 : !areaReady ? 2 : !layoutReady ? 3 : 4
+  const nextStep = !inputReady ? 0 : simulationReady ? 4 : simulationInput ? 2 : !registered ? 1 : !areaReady ? 2 : !layoutReady ? 3 : 4
   const nextInstructions = ['入力機器とチャンネル対を選びます。', '照明を使うブリッジを探します。',
     '演奏に使うエリアを選びます。', '灯具を選んで配置を確認します。', '準備がそろいました。']
   const meterStatus = monitor?.clipping ? '音割れ' : monitor?.input_state === 'signal' ? '信号あり'
@@ -216,6 +234,8 @@ export function Setup({ console, side, perform }: {
   return <main className={'setup' + (areaReady ? ' area-ready' : '')}>
     <header className="setup-header">
       <h1>準備</h1>
+      <button onClick={() => void invoke<string>('save_diagnostics', { warnings: console.warnings.current })
+        .then(path => setDiagnostic('保存先 ' + path), () => setDiagnostic('診断を保存できませんでした。'))}>診断を保存</button>
       <span>{active ? 'セッション実行中' : snapshot?.restore ? '演奏を開始できません' : canStart ? '演奏を開始できます' : '音声入力とエリアを選んでください'}</span>
       <button onClick={() => {
         if (console.monitor) void monitorInput(null)
@@ -225,6 +245,7 @@ export function Setup({ console, side, perform }: {
         ? <button onClick={() => void run('v1_stop', {})} disabled={snapshot?.state === 'stopping'}>停止</button>
         : <button id="setup-start" className="start" onClick={() => void start()} disabled={!canStart || locked}>演奏をはじめる</button>}
     </header>
+    {diagnostic && <p role="status" style={{overflowWrap: "anywhere"}}>{diagnostic}</p>}
     <nav className="setup-progress" aria-label="準備の手順">
       <ol>{setupSteps.map(([id, label], index) => <li key={id}>
         <a href={'#' + id} aria-current={index === nextStep ? 'step' : undefined}>
@@ -329,9 +350,9 @@ export function Setup({ console, side, perform }: {
           <h2>Hueブリッジ</h2>
           <p className="indicator" role="status">{setupText[operation] || (selectedBridge?.health === 'reachable' ? '接続済み' :
             selectedBridge?.health === 'unreachable' ? '通信断' : selectedBridge?.health === 'trust_changed' ? '指紋が変わりました' :
-            selectedBridge ? '登録済み · 接続未確認' : '未接続')}</p>
-          {bridges.length > 0 && <label>登録済みブリッジ<select disabled={locked} value={bridgeId}
-            onChange={event => { setBridgeSelection(event.currentTarget.value); setPairAgain(false); setAreas([]); setArea(undefined); setTrust(undefined) }}>
+            selectedBridge?.health === 'legacy' ? '再登録が必要' : selectedBridge ? '登録済み · 接続未確認' : '未接続')}</p>
+          {bridges.length > 0 && <label>ブリッジ<select disabled={locked} value={bridgeId}
+            onChange={event => { clearWarnings(); setBridgeSelection(event.currentTarget.value); setPairAgain(false); setAreas([]); setArea(undefined); setTrust(undefined) }}>
             <option value="">ブリッジを選択</option>
             {bridges.map(item => <option key={item.bridge.id} value={item.bridge.id}>{item.bridge.label} · {item.bridge.ip}</option>)}
           </select></label>}
@@ -342,7 +363,7 @@ export function Setup({ console, side, perform }: {
               })}>ブリッジを探す</button>
             {bridgeId && <button disabled={locked} onClick={() => void withOperation('checking', operation_id =>
               request('v1_check_bridge', { operation_id, bridge_id: bridgeId })).then(value => {
-                if (value) setBridges(list => list.map(item => item.bridge.id === value.bridge.id ? value : item))
+                setBridges(list => list.map(item => item.bridge.id === bridgeId ? value ?? { ...item, health: item.health === 'legacy' ? 'legacy' : 'unchecked' } : item))
               })}>接続を確認</button>}
           </div>
           {selectedBridge && (forgetBridge === bridgeId ? <div role="group" aria-label="登録削除の確認">
@@ -352,7 +373,7 @@ export function Setup({ console, side, perform }: {
               report('v1_forget_bridge', result.ok ? undefined : result.error)
               if (!result.ok) return
               setBridges(list => list.filter(item => item.bridge.id !== bridgeId))
-              setBridgeSelection('')
+              clearWarnings(); setBridgeSelection('')
               setAreas([])
               setArea(undefined)
               setForgetBridge(undefined)
@@ -383,7 +404,7 @@ export function Setup({ console, side, perform }: {
           {selectedBridge && selectedBridge.bridge.ip === ip.trim() &&
             <label><input type="checkbox" checked={pairAgain} disabled={locked}
               onChange={event => { setPairAgain(event.target.checked); setTrust(undefined) }}/>
-              登録済みブリッジをペアリングし直す
+              選択したブリッジをペアリングし直す
             </label>}
           {selectedBridge && selectedBridge.bridge.ip !== ip.trim() &&
             <label><input type="checkbox" checked={moveBridge} disabled={locked}
@@ -403,10 +424,14 @@ export function Setup({ console, side, perform }: {
               if (bridge) {
                 setPairAgain(false)
                 setTrust(undefined)
+                clearWarnings()
+                setAreas([])
+                setArea(undefined)
+                attempted.current = bridge.id
                 setBridgeSelection(bridge.id)
                 setBridges(list => [...list.filter(item => item.bridge.id !== bridge.id && item.bridge.id !== trustBridge), { bridge, health: 'reachable', checked_at_ms: null }])
                 const result = await request('v1_list_areas', { operation_id, bridge_id: bridge.id })
-                if (result) setAreas(result)
+                if (result) { setLoaded(bridge.id); setAreas(result); setArea(result.find(item => item.id === areaId)) }
               }
             })}>{trustBridge ? '指紋を登録' : 'ペアリング'}</button>
           </div>}
@@ -416,6 +441,7 @@ export function Setup({ console, side, perform }: {
           <h2>{simulationInput ? '出力先' : 'エリア'}</h2>
           {!bridgeId && !simulationInput && <p>ブリッジを登録するとエリアを選べます。</p>}
           {bridgeId && <>
+            {loaded === bridgeId && !areas.length && <p>Hue アプリでエリアを作ってください。</p>}
             <label>エンターテインメントエリア<select className={nextStep === 2 && areas.length ? 'next-control' : undefined} disabled={locked || !areas.length} value={areaId}
               onChange={event => {
                 const chosen = areas.find(item => item.id === event.currentTarget.value)

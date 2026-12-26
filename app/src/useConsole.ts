@@ -7,6 +7,7 @@ export const desktop = { call, subscribe }
 export const displayInterval = 360
 
 export function useConsole(transport: Transport) {
+  const warnings = useRef<[number, Fault['code']][]>([])
   const [snapshot, setSnapshot] = useState<Snapshot>()
   const [telemetry, setTelemetry] = useState<Telemetry>()
   const [settings, setSettings] = useState<SettingsState>()
@@ -23,11 +24,16 @@ export function useConsole(transport: Transport) {
   const receive = useCallback((next: Snapshot) => {
     if (latest.current && next.seq <= latest.current.seq) return
     if (latest.current?.session_id !== next.session_id) latestFrame.current = undefined
+    for (const fault of next.faults) {
+      if (!latest.current?.faults.some(f => f.code === fault.code && f.message === fault.message))
+        warnings.current = [...warnings.current.slice(-99), [Date.now(), fault.code]]
+    }
     latest.current = next
     setSnapshot(next)
   }, [])
 
   const report = useCallback((key: string, fault?: Fault) => {
+    if (fault) warnings.current = [...warnings.current.slice(-99), [Date.now(), fault.code]]
     setFaults(previous => {
       if (!fault && !previous[key]) return previous
       const next = { ...previous }
@@ -129,7 +135,7 @@ export function useConsole(transport: Transport) {
 
   return { snapshot, latest, telemetry: telemetry?.monitor_id === monitor?.id && monitor
     ? telemetry : telemetry?.monitor_id === null && telemetry.session_id === snapshot?.session_id ? telemetry : undefined,
-    settings, setSettings, refreshSettings, scenes, palettes, previews, faults, report, request, run,
+    settings, setSettings, refreshSettings, scenes, palettes, previews, warnings, faults, report, request, run,
     monitor, monitorInput, transport, area, setArea }
 }
 export type Console = ReturnType<typeof useConsole>

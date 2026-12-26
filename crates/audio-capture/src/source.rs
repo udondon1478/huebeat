@@ -6,6 +6,15 @@ use std::sync::{
     Arc,
 };
 
+static OPEN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static PEAK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub fn diagnostics() -> String {
+    format!(
+        "{} peak={}",
+        OPEN.lock().unwrap(),
+        f32::from_bits(PEAK.load(Ordering::Relaxed))
+    )
+}
 const PROBE_MS: u64 = 500;
 const GAP_MS: u64 = 120;
 const QUIET: f32 = 0.001;
@@ -77,6 +86,10 @@ impl Timeline {
             self.next_sample = block.first_sample + frames;
             self.until_ms = block.captured_at_ms + frames * 1000 / self.rate as u64;
             self.meter = InputMeter::measure(&block.interleaved, dropped);
+            PEAK.fetch_max(
+                10f32.powf(self.meter.peak_dbfs / 20.).to_bits(),
+                Ordering::Relaxed,
+            );
             if block
                 .interleaved
                 .iter()
@@ -258,9 +271,18 @@ impl AudioSource for CpalAudioSource {
             }
         };
         let host = cpal::default_host();
+        PEAK.store(0, Ordering::Relaxed);
+        *OPEN.lock().unwrap() = format!("input={kind:?} stage=resolve");
         let (device, id) = resolve(&host, kind, id).map_err(|e| port_error(e, true))?;
         let initial_default = default_endpoint(&host, kind).and_then(|d| d.id().ok());
+        OPEN.lock().unwrap().push_str(" stage=format");
         let config = configuration(&device, kind).map_err(|e| port_error(e, true))?;
+        OPEN.lock().unwrap().push_str(&format!(
+            " channels={} hz={} format={:?} stage=selection",
+            config.channels(),
+            config.sample_rate(),
+            config.sample_format()
+        ));
         let selection =
             selected_channels(config.channels(), pair).map_err(|e| port_error(e, false))?;
         let channels = selection.len() as u16;
@@ -272,6 +294,7 @@ impl AudioSource for CpalAudioSource {
         let dropped_error = dropped.clone();
         let clock = self.clock.clone();
         let mut first_sample = 0;
+        OPEN.lock().unwrap().push_str(" stage=open");
         let stream = build_stream(
             &device,
             config,
@@ -310,6 +333,7 @@ impl AudioSource for CpalAudioSource {
         if operation.is_finished(self.clock.now_ms()) {
             return Err(port_error("capture open cancelled or expired", true));
         }
+        OPEN.lock().unwrap().push_str(" ok=true");
         self.running = Some(Running {
             _stream: stream,
             kind,

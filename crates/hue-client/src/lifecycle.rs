@@ -495,12 +495,16 @@ impl HueClient {
                 let service = records(&services)
                     .find(|value| value["id"] == service_id)
                     .ok_or_else(malformed_membership)?;
-                let owner = service
-                    .pointer("/owner/rid")
-                    .and_then(Value::as_str)
-                    .ok_or_else(malformed_membership)?;
-                let mut matches = records(&lights).filter(|light| {
-                    light.pointer("/owner/rid").and_then(Value::as_str) == Some(owner)
+                let renderer = service
+                    .pointer("/renderer_reference/rid")
+                    .and_then(Value::as_str);
+                let owner = service.pointer("/owner/rid").and_then(Value::as_str);
+                let mut matches = records(&lights).filter(|light| match renderer {
+                    Some(id) => light["id"] == id,
+                    None => {
+                        owner.is_some()
+                            && light.pointer("/owner/rid").and_then(Value::as_str) == owner
+                    }
                 });
                 let light = matches.next().ok_or_else(malformed_membership)?;
                 if matches.next().is_some() {
@@ -738,7 +742,7 @@ fn array(value: &Value) -> Result<&[Value]> {
 }
 
 fn malformed_membership() -> HueError {
-    HueError::Unexpected("invalid or ambiguous entertainment channel membership".into())
+    HueError::Membership
 }
 
 #[cfg(test)]

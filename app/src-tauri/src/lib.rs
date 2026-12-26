@@ -11,6 +11,7 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    hue_client::diag::record("launch".into());
     tracing_subscriber::fmt::init();
     use ipc::commands::*;
     use session::{Event, Session};
@@ -19,6 +20,8 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let handle = app.handle().clone();
+            #[cfg(feature = "isolated-desktop")]
+            assert_ne!(app.config().identifier, "pw.hue2.app");
             let config_dir = app.path().app_config_dir()?;
             let clock = Arc::new(adapters::sim::AppClock::default());
             let hue = Arc::new(adapters::hue::Service::new(
@@ -89,6 +92,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            save_diagnostics,
             v1_snapshot,
             v1_start,
             v1_stop,
@@ -119,4 +123,32 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running simulator");
+}
+
+#[tauri::command]
+fn save_diagnostics(
+    app: tauri::AppHandle,
+    warnings: Vec<(u64, ipc::types::FaultCode)>,
+) -> Result<String, ()> {
+    use std::io::Write;
+    let dir = app.path().app_config_dir().map_err(|_| ())?;
+    std::fs::create_dir_all(&dir).map_err(|_| ())?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| ())?
+        .as_millis();
+    let path = dir.join(format!("huebeat-{now}.txt"));
+    let mut file = std::fs::File::create_new(&path).map_err(|_| ())?;
+    writeln!(
+        file,
+        "huebeat {}\n{}\n{}",
+        env!("CARGO_PKG_VERSION"),
+        hue_client::diag::export(),
+        audio_capture::diagnostics()
+    )
+    .map_err(|_| ())?;
+    for (ms, code) in warnings {
+        writeln!(file, "warning unix_ms={ms} {code:?}").map_err(|_| ())?
+    }
+    Ok(path.display().to_string())
 }

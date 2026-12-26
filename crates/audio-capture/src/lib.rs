@@ -4,7 +4,7 @@ use cpal::{FromSample, Sample};
 use serde::Serialize;
 
 mod source;
-pub use source::{CpalAudioSource, InputMeter};
+pub use source::{diagnostics, CpalAudioSource, InputMeter};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {

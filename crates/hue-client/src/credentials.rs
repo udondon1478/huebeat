@@ -15,8 +15,8 @@ pub struct Credentials {
 
 #[derive(Debug, thiserror::Error)]
 pub enum MigrationError {
-    #[error("approved bridge could not authenticate the legacy credentials")]
-    Authentication,
+    #[error("legacy bridge verification failed")]
+    Bridge(crate::HueError),
     #[error("credential store write or read failed")]
     Store,
     #[error("credential store already contains different credentials")]
@@ -37,12 +37,12 @@ pub async fn migrate_legacy<S: CredentialStore>(
     store: &mut S,
     replace_settings: impl FnOnce() -> std::io::Result<()>,
 ) -> Result<(), MigrationError> {
-    let client = crate::HueClient::with_trust(bridge, credentials)
-        .map_err(|_| MigrationError::Authentication)?;
+    let client =
+        crate::HueClient::with_trust(bridge, credentials).map_err(MigrationError::Bridge)?;
     client
         .application_id()
         .await
-        .map_err(|_| MigrationError::Authentication)?;
+        .map_err(MigrationError::Bridge)?;
     commit_migration(bridge_id, credentials, store, replace_settings)
 }
 

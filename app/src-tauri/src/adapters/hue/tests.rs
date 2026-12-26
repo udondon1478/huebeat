@@ -78,11 +78,14 @@ async fn revoked_legacy_key_can_be_replaced_without_editing_toml() {
         );
     }
     f.clip.pair_button_required.store(true, Ordering::Relaxed);
-    assert!(f
-        .service
-        .pair(&t.probe_id, &t.fingerprint_sha256, Some(&id))
-        .await
-        .is_err());
+    assert_eq!(
+        f.service
+            .pair(&t.probe_id, &t.fingerprint_sha256, Some(&id))
+            .await
+            .unwrap_err()
+            .code,
+        FaultCode::LinkButton
+    );
     assert!(!f.service.registry_path().exists());
     f.clip.pair_button_required.store(false, Ordering::Relaxed);
     let bridge = f
@@ -334,6 +337,9 @@ impl Clock for FixtureClock {
 
 #[derive(Default)]
 struct MockClip {
+    desktop: AtomicBool,
+    auth_status: AtomicU64,
+    broken: AtomicBool,
     pair_button_required: AtomicBool,
     offline: AtomicBool,
     area_missing: AtomicBool,
@@ -1440,14 +1446,23 @@ async fn https_fixture(state: Arc<MockClip>) -> (SocketAddr, JoinHandle<()>) {
     .with_single_cert(vec![cert.cert.der().clone()], key)
     .unwrap();
     let acceptor = TlsAcceptor::from(Arc::new(config));
-    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socket = TcpListener::bind((
+        "127.0.0.1",
+        if state.desktop.load(Ordering::Relaxed) {
+            443
+        } else {
+            0
+        },
+    ))
+    .await
+    .unwrap();
     let endpoint = socket.local_addr().unwrap();
     let task = tokio::spawn(async move {
         while let Ok((stream, _)) = socket.accept().await {
             let acceptor = acceptor.clone();
             let fixture = state.clone();
             tokio::spawn(async move {
-                let _ = timeout(Duration::from_secs(2), request(fixture, acceptor, stream)).await;
+                let _ = timeout(Duration::from_secs(30), request(fixture, acceptor, stream)).await;
             });
         }
     });
@@ -1463,73 +1478,113 @@ async fn request(
         return Ok(());
     }
     let mut tls = acceptor.accept(stream).await?;
-    let mut header = Vec::new();
-    while !header.ends_with(b"\r\n\r\n") {
-        if header.len() >= 8_192 {
-            return Err(io::Error::other("fixture header too large"));
+    loop {
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            if header.len() >= 8_192 {
+                return Err(io::Error::other("fixture header too large"));
+            }
+            header.push(tls.read_u8().await?);
         }
-        header.push(tls.read_u8().await?);
-    }
-    let header = String::from_utf8(header).map_err(io::Error::other)?;
-    let mut request = header.lines().next().unwrap_or("").split_whitespace();
-    let method = request.next().unwrap_or("");
-    let path = request.next().unwrap_or("");
-    fixture.requests.fetch_add(1, Ordering::Relaxed);
-    let protected = path == "/auth/v2" || path.starts_with("/clip/v2/");
-    if protected {
-        if !header.lines().any(|line| {
-            line.eq_ignore_ascii_case(&format!("hue-application-key: {APP_KEY}"))
-                || line.eq_ignore_ascii_case("hue-application-key: replacement-fixture-key")
-        }) {
-            return Err(io::Error::other("fixture authentication missing"));
+        let header = String::from_utf8(header).map_err(io::Error::other)?;
+        let mut request = header.lines().next().unwrap_or("").split_whitespace();
+        let method = request.next().unwrap_or("");
+        let path = request.next().unwrap_or("");
+        fixture.requests.fetch_add(1, Ordering::Relaxed);
+        let protected = path == "/auth/v1" || path.starts_with("/clip/v2/");
+        let mut forbidden = false;
+        if protected {
+            if !header.lines().any(|line| {
+                line.eq_ignore_ascii_case(&format!("hue-application-key: {APP_KEY}"))
+                    || line.eq_ignore_ascii_case("hue-application-key: replacement-fixture-key")
+            }) {
+                forbidden = true;
+            }
+            if !forbidden {
+                fixture.authenticated.fetch_add(1, Ordering::Relaxed);
+            }
         }
-        fixture.authenticated.fetch_add(1, Ordering::Relaxed);
-    }
-    let length = header
-        .lines()
-        .find_map(|line| line.strip_prefix("content-length: "))
-        .and_then(|length| length.parse::<usize>().ok())
-        .unwrap_or(0)
-        .min(8192);
-    let mut body = vec![0; length];
-    tls.read_exact(&mut body).await?;
-    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    sleep(Duration::from_millis(
-        fixture.request_delay_ms.load(Ordering::Relaxed),
-    ))
-    .await;
-    let mut status = 200;
-    let response = match (method, path) {
-        ("GET", "/") | ("GET", "/auth/v2") => json!({}),
-        ("POST", "/api") if fixture.pair_button_required.load(Ordering::Relaxed) =>
-            json!([{"error":{"type":101,"description":"link button not pressed"}}]),
-        ("POST", "/api") => json!([{"success":{"username":"replacement-fixture-key","clientkey":CLIENT_KEY}}]),
-        ("GET", "/api/config") => {
-            assert!(!header.contains(APP_KEY), "hardware identity must be requested without credentials");
-            json!({"bridgeid": BRIDGE_ID})
-        }
-        ("GET", "/clip/v2/resource/entertainment_configuration")
-            if fixture.area_missing.load(Ordering::Relaxed) => json!({"errors":[],"data":[]}),
-        ("GET", "/clip/v2/resource/entertainment_configuration") => {
-            let owner = fixture.owner.lock().unwrap().clone();
-            let channels: Vec<_> = (0..3)
+        let length = header
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .and_then(|length| length.parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(8192);
+        let mut body = vec![0; length];
+        tls.read_exact(&mut body).await?;
+        let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        sleep(Duration::from_millis(
+            fixture.request_delay_ms.load(Ordering::Relaxed),
+        ))
+        .await;
+        let mut status = 200;
+        let response = match (method, path) {
+            _ if forbidden => {
+                status = 403;
+                json!({})
+            }
+            ("GET", "/auth/v1") => {
+                let code = fixture.auth_status.load(Ordering::Relaxed);
+                if code == 408 {
+                    sleep(Duration::from_secs(5)).await;
+                }
+                if code > 0 {
+                    status = code;
+                }
+                json!({})
+            }
+            ("GET", "/") => json!({}),
+            ("POST", "/api") if fixture.pair_button_required.swap(false, Ordering::Relaxed) => {
+                json!([{"error":{"type":101,"description":"link button not pressed"}}])
+            }
+            ("POST", "/api") => {
+                json!([{"success":{"username":"replacement-fixture-key","clientkey":CLIENT_KEY}}])
+            }
+            ("GET", "/api/config") => {
+                assert!(
+                    !header.contains(APP_KEY),
+                    "hardware identity must be requested without credentials"
+                );
+                json!({"bridgeid": BRIDGE_ID,"modelid":"BSB002","swversion":"12345678"})
+            }
+            ("GET", "/clip/v2/resource/entertainment_configuration")
+                if fixture.area_missing.load(Ordering::Relaxed) =>
+            {
+                json!({"errors":[],"data":[]})
+            }
+            ("GET", "/clip/v2/resource/entertainment_configuration") => {
+                let owner = fixture.owner.lock().unwrap().clone();
+                let channels: Vec<_> = (0..3)
                 .map(|i| {
                     json!({"channel_id":4+i,"position":{"x":i as f32-1.0,"y":0,"z":0},
-                "members":[{"service":{"rid":format!("service-{i}")}}]})
+                "members":[{"index":0,"service":{"rtype":"entertainment","rid":format!("service-{i}")}}]})
                 })
                 .collect();
-            json!({"errors":[],"data":[{"id":AREA,"metadata":{"name":"Fixture room"},
+                let mut result = json!({"errors":[],"data":[{"stream_proxy":{"mode":"auto"},"locations":{"service_locations":[]},"id":AREA,"metadata":{"name":"Fixture room"},
                 "status":if owner.is_some() {"active"} else {"inactive"},
-                "active_streamer":{"rid":owner},"channels":channels}]})
-        }
-        ("GET", "/clip/v2/resource/entertainment") => {
-            let data: Vec<_> = (0..3)
-                .map(|i| json!({"id":format!("service-{i}"),"owner":{"rid":format!("device-{i}")}}))
+                "active_streamer":{"rid":owner,"rtype":"auth_v1"},"channels":channels}]});
+                if fixture.broken.load(Ordering::Relaxed) {
+                    let mut bad = result["data"][0].clone();
+                    bad["id"] = json!("bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee");
+                    bad["channels"][0]["members"][0]["service"]["rid"] = json!("missing");
+                    result["data"].as_array_mut().unwrap().insert(0, bad);
+                }
+                if owner.is_none() {
+                    for entry in result["data"].as_array_mut().unwrap() {
+                        entry.as_object_mut().unwrap().remove("active_streamer");
+                    }
+                }
+                result
+            }
+            ("GET", "/clip/v2/resource/entertainment") => {
+                let mut data: Vec<_> = (0..3)
+                .map(|i| json!({"id":format!("service-{i}"),"renderer_reference":{"rid":LAMPS[i],"rtype":"light"},"owner":{"rid":format!("device-{i}")}}))
                 .collect();
-            json!({"errors":[],"data":data})
-        }
-        ("GET", "/clip/v2/resource/light") => {
-            let data: Vec<_> = LAMPS
+                data.push(json!({"id":"proxy","renderer":false}));
+                json!({"errors":[],"data":data})
+            }
+            ("GET", "/clip/v2/resource/light") => {
+                let mut data: Vec<_> = LAMPS
                 .iter()
                 .enumerate()
                 .map(|(i, id)| {
@@ -1539,78 +1594,99 @@ async fn request(
                 "on":{"on":false},"dimming":{"brightness":37}})
                 })
                 .collect();
-            json!({"errors":[],"data":data})
-        }
-        ("GET", path) if path.starts_with("/clip/v2/resource/light/") => {
-            let id = path.rsplit('/').next().unwrap();
-            let restored = fixture.restored.lock().unwrap();
-            if let Some(update) = restored.get(id) {
-                let mut light = update.clone();
-                light["id"] = id.into();
-                json!({"errors":[],"data":[light]})
-            } else {
-                json!({"errors":[],"data":[]})
+                if fixture.broken.load(Ordering::Relaxed) {
+                    let mut twin = data[0].clone();
+                    twin["id"] = json!("cccccccc-bbbb-cccc-dddd-eeeeeeeeeeee");
+                    data.push(twin);
+                }
+                json!({"errors":[],"data":data})
             }
-        }
-        ("PUT", path)
-            if path == format!("/clip/v2/resource/entertainment_configuration/{AREA}") =>
-        {
-            let mut owner = fixture.owner.lock().unwrap();
-            let delay = fixture.transition_delay_ms.load(Ordering::Relaxed)
-                + if body["action"] == "start" {
-                    fixture.initial_start_delay_ms.swap(0, Ordering::Relaxed)
-                } else {
-                    0
-                };
-            let authorize = |desired: Option<String>| {
-                let fixture = fixture.clone();
-                tokio::spawn(async move {
-                    sleep(Duration::from_millis(delay)).await;
-                    *fixture.owner.lock().unwrap() = desired;
-                });
-            };
-            let forced_status = if body["action"] == "start" {
-                fixture.next_start_status.swap(0, Ordering::Relaxed)
-            } else {
-                0
-            };
-            if forced_status != 0 {
-                status = forced_status;
-                json!({"errors":[{"description":"fixture refused start"}],"data":[]})
-            } else if body["action"] == "start" && owner.is_none() {
-                if delay == 0 { *owner = Some(OWNER.into()); } else { authorize(Some(OWNER.into())); }
-                fixture.starts.fetch_add(1, Ordering::Relaxed);
-                json!({"errors":[],"data":[]})
-            } else if body["action"] == "stop" && owner.as_deref() == Some(OWNER) {
-                if delay == 0 { *owner = None; } else { authorize(None); }
-                fixture.stops.fetch_add(1, Ordering::Relaxed);
-                json!({"errors":[],"data":[]})
-            } else {
-                json!({"errors":[{"description":"occupied"}],"data":[]})
-            }
-        }
-        ("PUT", path) if path.starts_with("/clip/v2/resource/light/") => {
-            if fixture.refuse_restore.load(Ordering::Relaxed) {
-                json!({"errors":[{"description":"fixture restore failure"}],"data":[]})
-            } else {
-                fixture
-                    .restored
-                    .lock()
-                    .unwrap()
-                    .insert(path.rsplit('/').next().unwrap().into(), body);
-                if fixture.warn_restore.load(Ordering::Relaxed) {
-                    json!({"errors":[{"description":"may not have effect"}],"data":[]})
+            ("GET", path) if path.starts_with("/clip/v2/resource/light/") => {
+                let id = path.rsplit('/').next().unwrap();
+                let restored = fixture.restored.lock().unwrap();
+                if let Some(update) = restored.get(id) {
+                    let mut light = update.clone();
+                    light["id"] = id.into();
+                    json!({"errors":[],"data":[light]})
                 } else {
                     json!({"errors":[],"data":[]})
                 }
             }
-        }
-        _ => json!({"errors":[{"description":"unexpected fixture request"}],"data":[]}),
+            ("PUT", path)
+                if path == format!("/clip/v2/resource/entertainment_configuration/{AREA}") =>
+            {
+                let mut owner = fixture.owner.lock().unwrap();
+                let delay = fixture.transition_delay_ms.load(Ordering::Relaxed)
+                    + if body["action"] == "start" {
+                        fixture.initial_start_delay_ms.swap(0, Ordering::Relaxed)
+                    } else {
+                        0
+                    };
+                let authorize = |desired: Option<String>| {
+                    let fixture = fixture.clone();
+                    tokio::spawn(async move {
+                        sleep(Duration::from_millis(delay)).await;
+                        *fixture.owner.lock().unwrap() = desired;
+                    });
+                };
+                let forced_status = if body["action"] == "start" {
+                    fixture.next_start_status.swap(0, Ordering::Relaxed)
+                } else {
+                    0
+                };
+                if forced_status != 0 {
+                    status = forced_status;
+                    json!({"errors":[{"description":"fixture refused start"}],"data":[]})
+                } else if body["action"] == "start" && owner.is_none() {
+                    if delay == 0 {
+                        *owner = Some(OWNER.into());
+                    } else {
+                        authorize(Some(OWNER.into()));
+                    }
+                    fixture.starts.fetch_add(1, Ordering::Relaxed);
+                    json!({"errors":[],"data":[]})
+                } else if body["action"] == "stop" && owner.as_deref() == Some(OWNER) {
+                    if delay == 0 {
+                        *owner = None;
+                    } else {
+                        authorize(None);
+                    }
+                    fixture.stops.fetch_add(1, Ordering::Relaxed);
+                    json!({"errors":[],"data":[]})
+                } else {
+                    json!({"errors":[{"description":"occupied"}],"data":[]})
+                }
+            }
+            ("PUT", path) if path.starts_with("/clip/v2/resource/light/") => {
+                if fixture.refuse_restore.load(Ordering::Relaxed) {
+                    json!({"errors":[{"description":"fixture restore failure"}],"data":[]})
+                } else {
+                    fixture
+                        .restored
+                        .lock()
+                        .unwrap()
+                        .insert(path.rsplit('/').next().unwrap().into(), body);
+                    if fixture.warn_restore.load(Ordering::Relaxed) {
+                        json!({"errors":[{"description":"may not have effect"}],"data":[]})
+                    } else {
+                        json!({"errors":[],"data":[]})
+                    }
+                }
+            }
+            _ => {
+                status = 404;
+                json!({})
+            }
+        };
+        let response = response.to_string();
+        let auth = if path == "/auth/v1" && status == 200 {
+            format!("hue-application-id: {OWNER}\r\n")
+        } else {
+            String::new()
+        };
+        let reply = format!("HTTP/1.1 {status} Response\r\nContent-Length: {}\r\nContent-Type: application/json\r\n{auth}Connection: keep-alive\r\n\r\n{response}", response.len());
+        tls.write_all(reply.as_bytes()).await?;
     }
-    .to_string();
-    let reply = format!("HTTP/1.1 {status} Response\r\nContent-Length: {}\r\nContent-Type: application/json\r\nhue-application-id: {OWNER}\r\nConnection: close\r\n\r\n{response}", response.len());
-    tls.write_all(reply.as_bytes()).await?;
-    tls.shutdown().await
 }
 
 async fn dtls_fixture(
@@ -1630,7 +1706,16 @@ async fn dtls_fixture(
         .await
         .expect("rebind fixture DTLS port")
     }
-    let mut socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let mut socket = tokio::net::UdpSocket::bind((
+        "127.0.0.1",
+        if fixture.desktop.load(Ordering::Relaxed) {
+            2100
+        } else {
+            0
+        },
+    ))
+    .await
+    .unwrap();
     let endpoint = socket.local_addr().unwrap();
     let task = tokio::spawn(async move {
         loop {
@@ -1673,4 +1758,79 @@ async fn dtls_fixture(
         }
     });
     (endpoint.port(), task)
+}
+
+#[tokio::test]
+async fn identity_failures_and_partial_inventory() {
+    let f = Fixture::new().await;
+    let id = f.register_legacy().await;
+    f.clip.broken.store(true, Ordering::Relaxed);
+    let areas = f.service.areas(&id).await.unwrap();
+    assert_eq!(areas.len(), 1);
+    assert_eq!(areas[0].id, AREA);
+    let log = diag::export();
+    for secret in [
+        APP_KEY,
+        CLIENT_KEY,
+        OWNER,
+        BRIDGE_ID,
+        AREA,
+        LAMPS[0],
+        "Fixture room",
+        "Shelf",
+        "127.0.0.1",
+    ] {
+        assert!(!log.contains(secret));
+    }
+    for code in [404, 403, 408] {
+        f.clip.auth_status.store(code, Ordering::Relaxed);
+        let fault = f.service.check(&id).await.unwrap_err();
+        assert_eq!(
+            fault.code,
+            if code == 403 {
+                FaultCode::Authentication
+            } else {
+                FaultCode::BridgeUnavailable
+            }
+        );
+        if code == 404 {
+            assert!(fault.message.contains("HTTP 404"))
+        }
+        if code == 408 {
+            assert!(fault.message.contains("時間切れ"))
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "Manual isolated desktop test on loopback HTTPS and DTLS ports"]
+async fn desktop_loopback_bridge() {
+    let clip = Arc::new(MockClip::default());
+    clip.desktop.store(true, Ordering::Relaxed);
+    clip.pair_button_required.store(true, Ordering::Relaxed);
+    clip.broken.store(true, Ordering::Relaxed);
+    let (_, rest) = https_fixture(clip.clone()).await;
+    let frames = Arc::new(Mutex::new(VecDeque::new()));
+    let (_, stream) = dtls_fixture(
+        Arc::new(FixtureClock::default()),
+        frames.clone(),
+        clip.clone(),
+    )
+    .await;
+    println!("fixture ready");
+    for _ in 0..900 {
+        sleep(Duration::from_secs(1)).await;
+        let stops = clip.stops.load(Ordering::Relaxed);
+        if stops >= 3 && clip.restored.lock().unwrap().len() == 3 {
+            println!(
+                "starts={} stops={stops} frames={} restored=3",
+                clip.starts.load(Ordering::Relaxed),
+                frames.lock().unwrap().len()
+            );
+            rest.abort();
+            stream.abort();
+            return;
+        }
+    }
+    panic!("desktop test expired")
 }

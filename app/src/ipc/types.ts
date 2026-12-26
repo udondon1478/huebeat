@@ -11,7 +11,7 @@ export type Device = { id: Id; label: string; kind: 'loopback' | 'line';
 export type Target = { kind: 'sim' } | { kind: 'hue'; bridge_id: Id; area_id: Id }
 export type Discovery = { ip: string; label: string; id: Id | null }
 export type Bridge = { id: Id; ip: string; label: string }
-export type BridgeHealth = 'unchecked' | 'checking' | 'reachable' | 'unreachable' | 'trust_changed'
+export type BridgeHealth = 'legacy' | 'unchecked' | 'checking' | 'reachable' | 'unreachable' | 'trust_changed'
 export type BridgeStatus = { bridge: Bridge; health: BridgeHealth; checked_at_ms: number | null }
 export type Trust = { probe_id: Id; ip: string; fingerprint_sha256: string; expires_at_ms: number }
 export type LampRef = { bridge_id: Id; area_id: Id; lamp_id: Id }
@@ -71,7 +71,7 @@ export type PublicSettings = { schema_version: 1; input: Input; target: Target |
 export type SettingsPatch = Partial<Omit<PublicSettings, 'schema_version'>>
 export type SettingsState = { revision: number; saved_revision: number; dirty: boolean; settings: PublicSettings }
 export type Fault = { code: 'invalid_argument' | 'busy' | 'stale_session' | 'stale_revision' |
-  'input_lost' | 'bridge_unavailable' | 'area_missing' | 'area_busy' | 'authentication' |
+  'input_lost' | 'bridge_unavailable' | 'area_missing' | 'area_busy' | 'authentication' | 'link_button' |
   'trust_required' | 'trust_changed' | 'stream_failed' | 'restore_pending' | 'save_failed' |
   'settings_corrupt' | 'shortcut_conflict' | 'scene_failed' | 'preview_failed' | 'unsupported' |
   'transport'; source: 'input' | 'hue' | 'session' | 'settings' | 'scene' | 'control';

@@ -48,6 +48,7 @@ pub fn v1_snapshot(session: State<'_, Session>, args: Value) -> SnapshotResult {
 
 #[tauri::command]
 pub async fn v1_start(app: AppHandle, args: Value) -> StartResult {
+    hue_client::diag::record("v1_start".into());
     let args = match decode("v1_start", args) {
         Ok(args) => args,
         Err(error) => return WireResult::failure(error),
@@ -62,6 +63,7 @@ pub async fn v1_start(app: AppHandle, args: Value) -> StartResult {
 
 #[tauri::command]
 pub async fn v1_stop(app: AppHandle, args: Value) -> StopResult {
+    hue_client::diag::record("v1_stop".into());
     match decode_stop(args) {
         Ok(_) => WireResult::success(app.state::<Session>().stop().await),
         Err(error) => WireResult::failure(error),
@@ -172,6 +174,7 @@ pub fn v1_repair_files(
 
 #[tauri::command]
 pub async fn v1_test_pattern(app: AppHandle, args: Value) -> TestPatternResult {
+    hue_client::diag::record("v1_test_pattern".into());
     let args = match decode("v1_test_pattern", args) {
         Ok(args) => args,
         Err(error) => return WireResult::failure(error),
@@ -258,6 +261,7 @@ pub async fn v1_list_inputs(args: Value) -> ListInputsResult {
 
 #[tauri::command]
 pub async fn v1_monitor_input(app: AppHandle, args: Value) -> MonitorInputResult {
+    hue_client::diag::record("v1_monitor_input".into());
     let args: MonitorInputArgs = match decode("v1_monitor_input", args) {
         Ok(args) => args,
         Err(error) => return WireResult::failure(error),
@@ -423,6 +427,7 @@ pub async fn v1_list_areas(app: AppHandle, args: Value) -> ListAreasResult {
 
 #[tauri::command]
 pub async fn v1_pair_bridge(app: AppHandle, args: Value) -> PairBridgeResult {
+    hue_client::diag::record("v1_pair_bridge".into());
     let args: PairBridgeArgs = match decode("v1_pair_bridge", args) {
         Ok(args) => args,
         Err(error) => return WireResult::failure(error),
@@ -450,6 +455,7 @@ pub async fn v1_pair_bridge(app: AppHandle, args: Value) -> PairBridgeResult {
 
 #[tauri::command]
 pub async fn v1_confirm_bridge_trust(app: AppHandle, args: Value) -> ConfirmBridgeTrustResult {
+    hue_client::diag::record("v1_confirm_bridge_trust".into());
     let args: ConfirmBridgeTrustArgs = match decode("v1_confirm_bridge_trust", args) {
         Ok(args) => args,
         Err(error) => return WireResult::failure(error),

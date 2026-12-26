@@ -15,6 +15,7 @@ pub struct HueSink {
     bridge_id: Id,
     area_id: Id,
     connected: Option<Connection>,
+    first: bool,
     streamer: Option<HueStreamer>,
     monitor: Option<(JoinHandle<()>, watch::Receiver<SinkHealth>)>,
     lease_lock: Option<fs::File>,
@@ -36,6 +37,7 @@ impl HueSink {
             bridge_id,
             area_id,
             connected: None,
+            first: true,
             streamer: None,
             monitor: None,
             lease_lock: None,
@@ -50,12 +52,18 @@ impl HueSink {
         let (entry, clip, credentials) =
             self.service.client(&self.bridge_id).map_err(port_fault)?;
         let trust = entry.trust().map_err(port_fault)?;
+        diag::record(format!(
+            "client_key_length_ok={}",
+            credentials.client_key.len() == 32
+        ));
+        let cert = diag::Stage::new("certificate");
         let observed = pin::probe(trust.endpoint).await.map_err(|_| {
             port_fault(failure(
                 FaultCode::BridgeUnavailable,
                 "The bridge certificate could not be checked",
             ))
         })?;
+        cert.finish(observed == trust.fingerprint);
         if observed != trust.fingerprint {
             return Err(port_fault(failure(
                 FaultCode::TrustChanged,
@@ -65,8 +73,7 @@ impl HueSink {
         if self.service.read_journal().map_err(port_fault)?.is_some() {
             return Err(port_error("Previous restoration is unresolved"));
         }
-        match clip
-            .status(&self.area_id)
+        match diag::timed("area_status", clip.status(&self.area_id))
             .await
             .map_err(|error| port_fault(wire_error(error)))?
         {
@@ -84,8 +91,7 @@ impl HueSink {
                 )))
             }
         }
-        let lamps = clip
-            .area_lamps(&self.area_id)
+        let lamps = diag::timed("mapping", clip.area_lamps(&self.area_id))
             .await
             .map(output_lamps)
             .map_err(|error| port_fault(wire_error(error)))?;
@@ -126,14 +132,27 @@ impl HueSink {
             .as_ref()
             .ok_or_else(|| port_error("Bridge connection is missing"))?;
         let endpoint = SocketAddr::new(connection.entry.endpoint.ip(), self.service.dtls_port);
-        let streamer = HueStreamer::connect_endpoint(
-            endpoint,
-            &connection.owner,
-            &connection.credentials.client_key,
-            &self.area_id,
+        self.first = true;
+        let streamer = diag::timed(
+            "dtls",
+            HueStreamer::connect_endpoint(
+                endpoint,
+                &connection.owner,
+                &connection.credentials.client_key,
+                &self.area_id,
+            ),
         )
         .await
-        .map_err(|_| port_error("Entertainment stream could not connect"))?;
+        .map_err(|e| {
+            let cause = match e {
+                hue_stream::StreamError::Timeout => "timeout",
+                hue_stream::StreamError::BadClientKey => "key",
+                hue_stream::StreamError::Identity => "identity",
+                _ => "other",
+            };
+            diag::record(format!("dtls_error={cause}"));
+            port_error("Entertainment stream could not connect")
+        })?;
         let mut monitor = connection
             .lease
             .monitor()
@@ -309,6 +328,7 @@ impl LightSink for HueSink {
                 .streamer
                 .as_mut()
                 .ok_or_else(|| port_error("Area stream is unavailable"))?;
+            let stage = std::mem::take(&mut self.first).then(|| diag::Stage::new("first_send"));
             let result = bounded(clock, operation, async {
                 let result = if forced_black {
                     stream.submit_forced_black(frame, now).await
@@ -318,6 +338,9 @@ impl LightSink for HueSink {
                 result.map_err(|_| port_error("Entertainment send failed"))
             })
             .await;
+            if let Some(stage) = stage {
+                stage.finish(result.is_ok())
+            }
             if result.is_err() && !forced_black && !operation.cancellation.is_cancelled() {
                 self.close_stream().await;
             }
@@ -387,6 +410,6 @@ async fn bounded<T>(
     tokio::select! {
         biased;
         _ = cancelled => Err(port_error("Operation cancelled")),
-        result = time::timeout(remaining, future) => result.map_err(|_| port_error("Operation expired"))?,
+        result = time::timeout(remaining, future) => result.map_err(|_| {diag::record("operation timeout".into());port_error("Operation expired")})?,
     }
 }

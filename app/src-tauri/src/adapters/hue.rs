@@ -1,3 +1,4 @@
+use hue_client::diag;
 use std::{
     collections::BTreeMap,
     fs, io,
@@ -45,17 +46,34 @@ impl<'a> ConfirmTransition<'a> {
 impl ClipControl for ConfirmTransition<'_> {
     async fn status(&self, area: &str) -> hue_client::Result<AreaStatus> {
         let pending = self.pending.lock().unwrap().take();
+        let stage = diag::Stage::new(if pending.is_some() {
+            "ownership"
+        } else {
+            "area_status"
+        });
         loop {
             let status = self.client.status(area).await?;
             let Some((start, deadline)) = pending else {
+                stage.finish(true);
                 return Ok(status);
             };
             let settling = if start {
-                status == AreaStatus::Inactive
+                matches!(
+                    status,
+                    AreaStatus::Inactive | AreaStatus::Active { owner: None }
+                )
             } else {
                 matches!(&status, AreaStatus::Active { owner: Some(owner) } if owner == self.owner)
             };
             if !settling || tokio::time::Instant::now() >= deadline {
+                let matched =
+                    matches!(&status,AreaStatus::Active{owner:Some(id)} if id==self.owner);
+                diag::record(format!("owner_match={matched}"));
+                stage.finish(if start {
+                    matched
+                } else {
+                    status == AreaStatus::Inactive
+                });
                 return Ok(status);
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -63,7 +81,11 @@ impl ClipControl for ConfirmTransition<'_> {
     }
 
     async fn action(&self, area: &str, start: bool) -> hue_client::Result<()> {
-        self.client.action(area, start).await?;
+        diag::timed(
+            if start { "start" } else { "stop" },
+            self.client.action(area, start),
+        )
+        .await?;
         *self.pending.lock().unwrap() =
             Some((start, tokio::time::Instant::now() + Duration::from_secs(2)));
         Ok(())
@@ -74,7 +96,7 @@ impl ClipControl for ConfirmTransition<'_> {
     }
 
     async fn restore(&self, lamp: &hue_client::LampSnapshot) -> hue_client::Result<()> {
-        self.client.restore(lamp).await
+        diag::timed("restore", self.client.restore(lamp)).await
     }
 }
 
@@ -132,7 +154,7 @@ pub struct Service {
     known: Mutex<Known>,
     registry_writable: std::sync::atomic::AtomicBool,
     mutations: tokio::sync::Mutex<()>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "isolated-desktop"))]
     fixture_keys: Option<Arc<std::sync::Mutex<credentials::MemoryCredentials>>>,
     #[cfg(test)]
     fixture_discovery: Option<Vec<Discovery>>,
@@ -159,8 +181,9 @@ impl Service {
             }),
             registry_writable: registry_writable.into(),
             mutations: Default::default(),
-            #[cfg(test)]
-            fixture_keys: None,
+            #[cfg(any(test, feature = "isolated-desktop"))]
+            fixture_keys: cfg!(feature = "isolated-desktop")
+                .then(|| Arc::new(Mutex::new(credentials::MemoryCredentials::default()))),
             #[cfg(test)]
             fixture_discovery: None,
             dtls_port: hue_stream::unverified::PORT,
@@ -228,7 +251,7 @@ impl Service {
                         ip: entry.ip,
                         label: "Legacy Hue bridge".into(),
                     },
-                    health: BridgeHealth::Unchecked,
+                    health: BridgeHealth::Legacy,
                     checked_at_ms: None,
                 });
             }
@@ -451,11 +474,9 @@ impl Service {
                 crate::config::replace_after_migration(&path, &original, new_settings.as_bytes())
             })
             .await
-            .map_err(|_| {
-                failure(
-                    FaultCode::Authentication,
-                    "Legacy bridge migration could not be completed",
-                )
+            .map_err(|e| match e {
+                credentials::MigrationError::Bridge(e) => wire_error(e),
+                _ => save_fault(),
             })?;
         } else {
             let creds = keys
@@ -466,7 +487,7 @@ impl Service {
                 .map_err(wire_error)?
                 .application_id()
                 .await
-                .map_err(|_| credential_fault())?;
+                .map_err(wire_error)?;
             self.upsert(stored_id.clone(), trust, hardware)?;
         }
         self.known.lock().unwrap().probes.remove(probe_id);
@@ -500,7 +521,14 @@ impl Service {
         entries.insert(id.clone(), entry);
         save_json(&self.registry_path(), &entries).map_err(|_| save_fault())?;
         known.entries = entries;
-        known.checked.remove(&id);
+        known.checked.insert(
+            id.clone(),
+            BridgeStatus {
+                bridge: bridge.clone(),
+                health: BridgeHealth::Reachable,
+                checked_at_ms: Some(self.clock.now_ms().into()),
+            },
+        );
         known.areas.remove(&id);
         Ok(bridge)
     }
@@ -569,18 +597,26 @@ impl Service {
     }
 
     pub async fn check(&self, id: &str) -> Result<BridgeStatus, Fault> {
+        diag::record("check".into());
         let entry = self.entry(id)?;
         let trust = entry.trust()?;
-        let health = match pin::probe(trust.endpoint).await {
+        self.known.lock().unwrap().checked.remove(id);
+        let stage = diag::Stage::new("certificate");
+        let probe = pin::probe(trust.endpoint).await;
+        stage.finish(matches!(&probe,Ok(fp) if *fp==trust.fingerprint));
+        let health = match probe {
             Ok(fingerprint) if fingerprint != trust.fingerprint => BridgeHealth::TrustChanged,
             Ok(_) => {
-                let (_, client, _) = self.client(id)?;
-                client
-                    .application_id()
-                    .await
-                    .map_err(|_| credential_fault())?;
+                let (_, client, credentials) = self.client(id)?;
+                diag::record(format!(
+                    "client_key_length_ok={}",
+                    credentials.client_key.len() == 32
+                ));
+                client.application_id().await.map_err(wire_error)?;
+                let _ = trust.bridge_id().await;
                 BridgeHealth::Reachable
             }
+            Err(HueError::Timeout) => return Err(wire_error(HueError::Timeout)),
             Err(_) => BridgeHealth::Unreachable,
         };
         let status = BridgeStatus {
@@ -599,13 +635,29 @@ impl Service {
     pub async fn areas(&self, id: &str) -> Result<Vec<Area>, Fault> {
         let (_, client, _) = self.client(id)?;
         let mut areas = Vec::new();
-        for area in client.entertainment_configs().await.map_err(wire_error)? {
+        diag::record("list_areas".into());
+        let configs = client.entertainment_configs().await.map_err(wire_error)?;
+        diag::record(format!("areas={}", configs.len()));
+        for (index, area) in configs.into_iter().enumerate() {
+            diag::record(format!(
+                "area-{} channels={}",
+                index + 1,
+                area.channels.len()
+            ));
             let availability = match client.status(&area.id).await {
                 Ok(AreaStatus::Inactive) => AreaAvailability::Available,
                 Ok(AreaStatus::Active { .. }) => AreaAvailability::Busy,
                 _ => AreaAvailability::Unknown,
             };
-            let lamps = client.area_lamps(&area.id).await.map_err(wire_error)?;
+            if area.channels.is_empty() {
+                continue;
+            }
+            let lamps = match diag::timed("mapping", client.area_lamps(&area.id)).await {
+                Ok(l) if !l.is_empty() => l,
+                Ok(_) | Err(HueError::Membership | HueError::Unexpected(_)) => continue,
+                Err(e) => return Err(wire_error(e)),
+            };
+            diag::record(format!("lamps={}", lamps.len()));
             let lamps = lamps
                 .into_iter()
                 .map(|lamp| {
@@ -672,15 +724,21 @@ impl Service {
     }
 
     fn vault(&self) -> Result<Vault, Fault> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "isolated-desktop"))]
         if let Some(fixture) = &self.fixture_keys {
             return Ok(Vault::Fixture(fixture.clone()));
         }
         #[cfg(windows)]
         {
-            return credentials::WindowsCredentials::new("pw.hue2.app.bridge")
-                .map(Vault::Windows)
-                .map_err(|_| credential_fault());
+            return credentials::WindowsCredentials::new(&format!(
+                "{}.bridge",
+                self.dir
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .ok_or_else(credential_fault)?
+            ))
+            .map(Vault::Windows)
+            .map_err(|_| credential_fault());
         }
         #[cfg(not(windows))]
         Err(credential_fault())
@@ -856,8 +914,8 @@ fn failure(code: FaultCode, message: &str) -> Fault {
 }
 fn credential_fault() -> Fault {
     failure(
-        FaultCode::Authentication,
-        "Bridge credentials are unavailable or were rejected",
+        FaultCode::SaveFailed,
+        "ブリッジの登録情報を読み書きできません。",
     )
 }
 fn save_fault() -> Fault {
@@ -893,14 +951,29 @@ fn wire_error(error: HueError) -> Fault {
             failure(FaultCode::TrustRequired, "Confirm the bridge certificate")
         }
         HueError::LinkButtonNotPressed => failure(
-            FaultCode::Authentication,
-            "Press the bridge link button, then retry",
+            FaultCode::LinkButton,
+            "ブリッジ本体の丸いボタンを押してから、30秒以内にもう一度押してください",
         ),
-        HueError::Rejected => credential_fault(),
-        HueError::HttpStatus(status) if matches!(status.as_u16(), 401 | 403) => credential_fault(),
-        HueError::HttpStatus(status) if status.as_u16() == 404 => failure(
-            FaultCode::AreaMissing,
-            "The requested bridge resource was not found",
+        HueError::Rejected => failure(
+            FaultCode::BridgeUnavailable,
+            "ブリッジが要求を拒否しました。",
+        ),
+        HueError::HttpStatus(status) if matches!(status.as_u16(), 401 | 403) => failure(
+            FaultCode::Authentication,
+            &format!("ブリッジが認証を拒否しました（HTTP {}）。", status.as_u16()),
+        ),
+        HueError::Timeout => failure(
+            FaultCode::BridgeUnavailable,
+            "ブリッジの応答が時間切れになりました。",
+        ),
+        HueError::Identity(status) => failure(
+            FaultCode::BridgeUnavailable,
+            &format!(
+                "ブリッジから配信用の識別子を取得できませんでした（{}）。",
+                status
+                    .map(|s| format!("HTTP {s}"))
+                    .unwrap_or_else(|| "通信断".into())
+            ),
         ),
         HueError::HttpStatus(status) => failure(
             FaultCode::BridgeUnavailable,
@@ -941,7 +1014,7 @@ fn save_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
 enum Vault {
     #[cfg(windows)]
     Windows(credentials::WindowsCredentials),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "isolated-desktop"))]
     Fixture(Arc<Mutex<credentials::MemoryCredentials>>),
 }
 
@@ -951,7 +1024,7 @@ impl CredentialStore for Vault {
         match self {
             #[cfg(windows)]
             Self::Windows(store) => store.put(id, value).map_err(|_| ()),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "isolated-desktop"))]
             Self::Fixture(store) => store.lock().unwrap().put(id, value).map_err(|_| ()),
             #[allow(unreachable_patterns)]
             _ => Err(()),
@@ -961,7 +1034,7 @@ impl CredentialStore for Vault {
         match self {
             #[cfg(windows)]
             Self::Windows(store) => store.get(id).map_err(|_| ()),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "isolated-desktop"))]
             Self::Fixture(store) => store.lock().unwrap().get(id).map_err(|_| ()),
             #[allow(unreachable_patterns)]
             _ => Err(()),
@@ -971,7 +1044,7 @@ impl CredentialStore for Vault {
         match self {
             #[cfg(windows)]
             Self::Windows(store) => store.remove(id).map_err(|_| ()),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "isolated-desktop"))]
             Self::Fixture(store) => store.lock().unwrap().remove(id).map_err(|_| ()),
             #[allow(unreachable_patterns)]
             _ => Err(()),

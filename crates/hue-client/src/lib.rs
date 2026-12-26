@@ -10,6 +10,12 @@ use serde::{Deserialize, Serialize};
 pub enum HueError {
     #[error("bridge request failed (transport, TLS, or response decoding)")]
     Transport,
+    #[error("timeout")]
+    Timeout,
+    #[error("GET /auth/v1 failed")]
+    Identity(Option<u16>),
+    #[error("invalid membership")]
+    Membership,
     #[error("owner-approved bridge certificate required")]
     TrustRequired,
 
@@ -28,11 +34,18 @@ pub enum HueError {
 }
 
 impl From<reqwest::Error> for HueError {
-    fn from(_: reqwest::Error) -> Self {
+    fn from(e: reqwest::Error) -> Self {
+        if e.is_timeout() {
+            return Self::Timeout;
+        }
+        if let Some(status) = e.status() {
+            return Self::HttpStatus(status);
+        }
         Self::Transport
     }
 }
 
+pub mod diag;
 pub mod pin;
 use pin::TrustedBridge;
 
@@ -133,17 +146,15 @@ pub async fn pair_trusted(
         generateclientkey: bool,
     }
     let client = bridge.client()?;
-    let resp: serde_json::Value = client
+    let resp = client
         .post(format!("https://{ip}/api"))
         .json(&PairReq {
             devicetype: device_name,
             generateclientkey: true,
         })
         .send()
-        .await?
-        .error_for_status()?
-        .json()
         .await?;
+    let resp = diag::body(resp, "POST", "pair").await?;
 
     let first = resp
         .as_array()
@@ -234,11 +245,10 @@ impl HueClient {
                 .header("hue-application-key", self.app_key.clone())
                 .send()
                 .await?;
-            let status = resp.status();
-            if status.is_success() {
-                return validate_clip(resp.json().await?);
-            }
-            let error = HueError::HttpStatus(status);
+            let error = match diag::body(resp, "GET", diag::resource(path)).await {
+                Ok(v) => return validate_clip(v),
+                Err(e) => e,
+            };
             if !error.retry_status() || attempt >= HTTP_ATTEMPTS {
                 return Err(error);
             }
@@ -263,35 +273,51 @@ impl HueClient {
             .json(body)
             .send()
             .await?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(HueError::HttpStatus(status));
-        }
-        Ok(resp.json().await?)
+        diag::body(resp, "PUT", diag::resource(path)).await
     }
 
     /// The application identity from authenticated CLIP, used to check
     /// stream ownership and as the provisional DTLS identity.
     pub async fn application_id(&self) -> Result<String> {
+        diag::timed("identity", self.fetch_identity()).await
+    }
+    async fn fetch_identity(&self) -> Result<String> {
         let resp = self
             .http
-            .get(format!("https://{}/auth/v2", self.ip))
+            .get(format!("https://{}/auth/v1", self.ip))
             .header("hue-application-key", self.app_key.clone())
             .send()
-            .await?;
+            .await
+            .map_err(|e| {
+                if e.is_timeout() {
+                    diag::record("auth/v1 timeout".into());
+                    HueError::Timeout
+                } else {
+                    diag::record("auth/v1 transport".into());
+                    HueError::Identity(None)
+                }
+            })?;
         let status = resp.status();
-        if !status.is_success() {
-            return Err(HueError::HttpStatus(status));
-        }
-        resp.headers()
+        let id = resp
+            .headers()
             .get("hue-application-id")
             .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_string())
-            .ok_or_else(|| {
-                HueError::Unexpected(format!(
-                    "missing hue-application-id header (GET /auth/v2 -> {status})"
-                ))
-            })
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned);
+        diag::record(format!(
+            "auth/v1 http={} bytes={:?} id_present={}",
+            status.as_u16(),
+            resp.content_length(),
+            id.is_some()
+        ));
+        if matches!(status.as_u16(), 401 | 403) {
+            return Err(HueError::HttpStatus(status));
+        }
+        if !status.is_success() {
+            return Err(HueError::Identity(Some(status.as_u16())));
+        }
+        id.ok_or(HueError::Identity(Some(status.as_u16())))
     }
 
     pub async fn lights(&self) -> Result<Vec<LightInfo>> {

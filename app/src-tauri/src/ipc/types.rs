@@ -100,6 +100,8 @@ pub struct Bridge {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum BridgeHealth {
+    #[serde(rename = "legacy")]
+    Legacy,
     #[serde(rename = "unchecked")]
     Unchecked,
     #[serde(rename = "checking")]
@@ -722,6 +724,8 @@ pub enum FaultCode {
     AreaBusy,
     #[serde(rename = "authentication")]
     Authentication,
+    #[serde(rename = "link_button")]
+    LinkButton,
     #[serde(rename = "trust_required")]
     TrustRequired,
     #[serde(rename = "trust_changed")]

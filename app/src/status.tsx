@@ -3,7 +3,7 @@ import type { Fault, Snapshot } from './ipc/types'
 import type { Console } from './useConsole'
 
 const faultNames: Record<Fault['code'], string> = {
-  invalid_argument: '設定値を確認してください', busy: '処理中', stale_session: '演奏が切り替わりました',
+  link_button: 'ペアリング待ち', invalid_argument: '設定値を確認してください', busy: '処理中', stale_session: '演奏が切り替わりました',
   stale_revision: '設定が別の操作で更新されました', input_lost: '入力切れ',
   bridge_unavailable: 'ブリッジに接続できません', area_missing: 'エリアが見つかりません',
   area_busy: 'エリアを別のアプリが使用中', authentication: 'ブリッジの認証に失敗しました',
@@ -41,7 +41,7 @@ export function audioStatus(snapshot?: Snapshot) {
     case 'silent': return '無音'
     case 'opening': return '入力を開いています'
     case 'lost': return '入力切れ'
-    default: return '音声入力なし'
+    default: return '待機中'
   }
 }
 

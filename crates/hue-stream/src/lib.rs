@@ -15,6 +15,10 @@ use webrtc_util::Conn;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StreamError {
+    #[error("DTLS timeout")]
+    Timeout,
+    #[error("unknown PSK identity")]
+    Identity,
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     #[error("DTLS handshake or send failed")]
@@ -143,8 +147,17 @@ impl HueStreamer {
             DTLSConn::new(Arc::new(socket), config, true, None),
         )
         .await
-        .map_err(|_| StreamError::Dtls)?
-        .map_err(|_| StreamError::Dtls)?;
+        .map_err(|_| StreamError::Timeout)?
+        .map_err(|e| {
+            let msg = e.to_string().to_ascii_lowercase();
+            if msg.contains("unknown psk identity") || msg.contains("unknown_psk_identity") {
+                StreamError::Identity
+            } else if msg.contains("bad record mac") || msg.contains("bad_record_mac") {
+                StreamError::BadClientKey
+            } else {
+                StreamError::Dtls
+            }
+        })?;
         Ok(Self {
             conn: Arc::new(conn),
             config_id: config_id.to_string(),
