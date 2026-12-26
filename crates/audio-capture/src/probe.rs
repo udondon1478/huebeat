@@ -39,10 +39,17 @@ impl CaptureError {
 type Reading = std::result::Result<Vec<InputMeter>, OpenReason>;
 pub struct Probe {
     pub device: AudioDeviceInfo,
+    updated: Arc<Mutex<Option<std::time::Instant>>>,
     reading: Arc<Mutex<Reading>>,
     _stream: Option<CaptureHandle>,
 }
 impl Probe {
+    pub fn fresh(&self) -> bool {
+        self.updated
+            .lock()
+            .unwrap()
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(250))
+    }
     /// Per-channel meters, in hardware order. No PCM is retained.
     pub fn read(&self) -> Reading {
         self.reading.lock().unwrap().clone()
@@ -63,6 +70,8 @@ pub fn monitor_all() -> Result<Vec<Probe>> {
                 channels: 0,
             };
             let reading = Arc::new(Mutex::new(Err(OpenReason::Missing)));
+            let updated = Arc::new(Mutex::new(None));
+            let callback = updated.clone();
             let data = reading.clone();
             let fail = reading.clone();
             let stream = (|| {
@@ -81,6 +90,9 @@ pub fn monitor_all() -> Result<Vec<Probe>> {
                     config,
                     (0..n).collect(),
                     move |samples, _| {
+                        if let Ok(mut t) = callback.try_lock() {
+                            *t = Some(std::time::Instant::now());
+                        }
                         if let Ok(mut lock) = data.try_lock() {
                             if let Ok(meters) = lock.as_mut() {
                                 for (i, meter) in meters.iter_mut().enumerate() {
@@ -107,6 +119,7 @@ pub fn monitor_all() -> Result<Vec<Probe>> {
             }
             probes.push(Probe {
                 device: info,
+                updated,
                 reading,
                 _stream: stream.ok(),
             });

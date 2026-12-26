@@ -92,6 +92,12 @@ pub fn start(stage: &Stage, input: Input) -> tokio::sync::watch::Receiver<(Heard
                     break;
                 }
                 let data = capture.read(now);
+                if matches!(selection, core_types::InputSelection::Loopback { .. })
+                    && now.saturating_sub(last_data) >= 5000
+                {
+                    // A suspended endpoint can remain pending forever. Reopen quietly.
+                    break;
+                }
                 if !matches!(data, AudioRead::Pending) {
                     last_data = now;
                 }
@@ -138,9 +144,12 @@ pub fn start(stage: &Stage, input: Input) -> tokio::sync::watch::Receiver<(Heard
                     }
                 }
             }
+            let capture_failed = capture.stopped(clock.now_ms());
             drop(capture);
             if !tx.is_closed() {
-                tx.send_replace((quiet(clock.now_ms()), true, false));
+                let lost = !matches!(selection, core_types::InputSelection::Loopback { .. })
+                    || capture_failed;
+                tx.send_replace((quiet(clock.now_ms()), lost, false));
                 std::thread::sleep(Duration::from_secs(1));
             }
         }

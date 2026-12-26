@@ -269,6 +269,14 @@ impl Service {
         if let Some(fixtures) = &self.fixture_discovery {
             return Ok(fixtures.clone());
         }
+        #[cfg(feature = "isolated-desktop")]
+        if crate::stage::fixture::enabled() {
+            return Ok(vec![Discovery {
+                id: None,
+                ip: std::net::Ipv4Addr::LOCALHOST.to_string(),
+                label: "Hue".into(),
+            }]);
+        }
         let discovered =
             tokio::task::spawn_blocking(|| hue_client::discover_bridges(Duration::from_secs(3)))
                 .await
@@ -293,7 +301,7 @@ impl Service {
 
     async fn probe_endpoint(&self, endpoint: SocketAddr) -> Result<Trust, Fault> {
         let fingerprint = pin::probe(endpoint).await.map_err(wire_error)?;
-        let expires = self.clock.now_ms().saturating_add(120_000);
+        let expires = self.clock.now_ms().saturating_add(190_000);
         let mut known = self.known.lock().unwrap();
         let now = self.clock.now_ms();
         known.probes.retain(|_, probe| probe.expires > now);
@@ -643,6 +651,7 @@ impl Service {
         diag::record("list_areas".into());
         let configs = client.entertainment_configs().await.map_err(wire_error)?;
         diag::record(format!("areas={}", configs.len()));
+        let any = !configs.is_empty();
         for (index, area) in configs.into_iter().enumerate() {
             diag::record(format!(
                 "area-{} channels={}",
@@ -690,6 +699,9 @@ impl Service {
             .unwrap()
             .areas
             .insert(id.to_owned(), areas.clone());
+        if any && areas.is_empty() {
+            return Err(failure(FaultCode::AreaMissing, "No mapped lamps"));
+        }
         Ok(areas)
     }
 

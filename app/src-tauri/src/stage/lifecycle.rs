@@ -5,16 +5,27 @@ pub fn delay(n: u32) -> Duration {
 }
 impl Stage {
     pub fn start(self: &Arc<Self>) -> bool {
+        self.begin(None)
+    }
+    pub(super) fn preview(self: &Arc<Self>, identify: bool) -> bool {
+        self.begin(Some(identify))
+    }
+    fn begin(self: &Arc<Self>, preview: Option<bool>) -> bool {
         let mut s = self.inner.lock().unwrap();
         if s.invalid
             || s.active.is_some()
-            || !s.prefs.ready()
+            || !s.prefs.setup.audio
+            || !s.prefs.setup.checked
+            || !matches!(s.prefs.target, Some(Target::Hue { .. }))
+            || (preview != Some(true) && !s.prefs.ready())
+            || (preview.is_none() && !s.prefs.confirmed)
             || !self.session.reserve_performance()
         {
             return false;
         }
         let c = Cancellation::default();
         s.active = Some(c.clone());
+        s.view.ended_at = 0;
         s.view.restored = false;
         s.view.blackout_at_start = s.prefs.blackout;
         s.view.failed_lamps.clear();
@@ -22,11 +33,15 @@ impl Stage {
         s.trouble.excluded = 0;
         s.trouble.bridge = None;
         s.view.play = None;
-        s.view.screen = if s.prefs.confirmed {
-            "play"
-        } else {
-            "setup-bright"
-        };
+        s.preview = preview.is_some();
+        s.emitting = None;
+        s.shown_cap = None;
+        s.view.setup.identifying = None;
+        s.page(match preview {
+            Some(true) => "setup-lamps",
+            Some(false) => "setup-bright",
+            None => "resume",
+        });
         let stage = self.clone();
         let p = s.prefs.clone();
         s.generation += 1;
@@ -58,8 +73,12 @@ impl Stage {
             let pending = stage.hue.pending();
             stage.session.release_performance(pending.clone());
             let mut s = stage.inner.lock().unwrap();
+            s.view.ended_at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
             s.view.restored = matches!(pending, Ok(None));
-            s.view.screen = "ended";
+            s.view.screen = if s.view.restored { "ended" } else { "endfail" };
             s.view.failed_lamps = pending.ok().flatten().map_or_else(Vec::new, |r| r.pending);
             s.view.pending = s.view.failed_lamps.len();
             s.trouble.lost = false;
@@ -116,6 +135,19 @@ impl Stage {
             let started = result.is_ok();
             match result {
                 Ok(mut lamps) => {
+                    let identifying = self.inner.lock().unwrap().view.screen == "setup-lamps";
+                    if !identifying {
+                        lamps.retain(|l| {
+                            !p.setup.omitted.contains(&l.id)
+                                && (p.setup.positions.is_empty()
+                                    || p.setup.positions.contains_key(&l.id))
+                        });
+                    }
+                    for lamp in &mut lamps {
+                        if let Some(x) = p.setup.positions.get(&lamp.id) {
+                            lamp.position.get_or_insert([0.; 3])[0] = *x;
+                        }
+                    }
                     lamps.sort_by(|a, b| a.id.cmp(&b.id));
                     {
                         let mut s = self.inner.lock().unwrap();
@@ -124,8 +156,14 @@ impl Stage {
                         s.view.setup.lamps =
                             crate::session::wire_area(&target, lamps.clone()).lamps;
                     }
-                    self.play(&mut sink, &target, &lamps, &c, p.input.clone())
-                        .await;
+                    if identifying {
+                        let mut s = self.inner.lock().unwrap();
+                        s.next_lamp();
+                    }
+                    if !lamps.is_empty() {
+                        self.play(&mut sink, &target, &lamps, &c, p.input.clone())
+                            .await;
+                    }
                 }
                 Err(e) => {
                     self.inner.lock().unwrap().trouble.bridge = Some(match e.kind {
@@ -178,6 +216,8 @@ impl Stage {
             {
                 let mut s = self.inner.lock().unwrap();
                 s.trouble.bridge = Some(reason);
+                s.shown_cap = None;
+                s.emitting = None;
                 if let Some(v) = &mut s.view.play {
                     v.streaming = false;
                     v.reconnect_ms = Some(self.clock.now_ms() - start);

@@ -90,12 +90,14 @@ impl Stage {
     ) {
         let places = crate::session::trial::places(lamps);
         let seed = seed();
-        let mut out = record(&self.dir, seed).ok();
+        let mut out = (!self.inner.lock().unwrap().preview)
+            .then(|| record(&self.dir, seed).ok())
+            .flatten();
         let noise = self.inner.lock().unwrap().prefs.noise_floor_db;
         let mut conductor = Conductor::new(&places, seed, noise);
         let mut preview = conductor.clone();
         let mut guard = Guard::new(lamps.len());
-        let sound = sound::start(self, input);
+        let sound = (!self.inner.lock().unwrap().preview).then(|| sound::start(self, input));
         let mut due = self.clock.now_ms();
         let mut resumed = false;
         let mut stopping_frames = 0;
@@ -110,14 +112,22 @@ impl Stage {
             }
             let now = self.clock.now_ms();
             due = now + 20;
-            let (p, op) = {
+            let (p, op, previewing, identify, dark_test) = {
                 let mut s = self.inner.lock().unwrap();
                 s.frame = Cancellation::default();
-                (s.prefs.clone(), self.op(&s.frame, 250))
+                (
+                    s.prefs.clone(),
+                    self.op(&s.frame, 250),
+                    s.preview,
+                    s.view.setup.identifying.clone(),
+                    s.view.screen == "setup-dark",
+                )
             };
             let stopping = c.is_cancelled();
-            let black = p.blackout || stopping;
-            let (mut h, lost, missing) = *sound.borrow();
+            let black = p.blackout || stopping || dark_test;
+            let (mut h, lost, missing) = sound
+                .as_ref()
+                .map_or((sound::quiet(now), false, false), |rx| *rx.borrow());
             if now.saturating_sub(h.at_ms) > 150 || lost {
                 h = sound::quiet(now)
             }
@@ -129,9 +139,10 @@ impl Stage {
                 cap: p.cap as f64 / 100.,
                 master: master(now, reconnected, black),
                 low_stimulation: p.low,
+                strobe_allowed: !previewing && !p.low && p.setup.strobe_allowed,
                 ..Default::default()
             };
-            let show = if p.confirmed {
+            let show = if !previewing {
                 &mut conductor
             } else {
                 h = conductor::audition_heard(now);
@@ -143,7 +154,16 @@ impl Stage {
                 &mut preview
             };
             show.set_low_stimulation(p.low);
-            let light = show.step(&h, now + p.ahead_ms);
+            let mut light = show.step(&h, now + p.ahead_ms);
+            if let Some(id) = &identify {
+                for (lamp, rgb) in lamps.iter().zip(&mut light) {
+                    *rgb = if !dark_test && &lamp.id == id {
+                        [0.45, 0.38, 0.30]
+                    } else {
+                        [0.; 3]
+                    };
+                }
+            }
             let v = show.view();
             let ticket = guard.shape(now, light, &policy);
             let held = ticket.held;
@@ -208,15 +228,42 @@ impl Stage {
                 }
                 resumed = false;
                 let mut s = self.inner.lock().unwrap();
-                s.trouble.record = out.is_none();
-                s.trouble.model = missing;
-                s.trouble.lost = lost;
+                if s.view.screen == "resume" && !stopping {
+                    s.view.screen = "play";
+                }
+                if previewing && !black && !s.prefs.blackout && !dark && !held {
+                    if s.view.screen == "setup-lamps"
+                        && identify == s.view.setup.identifying
+                        && lamps.iter().zip(&sent).any(|(l, rgb)| {
+                            Some(&l.id) == identify.as_ref() && rgb.iter().any(|v| *v > 0.)
+                        })
+                    {
+                        s.emitting = identify;
+                    }
+                    if s.view.screen == "setup-bright" {
+                        s.shown_cap = Some(p.cap);
+                    }
+                }
+                s.trouble.record = !previewing && out.is_none();
+                s.trouble.model = !previewing && missing;
+                s.trouble.lost = !previewing && lost;
                 if h.signal && v.kind == Kind::Idle {
                     s.trouble.waiting.get_or_insert(now);
                 } else {
                     s.trouble.waiting = None
                 }
+                let mut night = s.view.play.take().map(|v| v.night).unwrap_or_default();
+                if !previewing && !stopping && night.last().is_none_or(|v| done >= v.at_ms + 1000) {
+                    if night.len() == 600 {
+                        night.remove(0);
+                    }
+                    night.push(view::SentLight {
+                        at_ms: done,
+                        rgb: sent.clone(),
+                    });
+                }
                 s.view.play = Some(PlayView {
+                    night,
                     flow: flow(v.kind),
                     look: format!("{:?}", v.look),
                     palette: format!("{:?}", v.palette),

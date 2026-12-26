@@ -14,6 +14,7 @@ use tokio::time;
 #[cfg(feature = "isolated-desktop")]
 pub mod fixture;
 mod lifecycle;
+mod registration;
 mod resume;
 mod run;
 pub mod setup;
@@ -52,6 +53,12 @@ struct State {
     frame: Cancellation,
     last_black: u64,
     invalid: bool,
+    epoch: u64,
+    last_meter: u64,
+    preview: bool,
+    emitting: Option<String>,
+    shown_cap: Option<u8>,
+    releasing: bool,
 }
 impl Stage {
     #[cfg(test)]
@@ -86,8 +93,10 @@ impl Stage {
     ) -> Arc<Self> {
         let loaded = Preferences::load(&dir, old);
         let corrupt = hue.pending().is_err();
-        let invalid = loaded.is_err() || corrupt;
+        let damaged = loaded.is_err();
+        let invalid = corrupt;
         let prefs = loaded.unwrap_or_else(|_| Preferences {
+            setup: Default::default(),
             input: old.input.clone(),
             target: None,
             cap: 100,
@@ -99,13 +108,22 @@ impl Stage {
         });
         let screen = if invalid {
             "error"
-        } else if !prefs.ready() {
-            "setup-sound"
-        } else if prefs.confirmed {
+        } else if prefs.ready() && prefs.confirmed {
             "resume"
         } else {
-            "setup-bright"
+            prefs.next()
         };
+        let saved_bridge = prefs.setup.bridge.clone();
+        let mut initial = view::SetupView::default();
+        if let Some(id) = saved_bridge {
+            initial.selected_bridge = hue
+                .list()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|b| b.bridge)
+                .find(|b| b.id == id);
+            initial.paired = initial.selected_bridge.is_some();
+        }
         Arc::new(Self {
             clock,
             hue,
@@ -120,19 +138,26 @@ impl Stage {
                 prefs,
                 view: AppView {
                     screen,
+                    setup: initial,
                     shortcut_enabled: false,
                     ..Default::default()
                 },
                 trouble: Trouble {
                     bridge: corrupt
                         .then_some("復元記録を読めません。従来の準備で記録を確認してください"),
-                    save_failed: invalid,
+                    save_failed: damaged,
                     ..Default::default()
                 },
                 active: None,
                 frame: Default::default(),
                 last_black: 0,
                 invalid,
+                epoch: 0,
+                last_meter: 0,
+                preview: false,
+                emitting: None,
+                shown_cap: None,
+                releasing: false,
             }),
             wake: Default::default(),
             capture_slots: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -161,12 +186,18 @@ impl Stage {
         v.setup.low = p.low;
         v.setup.ahead_ms = p.ahead_ms;
         v.setup.confirmed = p.confirmed;
-        v.setup.complete = [
-            p.ready(),
-            matches!(p.target, Some(Target::Hue { .. })),
-            !v.setup.lamps.is_empty(),
-            p.confirmed,
-        ];
+        v.setup.complete = [p.setup.audio, p.setup.checked, p.setup.lamps, p.confirmed];
+        v.setup.input_label = p.setup.input_label.clone();
+        v.setup.confirmed_lamps = p.setup.positions.keys().cloned().collect();
+        v.setup.omitted = p.setup.omitted.clone();
+        v.setup.strobe_allowed = p.setup.strobe_allowed && !p.low;
+        v.setup.lit = !p.blackout
+            && v.play.as_ref().is_some_and(|p| p.streaming)
+            && match v.screen {
+                "setup-lamps" => s.emitting.is_some() && s.emitting == v.setup.identifying,
+                "setup-bright" => s.shown_cap == Some(p.cap),
+                _ => false,
+            };
         v.setup.noise_floor_db = p.noise_floor_db;
         v.trouble = s.trouble.choose(self.clock.now_ms(), p.blackout);
         v
@@ -178,23 +209,40 @@ impl Stage {
             return;
         }
         s.last_black = now;
-        s.prefs.blackout = force || !s.prefs.blackout;
-        if s.prefs.blackout {
-            s.frame.cancel();
-            self.wake.notify_one();
-        }
+        s.releasing = !force && s.prefs.blackout;
+        s.prefs.blackout = true;
+        s.emitting = None;
+        s.shown_cap = None;
+        s.frame.cancel();
+        self.wake.notify_one();
         drop(s);
         let _ = self.persist();
     }
     // Serialize disk writes, but never hold the performance lock over fsync.
     fn persist(&self) -> Result<(), ()> {
         let _write = self.writer.lock().unwrap();
-        let prefs = self.inner.lock().unwrap().prefs.clone();
-        let failed = prefs.save(&self.dir).is_err();
+        let (mut prefs, release) = {
+            let s = self.inner.lock().unwrap();
+            (s.prefs.clone(), s.releasing)
+        };
+        let marker = self.dir.join("blackout.pending");
+        if release {
+            prefs.blackout = false;
+        }
+        let failed = prefs.save(&self.dir).is_err()
+            || (marker.exists() && std::fs::remove_file(&marker).is_err());
+        if failed {
+            let _ = std::fs::write(marker, b"black");
+        }
         let mut s = self.inner.lock().unwrap();
+        if release && s.releasing && !failed {
+            s.prefs.blackout = false;
+        }
+        s.releasing = false;
         s.trouble.save_failed = failed;
         if failed {
             s.prefs.blackout = true;
+            s.prefs.setup.strobe_allowed = false;
             s.frame.cancel();
             self.wake.notify_one();
             return Err(());

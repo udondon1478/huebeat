@@ -90,11 +90,13 @@ pub fn run() {
             app.manage(adapters::audio::MonitorControl::default());
             app.manage(session);
             app.manage(std::sync::Mutex::new(store));
-            platform::update_hotkey(app.handle(), &keyboard);
-            if matches!(stage.view().screen, "resume" | "setup-bright") {
+            if !cfg!(feature = "isolated-desktop") {
+                platform::update_hotkey(app.handle(), &keyboard);
+            }
+            if stage.view().screen == "resume" {
                 stage.start();
-            } else if stage.view().screen == "setup-sound" {
-                stage.monitor();
+            } else if stage.view().screen != "error" {
+                stage.continue_setup();
             }
             Ok(())
         })

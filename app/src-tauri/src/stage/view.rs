@@ -1,6 +1,7 @@
 use super::*;
 #[derive(Default, Clone, Serialize)]
 pub struct AppView {
+    pub ended_at: u64,
     pub revision: u64,
     pub screen: &'static str,
     pub setup: SetupView,
@@ -15,6 +16,9 @@ pub struct AppView {
 }
 #[derive(Default, Clone, Serialize)]
 pub struct SetupView {
+    pub lit: bool,
+    pub input_label: String,
+    pub searching: bool,
     pub complete: [bool; 4],
     pub discoveries: Vec<Discovery>,
     pub selected_bridge: Option<Bridge>,
@@ -46,6 +50,9 @@ pub struct SetupView {
 #[allow(dead_code)]
 pub enum BridgeProblem {
     Unreachable,
+    Timeout,
+    SaveFailed,
+    Identity,
     ButtonNotPressed,
     KeyRejected,
     CertificateChanged,

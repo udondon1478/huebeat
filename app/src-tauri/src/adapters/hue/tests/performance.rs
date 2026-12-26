@@ -1,6 +1,56 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn installed_registration_survives_stage_five_upgrade() {
+    let f = Fixture::new().await;
+    let id = f.register_legacy().await;
+    let mut old = crate::settings::defaults().settings;
+    old.target = Some(Target::Hue {
+        bridge_id: id.clone(),
+        area_id: AREA.into(),
+    });
+    let path = f.dir.join("performance.json");
+    let before = json!({"input":Input::Synthetic{fixture:"pulse".into()},"target":old.target,
+        "cap":67,"low":false,"ahead_ms":60,"noise_floor_db":null,"confirmed":true,"blackout":false});
+    fs::write(&path, serde_json::to_vec(&before).unwrap()).unwrap();
+    let registry = f.dir.join("bridges-v1.json");
+    let saved = fs::read(&registry).unwrap();
+    let mut service = Service::new(f.dir.clone(), f.clock.clone());
+    service.fixture_keys = f.service.fixture_keys.clone();
+    service.dtls_port = f.service.dtls_port;
+    let stage = crate::stage::Stage::new(
+        f.clock.clone(),
+        Arc::new(service),
+        f.dir.clone(),
+        PathBuf::new(),
+        f.session(),
+        &old,
+    );
+    let v = stage.view();
+    assert_eq!(v.screen, "resume");
+    assert_eq!(v.setup.complete, [true; 4]);
+    assert_eq!(v.setup.selected_bridge.unwrap().id, id);
+    assert_eq!(v.setup.target, old.target);
+    assert_eq!(v.setup.cap, 67);
+    assert_eq!(
+        v.setup.input,
+        Some(Input::Synthetic {
+            fixture: "pulse".into()
+        })
+    );
+    assert!(stage.start());
+    f.frame_after(0, Some(false)).await;
+    stage.stop().await;
+    assert!(stage.view().restored);
+    assert_eq!(saved, fs::read(registry).unwrap());
+    assert_eq!(
+        serde_json::to_vec(&before).unwrap(),
+        fs::read(&path).unwrap()
+    );
+    fs::remove_file(path).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancel_in_flight_start_and_repeat_without_stale_release() {
     let f = Fixture::new().await;
     f.clip.initial_start_delay_ms.store(350, Ordering::Relaxed);
