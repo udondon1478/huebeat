@@ -11,19 +11,6 @@ pub enum Kind {
     Drive,
     Peak,
 }
-impl Kind {
-    pub(crate) fn level(self) -> f64 {
-        match self {
-            Idle => 0.07,
-            Quiet => 0.11,
-            Break => 0.17,
-            Build => 0.26,
-            Groove => 0.38,
-            Drive => 0.56,
-            Peak => 1.,
-        }
-    }
-}
 #[derive(Default)]
 pub struct Events {
     pub drop: f64,
@@ -95,6 +82,14 @@ pub struct Section {
     pub e: f64,
     fast: f64,
     avg3: f64,
+    avg1: f64,
+    pub heat: f64,
+    rel_hi: f64,
+    in_rel: f64,
+    surge: f64,
+    surge_base: f64,
+    last_surge: f64,
+    last_back: f64,
     avg12: Option<f64>,
     pub low: f64,
     low_slow: f64,
@@ -140,6 +135,11 @@ impl Section {
             e: 0.3,
             fast: -40.,
             avg3: -40.,
+            avg1: -40.,
+            heat: 0.5,
+            rel_hi: -3.,
+            last_surge: -99.,
+            last_back: -99.,
             low: -60.,
             low_slow: -60.,
             mid: -60.,
@@ -152,6 +152,25 @@ impl Section {
             ..Default::default()
         }
     }
+    pub fn idle(&self) -> bool {
+        self.gate.idle
+    }
+    fn rank(&self, m: f64) -> f64 {
+        self.hist
+            .iter()
+            .map(|x| (0.5 + (m - x[2]) / 6.).clamp(0., 1.))
+            .sum::<f64>()
+            / self.hist.len() as f64
+    }
+    // These windows move only when the 0.5 s history is sampled or rebased.
+    fn update_surge_base(&mut self) {
+        let h = &self.hist;
+        let n = h.len();
+        if n > 60 {
+            self.surge_base =
+                quant(&h[n - 28..n - 8], 0, 0.5).max(quant(&h[n - 10..n - 3], 0, 0.5));
+        }
+    }
     fn shift(&mut self, dl: f64, db: f64, upto: usize) {
         let h = &mut self.hist;
         for x in &mut h[..upto] {
@@ -161,7 +180,16 @@ impl Section {
         }
         self.hi = quant(h, 0, 0.95);
         self.lo = quant(h, 0, 0.08).min(self.hi - 9.);
-        self.low_hi = quant(if db < 0. { &h[h.len() - 80..] } else { h }, 1, 0.85);
+        self.low_hi = quant(
+            if db < 0. {
+                &h[h.len().saturating_sub(80)..]
+            } else {
+                h
+            },
+            1,
+            0.85,
+        );
+        self.update_surge_base();
         if !self.bass {
             self.bass = true;
             self.out = 0.;
@@ -181,47 +209,54 @@ impl Section {
             let hi = quant(h, 0, 0.95);
             self.hi = ema(self.hi, hi, 2., 12.);
             self.lo = ema(self.lo, quant(h, 0, 0.08).min(hi - 9.), 2., 12.);
-            self.low_hi = ema(self.low_hi, quant(h, 1, 0.85), 2., 8.)
+            self.low_hi = ema(self.low_hi, quant(h, 1, 0.85), 2., 8.);
+            let mut rel: Vec<_> = h.iter().map(|x| x[1] - x[0]).collect();
+            let idx = (0.85 * (rel.len() - 1) as f64) as usize;
+            self.rel_hi = *rel.select_nth_unstable_by(idx, f64::total_cmp).1;
         }
-        let rank = if h.len() < 60 {
+        self.heat = if h.len() < 60 {
             0.5
         } else {
-            h.iter()
-                .map(|x| {
-                    if x[2] < m - 0.3 {
-                        1.
-                    } else if x[2] > m + 0.3 {
-                        0.
-                    } else {
-                        0.5
-                    }
-                })
-                .sum::<f64>()
-                / h.len() as f64
+            self.rank(self.avg3)
         };
-        self.strong = rank > if self.strong { 0.38 } else { 0.58 };
+        self.strong = self.heat > if self.strong { 0.45 } else { 0.58 };
+        self.update_surge_base();
     }
-    // Shift the historical reference, keeping the last 40 seconds intact.
-    fn adapt(&mut self, t: f64, dt: f64, beat: bool) {
-        self.lull = if beat && (!self.bass || matches!(self.kind, Quiet | Break)) {
+    fn adapt(&mut self, t: f64, dt: f64, signal: bool) {
+        let full = self.low_slow - self.avg3 > self.rel_hi - 5.;
+        self.lull = if signal && full && (matches!(self.kind, Quiet | Break) || self.heat < 0.22) {
             self.lull + dt
         } else {
             (self.lull - 3. * dt).max(0.)
         };
         let len = self.hist.len();
-        if self.lull > 75. && len > 90 {
-            let (old, now) = self.hist.split_at(len - 80);
-            let dl = (quant(now, 0, 0.5) - quant(old, 0, 0.5)).min(0.);
+        if self.lull > 25. && len > 90 {
+            let (old, now) = self.hist.split_at(len - 50);
+            let dl = quant(now, 0, 0.5) - quant(old, 0, 0.5);
             let db = (quant(now, 1, 0.85) - self.low_hi).min(0.);
-            if (db - dl).abs() < 6. {
-                self.shift(dl, db, len - 80);
-                self.moved = Some((dl, db, t, 0.));
-                self.lull = 0.
-            } else if self.out > 90. && self.e > 0.35 && self.build < 0.1 {
-                self.thin = true;
-                self.shift(0., db, len - 80);
-                self.lull = 0.
+            self.lull = 0.;
+            if dl < -3. && (db - dl).abs() < 6. {
+                self.shift(dl, db, len - 50);
+                self.moved = Some((dl, db, t - 25., 0.));
             }
+        }
+        if !self.bass
+            && self.out > 90.
+            && self.e > 0.35
+            && self.build < 0.1
+            && !self.thin
+            && len > 0
+        {
+            self.thin = true;
+            let recent = len.saturating_sub(80);
+            let db = (quant(&self.hist[recent..], 1, 0.85) - self.low_hi).min(0.);
+            // JS slice(0, len-80) counts a negative end from the back.
+            let upto = if len < 80 {
+                (2 * len).saturating_sub(80)
+            } else {
+                recent
+            };
+            self.shift(0., db, upto);
         }
         if let Some((dl, db, at, n)) = self.moved {
             let n = if self.avg3 > self.hi - 0.5 * dl {
@@ -236,7 +271,7 @@ impl Section {
                     if t - at > 90. {
                         len
                     } else {
-                        len.saturating_sub(((t - at) * 2.) as usize + 80)
+                        len.saturating_sub(((t - at) * 2.) as usize)
                     },
                 );
                 None
@@ -245,9 +280,11 @@ impl Section {
             }
         }
     }
-    fn bass_event(&mut self, ev: &mut Events, dt: f64, low: f64, high: f64) {
+    fn bass_event(&mut self, ev: &mut Events, t: f64, dt: f64, low: f64, high: f64) {
         if self.bass {
-            self.off_for = if self.low_slow < self.low_hi - 11. {
+            self.off_for = if self.low_slow < self.low_hi - 11.
+                && (self.hist.len() < 60 || self.low_slow - self.avg3 < self.rel_hi - 5.)
+            {
                 self.off_for + dt
             } else {
                 0.
@@ -270,6 +307,18 @@ impl Section {
             } else {
                 0.
             };
+            self.in_rel = if self.hist.len() > 60 && self.low_slow - self.avg3 > self.rel_hi - 4. {
+                self.in_rel + dt
+            } else {
+                0.
+            };
+            if self.in_rel > 4. {
+                self.bass = true;
+                self.off_for = 0.;
+                self.out = 0.;
+                self.in_rel = 0.;
+                self.in_for = 0.;
+            }
             if self.in_for > 0.06 {
                 self.bass = true;
                 self.off_for = 0.;
@@ -286,6 +335,9 @@ impl Section {
                         ev.back = true;
                         ev.drop = 0.4
                     }
+                }
+                if ev.drop > 0. {
+                    self.last_back = t;
                 }
                 self.out = 0.
             }
@@ -312,6 +364,32 @@ impl Section {
             if self.bass { 0.3 } else { 1.5 },
         );
     }
+    // A sustained step up can open a peak even when bass never dropped out.
+    fn detect_surge(&mut self, ev: &mut Events, t: f64, dt: f64) {
+        let up = self.avg1 - self.surge_base;
+        if !self.bass || self.hist.len() <= 60 || up <= 3. {
+            self.surge = 0.;
+            return;
+        }
+        let rank = self.rank(self.avg1);
+        self.surge = if rank > 0.6 || up > 6. {
+            self.surge + dt
+        } else {
+            0.
+        };
+        if self.surge > 0.5 {
+            if t - self.last_drop > 90.
+                && t - self.last_back > 10.
+                && rank > 0.85
+                && self.hist.len() > 180
+            {
+                ev.drop = 0.7
+            } else if t - self.last_surge.max(self.last_drop) > 20. {
+                self.last_surge = t;
+                ev.back = true;
+            }
+        }
+    }
     pub fn step(&mut self, f: &Heard, t: f64, dt: f64) -> Events {
         let mut ev = Events::default();
         let beat = f.grid.is_some_and(|g| g.confidence as f64 > 0.72);
@@ -320,7 +398,7 @@ impl Section {
         if signal && t >= self.next {
             self.learn(t, loud, low)
         }
-        self.adapt(t, dt, signal && beat);
+        self.adapt(t, dt, signal);
         let n = ((loud - self.lo) / (self.hi - self.lo)).clamp(0., 1.);
         self.e = ema(
             self.e,
@@ -330,13 +408,14 @@ impl Section {
         );
         self.fast = loud.max(self.fast - 26. * dt);
         self.avg3 = ema(self.avg3, loud, dt, 3.);
+        self.avg1 = ema(self.avg1, loud, dt, 1.);
         self.avg12 = Some(ema(self.avg12.unwrap_or(loud), loud, dt, 8.));
         self.low = low.max(self.low - 26. * dt);
         self.low_slow = ema(self.low_slow, self.low, dt, 0.5);
         self.mid = mid.max(self.mid - 26. * dt);
         self.h_fast = ema(self.h_fast, high, dt, 1.);
         self.h_slow = ema(self.h_slow, high, dt, 7.);
-        self.bass_event(&mut ev, dt, low, high);
+        self.bass_event(&mut ev, t, dt, low, high);
         let v = [low - loud, mid - loud, high - loud];
         let (short, long) = self.tones.get_or_insert((v, v));
         if self.bass {
@@ -349,20 +428,25 @@ impl Section {
             let d = (0..3).map(|i| (short[i] - long[i]).powi(2)).sum::<f64>();
             self.far = if d > 25. { self.far + dt } else { 0. };
         }
-        if self.far > 8. && t - self.last_track > 150. {
+        if self.far > 8. && t - self.last_track > 180. {
             ev.track = true;
             self.last_track = t;
             *long = *short;
             self.far = 0.
         }
         self.mood = [((long[2] - long[0] + 26.) / 24.).clamp(0., 1.), self.e];
+        if self.out > 2.5 || self.quiet_for > 3. {
+            self.peak_until = -1.;
+        }
+        self.detect_surge(&mut ev, t, dt);
         if t - self.last_drop < 45. {
             ev.drop *= 0.5
         } else if ev.drop > 0.45 {
             self.last_drop = t
         }
         if ev.drop > 0.45 {
-            self.peak_until = t + mix(24., 48., ev.drop)
+            self.peak_until = t + mix(24., 48., ev.drop);
+            self.quiet_for = 0.;
         }
         self.quiet_for = if self.e < 0.22 {
             self.quiet_for + dt
@@ -371,7 +455,7 @@ impl Section {
         };
         let want = if !signal {
             Idle
-        } else if t < self.peak_until && self.bass {
+        } else if t < self.peak_until {
             Peak
         } else if !self.bass && self.tension > 0.5 {
             Build

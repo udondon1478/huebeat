@@ -117,3 +117,37 @@ fn calm_disallows_beats_even_on_manual_changes_or_peaks() {
     c.hand(Hand::Look(Full));
     assert_eq!(c.view().look, Full);
 }
+
+#[test]
+fn seed_range_and_first_palette() {
+    let mut colors = Vec::new();
+    for seed in [0, 1, 7, 20261226, 2147483646, 2147483647, u64::MAX] {
+        let mut c = Conductor::new(&[], seed, None);
+        let mut expected = (seed % 2147483647).max(1);
+        for _ in 0..3 {
+            expected = expected * 16807 % 2147483647;
+        }
+        assert_eq!(c.seed, expected);
+        assert!((1..=2147483646).contains(&c.seed));
+        for i in 0..50 {
+            c.step(&audition_heard(i * 20), i * 20);
+        }
+        assert_ne!(c.view().palette, PaletteId::Candle);
+        colors.push(c.view().palette);
+    }
+    assert_eq!(colors[0], colors[1]);
+    assert!(colors[1..5].windows(2).any(|p| p[0] != p[1]));
+}
+
+#[test]
+fn free_running_looks_are_excluded_in_calm_mode() {
+    let mut c = single(None);
+    c.set_low_stimulation(true);
+    for _ in 0..20 {
+        c.choose(Drive, 2.);
+        assert_eq!(c.view().look, Tide);
+    }
+    c.set_low_stimulation(false);
+    c.choose(Drive, 2.);
+    assert!(matches!(c.view().look, Pass | Swap));
+}

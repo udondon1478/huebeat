@@ -97,18 +97,48 @@ impl LookId {
     pub fn uses_beat(self) -> bool {
         matches!(self, Pass | Swap | Heart | Call | Full)
     }
+    /// 拍が無い時も、自由な時計でそのまま使える。
+    fn free(self) -> bool {
+        matches!(self, Pass | Swap)
+    }
+    /// 平均の明るさをならす倍率。試し画面では掛けない。
+    fn even(self) -> f64 {
+        match self {
+            Drift => 0.76,
+            Rest => 1.0,
+            Tide => 0.95,
+            Pass => 1.17,
+            Swap => 0.9,
+            Heart => 1.05,
+            Call => 1.1,
+            Full => 1.0,
+            Rise => 1.0,
+        }
+    }
     fn fits(self, k: Kind) -> bool {
         match self {
             Drift => matches!(k, Idle | Quiet | Break | Groove),
             Rest => matches!(k, Quiet | Break),
-            Tide => matches!(k, Groove | Break | Drive),
+            Tide => matches!(k, Groove | Drive),
             Pass => matches!(k, Groove | Drive),
-            Swap => matches!(k, Groove | Break | Drive),
+            Swap => matches!(k, Groove | Drive),
             Heart => matches!(k, Drive | Groove | Peak),
             Call => matches!(k, Drive | Peak),
             Full => matches!(k, Peak),
             Rise => matches!(k, Build),
         }
+    }
+}
+const HEAT: [f64; 2] = [0.24, 0.66];
+/// 流れと力強くは HEAT で決めるので None。
+fn level(k: Kind) -> Option<f64> {
+    match k {
+        Idle => Some(0.07),
+        Quiet => Some(0.11),
+        Break => Some(0.17),
+        Build => Some(0.26),
+        Peak => Some(1.0),
+        Groove | Drive => None,
     }
 }
 const PALETTES: [Palette; 12] = [

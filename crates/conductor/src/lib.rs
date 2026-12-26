@@ -43,6 +43,10 @@ struct Palette {
     colors: [(f64, f64); 3],
 }
 include!("tuning.rs");
+
+// Gamut mapping depends only on the palette. Cache it across frames and forecasts.
+static LINEAR_PALETTES: std::sync::LazyLock<[[[f64; 3]; 3]; PALETTES.len()]> =
+    std::sync::LazyLock::new(|| PALETTES.map(|palette| palette.colors.map(tint)));
 pub type Light = Vec<[f64; 3]>;
 
 pub fn audition_heard(at_ms: u64) -> Heard {
@@ -171,7 +175,7 @@ impl Lamp {
             all,
             total,
         } = *self;
-        let t = s.t;
+        let t = s.anim;
         let swell = s.swell;
         let accent = s.accent && i == s.pick % n;
         match look {
@@ -310,7 +314,10 @@ pub struct Conductor {
     wave_at: Option<f64>,
     lift: f64,
     bloom: f64,
-    fatigue: f64,
+    rest: f64,
+    anim: f64,
+    drop_at: f64,
+    started: bool,
     look: LookId,
     prev: LookId,
     off: f64,
@@ -367,7 +374,7 @@ impl Conductor {
                 }
             })
             .collect();
-        Self {
+        let mut conductor = Self {
             lamps,
             clock: BeatClock {
                 at: None,
@@ -380,7 +387,7 @@ impl Conductor {
             grid: None,
             last: None,
             last_bar: None,
-            seed: seed % 2147483647,
+            seed: (seed % 2147483647).max(1),
             t: 0.,
             free: 0.,
             w: 0.,
@@ -388,7 +395,10 @@ impl Conductor {
             wave_at: None,
             lift: 0.,
             bloom: 0.,
-            fatigue: 0.,
+            rest: 0.,
+            anim: 0.,
+            drop_at: -9.,
+            started: false,
             look: Drift,
             prev: Drift,
             off: 0.,
@@ -415,7 +425,11 @@ impl Conductor {
             out: vec![[0.; 3]; places.len()],
             val: vec![[0.; 3]; places.len()],
             snap: None,
+        };
+        for _ in 0..3 {
+            conductor.rnd();
         }
+        conductor
     }
     fn rnd(&mut self) -> f64 {
         self.seed = self.seed * 16807 % 2147483647;
@@ -427,12 +441,12 @@ impl Conductor {
         self.pal_t = 0.;
         self.pal_dur = dur;
         self.pal_at = self.t;
-        if self.pal_hist.len() == 5 {
+        if self.pal_hist.len() == 7 {
             self.pal_hist.remove(0);
         }
         self.pal_hist.push(p);
     }
-    fn choose_palette(&mut self, dur: f64) {
+    fn choose_palette(&mut self, dur: f64, start: bool) {
         let [a, b] = self.sec.mood;
         let hue = PALETTES[self.pal as usize].colors[0].0;
         let mut best = (f64::INFINITY, self.pal);
@@ -441,8 +455,11 @@ impl Conductor {
                 continue;
             }
             let similar = ((p.colors[0].0 - hue + 540.) % 360. - 180.).abs() < 40.;
-            let score = (p.mood[0] - a).hypot(p.mood[1] - b)
-                + 0.5 * self.rnd()
+            let score = if start {
+                0.
+            } else {
+                (p.mood[0] - a).hypot(p.mood[1] - b)
+            } + 0.5 * self.rnd()
                 + if similar { 0.4 } else { 0. };
             if score < best.0 {
                 best = (score, p.id)
@@ -457,7 +474,9 @@ impl Conductor {
                 continue;
             }
             let calm_peak = self.low_stimulation && kind == Peak && id == Tide;
-            if !calm_peak && !id.fits(kind) || (id.uses_beat() && self.w <= 0.35 && kind != Peak) {
+            if !calm_peak && !id.fits(kind)
+                || (id.uses_beat() && !id.free() && self.w <= 0.35 && kind != Peak)
+            {
                 continue;
             }
             let recent = self
@@ -540,7 +559,7 @@ impl Conductor {
                 self.keep = false;
                 self.manual_until = -1.;
                 self.choose(self.sec.kind, 1.2);
-                self.choose_palette(2.5)
+                self.choose_palette(2.5, false)
             }
             Hand::Strength(v) => {
                 if v.is_finite() {
@@ -610,7 +629,24 @@ impl Conductor {
         let kind = self.sec.kind;
         let trust = smooth((f.grid.map_or(0., |g| g.confidence as f64) - 0.72) / 0.18);
         self.w = ema(self.w, trust, dt, if trust > self.w { 1.6 } else { 0.5 });
-        self.free += dt / 2.6;
+        self.rest = if self.fixed.is_some() {
+            0.
+        } else {
+            let calm = match kind {
+                Peak | Build => 0.,
+                Idle | Quiet | Break => 1.,
+                Groove | Drive => 1. - smooth((self.sec.heat - 0.12) / (0.4 - 0.12)),
+            };
+            ema(
+                self.rest,
+                calm,
+                dt,
+                if calm > self.rest { 2.5 } else { 0.8 },
+            )
+        };
+        let pace = 1. - 0.6 * self.rest;
+        self.anim += dt * pace;
+        self.free += dt * pace / 2.6;
         let low_hi = if self.fixed.is_some() {
             -16.
         } else {
@@ -635,8 +671,9 @@ impl Conductor {
         if auto {
             if ev.drop > 0.45 {
                 self.choose(Peak, 0.14);
-                if self.t - self.pal_at > 150. {
-                    self.choose_palette(0.25)
+                self.drop_at = self.t;
+                if self.t - self.pal_at > 180. {
+                    self.choose_palette(0.25, false)
                 }
             } else if ev.changed && !self.look.fits(kind) {
                 self.choose(
@@ -652,19 +689,18 @@ impl Conductor {
                 self.pick = (self.rnd() * 99.).floor();
                 self.accent = kind != Quiet && self.rnd() < 0.45
             }
-            if ev.track {
-                self.choose_palette(14.)
-            } else if self.t - self.pal_at > 330. && kind != Peak {
-                self.choose_palette(40.)
+            if !self.started && !self.sec.idle() {
+                self.started = true;
+                self.choose_palette(3., true)
+            } else if ev.track && self.t - self.pal_at > 90. {
+                self.choose_palette(14., false)
+            } else if self.t - self.pal_at > 240.
+                && kind != Peak
+                && (ev.changed || self.look_at == self.t)
+            {
+                self.choose_palette(8., false)
             }
         }
-        let strong = matches!(kind, Peak | Drive);
-        self.fatigue = ema(
-            self.fatigue,
-            if strong { 1. } else { 0. },
-            dt,
-            if strong { 150. } else { 70. },
-        );
         if self.sec.flat_for < 0.1 {
             self.wave_at = None
         }
@@ -677,22 +713,19 @@ impl Conductor {
             }
         }
         let wave = match u {
-            None if start && boundary => 1.5,
-            Some(u) if u < 32. => 1.5,
-            Some(u) if u < 48. => 0.65,
+            None if start && boundary => 1.25,
+            Some(u) if u < 32. => 1.25,
+            Some(u) if u < 48. => 0.75,
             _ => 1.,
         };
         self.lift = ema(self.lift, 0., dt, 8.);
         self.bloom = ema(self.bloom, 0., dt, 5.);
-        let energy = mix(0.85, 1.1, self.sec.e);
-        let mut target = kind.level()
-            * energy
-            * (1. - 0.32 * self.fatigue * if kind == Peak { 0.5 } else { 1. });
+        let mut target = match level(kind) {
+            Some(base) => base * mix(0.85, 1.1, self.sec.e),
+            None => mix(HEAT[0], HEAT[1], self.sec.heat),
+        };
         if kind == Peak {
-            target *= mix(0.62, 1., smooth(self.bloom / 0.5))
-        }
-        if kind == Drive {
-            target = target.max(1.3 * Groove.level() * energy)
+            target *= mix(0.68, 1., smooth(self.bloom / 0.5))
         }
         target = (target * self.bias * wave * (1. + 0.35 * self.lift)).min(1.);
         let tau = if ev.drop > 0.45 || kind == Peak && target > self.level {
@@ -719,24 +752,30 @@ impl Conductor {
         }
         self.out.clone()
     }
-    fn values(&self, l: &Lamp, id: LookId, offset: f64) -> [f64; 3] {
-        if !id.uses_beat() {
-            return l.values(id, self, self.free);
+    fn values(&self, l: &Lamp, id: LookId, offset: f64, open: f64) -> [f64; 3] {
+        let k = if id.uses_beat() {
+            self.clock.k + offset
+        } else {
+            self.free
+        };
+        let mut b = l.values(id, self, k);
+        if id.uses_beat() && self.w <= 0.995 {
+            let mut q = l.values(id, self, self.free);
+            q[0] = 0.5 + (q[0] - 0.5) * 0.55;
+            b = std::array::from_fn(|j| mix(q[j], b[j], self.w));
         }
-        let b = l.values(id, self, self.clock.k + offset);
-        if self.w > 0.995 {
-            return b;
+        if self.fixed.is_none() {
+            b[0] = mix(mix(b[0] * id.even(), 0.5, 0.55 * self.rest), 0.9, open);
         }
-        let mut q = l.values(id, self, self.free);
-        q[0] = 0.5 + (q[0] - 0.5) * 0.55;
-        std::array::from_fn(|j| mix(q[j], b[j], self.w))
+        b
     }
     fn render(&mut self, dt: f64, prev_off: f64, off: f64) {
+        let open = 1. - smooth((self.t - self.drop_at - 0.7) / (1.5 - 0.7));
         let x = smooth(self.x);
         let pt = smooth(self.pal_t);
         let cols: [[f64; 3]; 3] = std::array::from_fn(|i| {
-            let a = tint(PALETTES[self.from as usize].colors[i]);
-            let b = tint(PALETTES[self.pal as usize].colors[i]);
+            let a = LINEAR_PALETTES[self.from as usize][i];
+            let b = LINEAR_PALETTES[self.pal as usize][i];
             std::array::from_fn(|j| mix(a[j], b[j], pt))
         });
         let white = tint((60., 0.12));
@@ -744,8 +783,8 @@ impl Conductor {
             let a = self
                 .snap
                 .as_ref()
-                .map_or_else(|| self.values(l, self.prev, prev_off), |v| v[i]);
-            let b = self.values(l, self.look, off);
+                .map_or_else(|| self.values(l, self.prev, prev_off, 0.), |v| v[i]);
+            let b = self.values(l, self.look, off, open);
             self.val[i] = std::array::from_fn(|j| mix(a[j], b[j], x));
             let [strength, color, accent] = self.val[i];
             let y = (self.level * strength).clamp(0., 1.);
