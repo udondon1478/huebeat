@@ -23,4 +23,61 @@ for (let b = 1000; b < 2000; b += 60) { const o = run(t => Array(4).fill(sq(t, 3
 { const g = new Guard(1); for (let t = 0; t < 1000; t += 20) g.shape(t, [[t % 40 ? 1 : 0, 0, 0]], { cap: 1, master: 1 }); ok(g.s.at === null, '未送信を数えない') }
 { const d = new Desk(); ok(d.black(1000) === true && d.black(1200) === true && d.black(1500) === false, '二度押し') }
 { const g = new Guard(8), f = Array(8).fill([.2, .3, .4]), t0 = performance.now(); for (let t = 0; t < 20000; t += 20) { g.shape(t, f, { cap: .5, master: 1 }); g.sent(t) } console.log(`8灯 1コマ ${((performance.now() - t0) / 1000).toFixed(3)} ms`) }
+// Same xorshift64 sequences as the Rust regressions. The first stream used
+// to reach four jumps at 1531 ms even though the output was being held.
+function random(seed) {
+  let x = BigInt(seed)
+  return () => {
+    x ^= BigInt.asUintN(64, x << 13n)
+    x ^= x >> 7n
+    x ^= BigInt.asUintN(64, x << 17n)
+    return x
+  }
+}
+for (const low of [false, true]) {
+  const next = random(low ? 137 : 1), g = new Guard(low ? 8 : 4)
+  let t = 0, peak = 0
+  for (let i = 0; i < (low ? 12000 : 2000); i++) {
+    const x = next(), code = Number(x % 5n)
+    t += low ? Number(x % 43n) : 1 + Number((x >> 16n) % 43n)
+    const f = Array.from({length:g.n}, (_, j) => low
+      ? Array.from({length:3}, () => Number(next() % 10000n) / 9999)
+      : [Number(j !== code),0,0])
+    const q = g.shape(t, f, {cap:low?1:.3, master:1, blackout:low?i%61===0:code===0,
+      low_stimulation:low, strobe_held:low, strobe_allowed:true})
+    if (q.strobe) throw Error('unexpected strobe')
+    if (low && i%151===0) t += 1000
+    g.sent(t)
+    peak = Math.max(peak, Guard.most(g.s.big), g.s.jumps.length, g.s.marks.length)
+  }
+  ok(peak <= (low ? 1 : 3), 'held jumps and low stimulation')
+}
+{ const d = new Desk(); ok(d.black(1000) && !d.black(2000) && d.black(2200), '解除直後も消灯') }
+{
+  const out = run(t => {
+    const i = t/10
+    return [[.02+.0004*Math.ceil(i/2), .00505+.0001*Math.floor(i/2), 0]]
+  }, null, 10000, 1, 10)
+  const red = out.map(([t,[[r,g]]]) => [t, Number(r > 0 && r >= .8*(r+g))])
+  ok(flashes([[0,0],...red], (a,b)=>b-a>.5) <= 3, '飽和赤の階段')
+}
+for (const n of [4,8]) {
+  const out = run(t => Array.from({length:n}, (_,i) =>
+    [0,0,t%500<20 ? 0 : t%500<40+i*70 ? .01 : 1]), null, 10000, n, 10)
+  // Independently inspect the last 200 ms of accepted output, including holds.
+  const last = Array(n).fill(-Infinity), times = []
+  let peak = 0
+  out.forEach(([t,f],k) => {
+    f.forEach(([, ,v],i) => {
+      if (t-last[i] <= 200) return
+      const low = Math.min(v,...out.slice(Math.max(0,k-20),k).map(([,x])=>x[i][2]))
+      if (v-low > .004 && v-low > v*.5) {
+        last[i] = t
+        if (!times.length || t-times.at(-1)>60) times.push(t)
+      }
+    })
+    peak = Math.max(peak,times.filter(x=>t-x<1000).length)
+  })
+  ok(peak<=3, `灯を少し上げてから順に跳ねる ${n}灯`)
+}
 console.log(`${n - bad}/${n} 成功`); process.exit(bad ? 1 : 0)

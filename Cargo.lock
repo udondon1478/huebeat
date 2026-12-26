@@ -1945,6 +1945,9 @@ name = "guard"
 version = "0.1.0"
 dependencies = [
  "core-types",
+ "effects",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3816,6 +3819,8 @@ name = "rehearse"
 version = "0.1.0"
 dependencies = [
  "core-types",
+ "guard",
+ "png 0.17.16",
 ]
 
 [[package]]
