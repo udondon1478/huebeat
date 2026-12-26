@@ -1,6 +1,48 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_in_flight_start_and_repeat_without_stale_release() {
+    let f = Fixture::new().await;
+    f.clip.initial_start_delay_ms.store(350, Ordering::Relaxed);
+    let stage = f.performance().await;
+    wait(|| (f.clip.starts.load(Ordering::Relaxed) == 1).then_some(())).await;
+    assert!(f.service.pending().unwrap().is_some());
+    assert!(!stage.start());
+    let old = stage.clone();
+    let stop = tokio::spawn(async move { old.stop().await });
+    wait(|| (stage.view().screen == "ending" || !stage.active()).then_some(())).await;
+    stop.abort();
+    wait(|| (!stage.active()).then_some(())).await;
+    for _ in 0..2 {
+        let since = f.clock.now_ms() + 1;
+        assert!(stage.start());
+        assert!(!stage.start());
+        f.frame_after(since, Some(false)).await;
+        stage.stop().await;
+        assert!(stage.view().restored);
+        assert!(f.clip.owner.lock().unwrap().is_none());
+    }
+    assert_eq!(f.clip.restored.lock().unwrap().len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconnect_never_stops_another_owner_and_can_be_cancelled() {
+    let f = Fixture::new().await;
+    let stage = f.performance().await;
+    f.frame_after(0, Some(false)).await;
+    let before = f.service.read_journal().unwrap().unwrap().pending;
+    *f.clip.owner.lock().unwrap() = Some("other".into());
+    f.clip.drop_dtls.store(true, Ordering::Relaxed);
+    wait(|| stage.view().trouble.filter(|v| v.contains("ほかのアプリ"))).await;
+    stage.stop().await;
+    assert_eq!(f.clip.starts.load(Ordering::Relaxed), 1);
+    assert_eq!(f.clip.stops.load(Ordering::Relaxed), 0);
+    assert_eq!(f.clip.owner.lock().unwrap().as_deref(), Some("other"));
+    assert!(f.clip.restored.lock().unwrap().is_empty());
+    assert_eq!(f.service.read_journal().unwrap().unwrap().pending, before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restart_after_crash_and_input_reopen() {
     let f = Fixture::new().await;
     let stage = f.with_signal("unplug").await;
