@@ -92,7 +92,12 @@ fn receiver_budgets_and_area_mean() {
             assert!(peak > 0 && peak <= limit);
             // Also report sub-quantization changes above. Keep the existing
             // receiver threshold on every individual lamp.
-            assert!(area[2].iter().all(|&n| n <= limit));
+            for (row, threshold) in area[2..].iter().zip(&thresholds[2..]) {
+                assert!(
+                    row.iter().all(|&n| n <= limit),
+                    "limit={limit}, jitter={jitter}, threshold={threshold}, peaks={row:?}"
+                );
+            }
         }
     }
 }

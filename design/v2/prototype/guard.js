@@ -36,14 +36,14 @@ const wireValue = v => {
   const s = F(Math.round(F(y * 65535)) / 65535)
   return s <= F(.04045) ? F(s / F(12.92)) : F(F(F(s + F(.055)) / F(1.055)) ** F(2.4))
 }
-function wirePush(q,t,value) {
-  const v=wireValue(value), up=q.up.filter(a=>t-a<1020), down=q.down.filter(a=>t-a<1020)
-  if(q.dir!==1 && F(v-q.lo)>=F(1e-6)) return {lo:v,hi:v,dir:1,up:[...up,t],down}
-  if(q.dir!==-1 && F(q.hi-v)>=F(1e-6)) return {lo:v,hi:v,dir:-1,up,down:[...down,t]}
+function wirePush(q,t,v,edge) {
+  const up=q.up.filter(a=>t-a<1020), down=q.down.filter(a=>t-a<1020)
+  if(q.dir!==1 && F(v-q.lo)>=F(edge)) return {lo:v,hi:v,dir:1,up:[...up,t],down}
+  if(q.dir!==-1 && F(q.hi-v)>=F(edge)) return {lo:v,hi:v,dir:-1,up,down:[...down,t]}
   return {lo:Math.min(q.lo,v),hi:max(q.hi,v),dir:q.dir,up,down}
 }
 class Guard {
-  constructor(n) { this.n = n; this.s = { wire:Array.from({length:n*3},()=>({lo:0,hi:0,dir:0,up:[],down:[]})), at: null, out: Array.from({ length: n }, () => [0, 0, 0]), big: [], rise: [], marks: [], jumps: [], recent: Array.from({length:n}, () => ({last:-Infinity, samples:[]})) }
+  constructor(n) { this.n = n; this.s = { wire:Array.from({length:n*3+10},()=>({lo:0,hi:0,dir:0,up:[],down:[]})), at: null, out: Array.from({ length: n }, () => [0, 0, 0]), big: [], rise: [], marks: [], jumps: [], recent: Array.from({length:n}, () => ({last:-Infinity, samples:[]})) }
     for (let i = 0; i <= n; i++) { this.s.big.push(axes.map(newTrack)) } for (let i = 0; i < n; i++) this.s.rise.push(newTrack())
     this.ramp = 0; this.strobe = { from: null, until: -1e9, back: -1e9 }; this.next = null }
   count(s, t, f) { // 光 f を時刻 t に出した後の数
@@ -66,7 +66,15 @@ class Guard {
     })
     // A held level can itself trigger a jump once the 200 ms cooldown expires.
     const pending = recent.filter(({last, samples}, i) => samples.some(([at, low]) => at > last && BIG(low, max(...f[i])))).map(q=>q.last+201)
-    const wire = s.wire.map((q,i) => wirePush(q,t,f[Math.floor(i/3)][i%3]))
+    // 受信側と同じ順で16ビットから戻し、全灯平均のRGB・最大成分・輝度も数える。
+    const decoded = f.map(c => c.map(wireValue))
+    const area = [0,1,2].map(j => decoded.reduce((a,c) => F(a + F(c[j]/this.n)), 0))
+    const values = [...area, max(...area), oldLuma(area)]
+    const wire = decoded.flat().map((v,i) => wirePush(s.wire[i],t,v,1e-6))
+    // 大きな変化は境目を越える時刻が違うため、別の履歴を使う。
+    for (const edge of [.004,.05]) {
+      for (const v of values) wire.push(wirePush(s.wire[wire.length],t,v,edge))
+    }
     return { wire, at: t, out: f, big, rise, marks, jumps, recent, pending } }
   static most(rows) { let m = 0; for (const r of rows) for (const q of r) m = max(m, q.done.length); return m }
   fits(s, t, f, limit) { const a = this.count(s, t, f)

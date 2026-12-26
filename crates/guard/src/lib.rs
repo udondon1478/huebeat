@@ -214,9 +214,7 @@ struct Wire {
     down: Window,
 }
 impl Wire {
-    fn push(&mut self, t: u64, v: f64) {
-        const EDGE: f32 = 1e-6;
-        let v = wire_value(v);
+    fn push(&mut self, t: u64, v: f32, edge: f32) {
         for q in [&mut self.up, &mut self.down] {
             // Allow one frame of differential transport delay. Three
             // periods at 174 BPM take 1034 ms.
@@ -224,10 +222,10 @@ impl Wire {
                 q.0.pop_front();
             }
         }
-        if self.dir != 1 && v - self.lo >= EDGE {
+        if self.dir != 1 && v - self.lo >= edge {
             self.up.0.push_back(t);
             self.dir = 1;
-        } else if self.dir != -1 && self.hi - v >= EDGE {
+        } else if self.dir != -1 && self.hi - v >= edge {
             self.down.0.push_back(t);
             self.dir = -1;
         } else {
@@ -242,6 +240,7 @@ impl Wire {
 #[derive(Clone)]
 struct History {
     wire: Vec<[Wire; 3]>,
+    area: [[Wire; 5]; 2],
     tracks: Vec<[Track; 13]>,
     lamps: Vec<Lamp>,
     marks: Window,
@@ -251,6 +250,7 @@ impl History {
     fn new(n: usize) -> Self {
         Self {
             wire: vec![Default::default(); n],
+            area: Default::default(),
             tracks: vec![Default::default(); n + 1],
             lamps: vec![Lamp::default(); n],
             marks: Window::default(),
@@ -308,12 +308,27 @@ impl History {
             future = future.reserve(due, true);
             budget = budget.max(cost(&future, 0));
         }
+        let mut record = |w: &mut Wire, v, edge| {
+            w.push(t, v, edge);
+            budget = budget
+                .max(cost(&w.up, 0))
+                .max(cost(&w.down, usize::from(w.dir == 1)));
+        };
+        // Decode each lamp first. Match the receiver's f32 averaging order.
+        let mut area = [0f32; 3];
         for (channels, rgb) in self.wire.iter_mut().zip(f) {
-            for (w, &v) in channels.iter_mut().zip(rgb) {
-                w.push(t, v);
-                budget = budget
-                    .max(cost(&w.up, 0))
-                    .max(cost(&w.down, usize::from(w.dir == 1)));
+            for ((w, &v), sum) in channels.iter_mut().zip(rgb).zip(&mut area) {
+                let decoded = wire_value(v);
+                record(w, decoded, 1e-6);
+                *sum += decoded / f.len() as f32;
+            }
+        }
+        let [r, g, b] = area;
+        let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        // A wider reversal can cross its threshold later, in another window.
+        for (row, edge) in self.area.iter_mut().zip([0.004, 0.05]) {
+            for (w, v) in row.iter_mut().zip([r, g, b, r.max(g).max(b), y]) {
+                record(w, v, edge);
             }
         }
         for (i, tracks) in self.tracks.iter_mut().enumerate() {
@@ -385,8 +400,12 @@ impl History {
                 *n = (*n).max(w.down.0.len()).max(w.up.0.len());
             }
         }
+        let mut mean = lamps.pop().unwrap();
+        for w in self.area.iter().flatten() {
+            mean = mean.max(w.down.0.len()).max(w.up.0.len());
+        }
         Counts {
-            mean: lamps.pop().unwrap(),
+            mean,
             lamps,
             marks: self.marks.0.len(),
             jumps: self.jumps.0.len(),

@@ -60,6 +60,33 @@ fn full() -> Policy {
         ..Default::default()
     }
 }
+#[test]
+fn area_reserves_blackout_across_lamps_for_1020_ms() {
+    let mut g = Guard::new(2);
+    let mut p = Policy {
+        low_stimulation: true,
+        ..full()
+    };
+    let dark = vec![[0.; 3]; 2];
+    for (t, light) in [(0, vec![[1.; 3], [0.; 3]]), (500, dark.clone())] {
+        let q = g.shape(t, light, &p);
+        assert!(!q.held);
+        g.sent(q, t);
+    }
+    // Lamp 2 is unused, but the room fell at 500. Keep a fall in reserve.
+    let second = vec![[0.; 3], [1.; 3]];
+    let q = g.shape(1500, second.clone(), &p);
+    assert!(q.held && q.out() == &dark);
+    g.sent(q, 1500);
+    let q = g.shape(1520, second.clone(), &p);
+    assert!(!q.held && q.out()[1][0] > 0.);
+    g.sent(q, 1520);
+    p.blackout = true;
+    let q = g.shape(1521, second, &p);
+    assert!(!q.held && q.out() == &dark);
+    g.sent(q, 1521);
+    assert_eq!(g.counts().mean, 1);
+}
 struct Rig {
     guard: Guard,
     meter: OutputGovernor,
