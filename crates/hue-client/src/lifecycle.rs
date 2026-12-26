@@ -143,6 +143,11 @@ impl AreaLease {
         &self.pending
     }
 
+    /// Only a confirmed release can be carried into another performance.
+    pub fn can_continue(&self, area: &str) -> bool {
+        self.area == area && self.phase == Phase::Released && !self.pending.is_empty()
+    }
+
     pub fn journal(&self) -> RestoreJournal {
         RestoreJournal {
             area: self.area.clone(),
@@ -185,28 +190,41 @@ impl AreaLease {
     pub async fn start_with_checkpoint(
         &mut self,
         clip: &impl ClipControl,
-        mut save: impl FnMut(RestoreJournal) -> Result<()> + Send,
+        save: impl FnMut(RestoreJournal) -> Result<()> + Send,
     ) -> Result<()> {
         if self.phase != Phase::Idle {
             return Err(HueError::Bridge("lease already used".into()));
         }
+        self.start_preserving_pending(clip, save).await
+    }
+
+    pub async fn start_preserving_pending(
+        &mut self,
+        clip: &impl ClipControl,
+        mut save: impl FnMut(RestoreJournal) -> Result<()> + Send,
+    ) -> Result<()> {
+        if !matches!(self.phase, Phase::Idle | Phase::Released) {
+            return Err(HueError::Bridge("area has not been released".into()));
+        }
         require_inactive(clip.status(&self.area).await?)?;
-        let snapshots = clip.snapshot(&self.area).await?;
+        let mut snapshots = clip.snapshot(&self.area).await?;
+        snapshots.retain(|new| !self.pending.iter().any(|old| old.lamp_id == new.lamp_id));
         if snapshots.is_empty() {
             return Err(HueError::Bridge("area has no participating lights".into()));
         }
         require_inactive(clip.status(&self.area).await?)?;
-        self.pending = snapshots;
+        let old = self.journal();
+        self.pending.extend(snapshots);
+        self.ever_owned = false;
+        self.recovery = RecoveryStep::Inspect;
         self.phase = Phase::StartIssued;
         if let Err(error) = save(self.journal()) {
-            self.phase = Phase::Idle;
-            self.pending.clear();
+            *self = Self::resume(old, self.owner.clone())?;
             return Err(error);
         }
         if let Err(error) = clip.action(&self.area, true).await {
             if error.start_rejected() {
-                self.phase = Phase::Idle;
-                self.pending.clear();
+                *self = Self::resume(old, self.owner.clone())?;
                 save(self.journal())?;
             }
             return Err(error);
@@ -755,6 +773,7 @@ mod tests {
     const LAMP_B: &str = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
 
     struct Mock {
+        reject: bool,
         status: Mutex<AreaStatus>,
         commands: Mutex<Vec<String>>,
         lose_start_response: bool,
@@ -766,6 +785,7 @@ mod tests {
     impl Mock {
         fn new(status: AreaStatus) -> Self {
             Self {
+                reject: false,
                 status: Mutex::new(status),
                 commands: Mutex::new(Vec::new()),
                 lose_start_response: false,
@@ -792,6 +812,9 @@ mod tests {
         }
 
         async fn action(&self, _: &str, start: bool) -> Result<()> {
+            if start && self.reject {
+                return Err(HueError::Rejected);
+            }
             self.commands
                 .lock()
                 .unwrap()
@@ -837,6 +860,38 @@ mod tests {
 
     fn lease() -> AreaLease {
         AreaLease::new(AREA.into(), "local".into()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn released_legacy_checkpoint_survives_interrupted_save_and_rejection() {
+        let legacy = json!({"area":AREA, "phase":"Released",
+            "pending":[{"lamp_id":LAMP_B,"update":{"on":{"on":true}}}]});
+        for mode in 0..4 {
+            let mut durable: RestoreJournal = serde_json::from_value(legacy.clone()).unwrap();
+            let mut lease = AreaLease::resume(durable.clone(), "local".into()).unwrap();
+            let mut clip = Mock::new(AreaStatus::Inactive);
+            clip.reject = mode == 2;
+            let result = lease
+                .start_preserving_pending(&clip, |next| {
+                    if mode == 0 {
+                        return Err(HueError::Transport);
+                    }
+                    durable = next;
+                    if mode == 1 {
+                        return Err(HueError::Transport);
+                    }
+                    Ok(())
+                })
+                .await;
+            assert_eq!(result.is_ok(), mode == 3);
+            let resumed = AreaLease::resume(durable, "local".into()).unwrap();
+            assert_eq!(resumed.pending.len(), if mode % 2 == 0 { 1 } else { 2 });
+            assert_eq!(resumed.pending[0].lamp_id, LAMP_B);
+            assert_eq!(resumed.pending[0].update, json!({"on":{"on":true}}));
+            if mode % 2 == 1 {
+                assert_eq!(resumed.pending[1].lamp_id, LAMP_A);
+            }
+        }
     }
 
     fn deadline() -> Instant {

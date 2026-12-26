@@ -11,6 +11,8 @@ use tokio::{sync::watch, task::JoinHandle, time};
 use super::*;
 
 pub struct HueSink {
+    stage: bool,
+    pub excluded: usize,
     service: Arc<Service>,
     bridge_id: Id,
     area_id: Id,
@@ -31,8 +33,15 @@ struct Connection {
 }
 
 impl HueSink {
+    pub fn performance(mut self) -> Self {
+        self.stage = true;
+        self
+    }
+
     pub fn new(service: Arc<Service>, bridge_id: Id, area_id: Id) -> Self {
         Self {
+            stage: false,
+            excluded: 0,
             service,
             bridge_id,
             area_id,
@@ -70,7 +79,8 @@ impl HueSink {
                 "The bridge certificate changed",
             )));
         }
-        if self.service.read_journal().map_err(port_fault)?.is_some() {
+        let previous = self.service.read_journal().map_err(port_fault)?;
+        if previous.is_some() && !self.stage {
             return Err(port_error("Previous restoration is unresolved"));
         }
         match diag::timed("area_status", clip.status(&self.area_id))
@@ -99,8 +109,31 @@ impl HueSink {
             .application_id()
             .await
             .map_err(|error| port_fault(wire_error(error)))?;
-        let lease = AreaLease::new(self.area_id.clone(), owner.clone())
-            .map_err(|_| port_error("Invalid output lease"))?;
+        let mut selected = lamps.clone();
+        let lease = if let Some(job) = previous {
+            if job.bridge_id != self.bridge_id
+                || job.area_id != self.area_id
+                || job.fingerprint != entry.fingerprint
+                || job.application_id != owner
+                || job.pending != job.lease.pending_ids()
+            {
+                return Err(port_error("Restoration target changed"));
+            }
+            let lease = AreaLease::resume(job.lease, owner.clone())
+                .map_err(|_| port_error("Invalid restoration journal"))?;
+            if !lease.can_continue(&self.area_id) {
+                return Err(port_error("Release not confirmed"));
+            }
+            self.excluded = lease.pending().len();
+            selected.retain(|lamp| !lease.pending().iter().any(|old| old.lamp_id == lamp.id));
+            lease
+        } else {
+            AreaLease::new(self.area_id.clone(), owner.clone())
+                .map_err(|_| port_error("Invalid output lease"))?
+        };
+        if self.stage && (selected.is_empty() || selected.len() > 10) {
+            return Err(port_error("No usable performance area"));
+        }
         let connected = self.connected.insert(Connection {
             entry,
             clip: Arc::new(clip),
@@ -112,14 +145,14 @@ impl HueSink {
         let transition = ConfirmTransition::new(&connected.clip, &connected.owner);
         connected
             .lease
-            .start_with_checkpoint(&transition, |journal| {
+            .start_preserving_pending(&transition, |journal| {
                 self.service
                     .checkpoint(&connected.entry, &self.area_id, &connected.owner, journal)
             })
             .await
             .map_err(|error| port_fault(wire_error(error)))?;
         self.open_stream().await?;
-        Ok(lamps)
+        Ok(selected)
     }
 
     fn matches(&self, target: &OutputTarget) -> bool {
