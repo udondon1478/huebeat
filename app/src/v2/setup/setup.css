@@ -1,0 +1,34 @@
+.setupStage nav li button,.setupStage nav li button:disabled,.stage button.allow {padding:0;margin:0;background:transparent;color:inherit;font:inherit;line-height:1.55;box-shadow:none}
+.setupStage nav li button {text-align:left;flex:1}
+.setupStage nav li button:hover:not(:disabled),.stage button.allow {text-decoration:underline;text-underline-offset:4px;background:transparent}
+.stage button.allow {margin-left:14px}
+.setupStage .bridgeRow {grid-template-columns:1fr auto}
+.setupStage ol {font-size:21px;line-height:2.1;padding-left:1.4em}
+.setupStage h1.instruction {font-size:clamp(48px,4.8vw,78px);max-width:14em;text-wrap:wrap}
+.setupStage .press {flex:1;display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:56px;align-items:center;min-height:0}
+.press svg {height:100%;max-height:400px;width:auto;max-width:100%}
+.press strong,.press .count {font-size:clamp(58px,7.5vw,96px);font-weight:700;line-height:1;letter-spacing:-.04em}
+.press .count {margin-top:22px;font-size:clamp(40px,4.2vw,70px)}
+.press .count small,.press b {font-size:clamp(22px,2.6vw,34px);letter-spacing:0}
+.press p {font-size:21px;margin-top:14px;line-height:1.6}
+.press .bar {height:10px;background:#000;border-radius:2px;margin-top:22px}
+.press .bar i {display:block;height:100%;background:var(--active)}
+.setupStage .pick {display:flex;flex:1;cursor:crosshair}
+.setupStage .chips {display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.setupStage .chips div {flex:1;min-width:155px;background:var(--key);border-radius:7px;padding:11px 14px;font-size:17px;display:flex;justify-content:space-between}
+.setupStage .chips div.on {background:var(--active)}
+.chips div small {color:var(--sub);font-size:15px}
+.chips .on small {color:#3a3a38}
+.stage .facts {display:grid;grid-template-columns:max-content 1fr;gap:12px 32px;font-size:19px;align-content:start}
+.facts dt {color:var(--sub)}
+.facts dd {margin:0;overflow-wrap:anywhere}
+.stage.finish {display:flex;flex-direction:column;justify-content:center;padding:32px 9vw;gap:20px}
+.finish h1 {font-size:clamp(44px,5.6vw,80px);line-height:1.2;overflow-wrap:anywhere}
+.finish p {font-size:21px;line-height:1.7;color:var(--sub);max-width:36em}
+.finish .options {justify-content:flex-start}
+.finish .facts {font-size:24px}
+.finish .summary {background:black;display:flex}
+.finish .summary div {display:flex;flex-direction:column;flex:1}
+.finish .summary i {flex:1}
+.finish p.time {font-size:18px}
+@media(max-aspect-ratio:1/1){.setupStage .press{gap:28px}.press svg{max-width:46vw}.setupStage nav h2{display:block;padding:0 28px 12px}.setupStage nav{padding:18px 0 0}.setupStage nav li{flex:1;display:block}.setupStage nav li small{display:block}}

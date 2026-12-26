@@ -2,6 +2,9 @@ import { useMemo } from 'react'
 import type { Lamp, LampFrame, RGB } from '../../ipc/types'
 import type { AppView, SetupView, PlayView, Action } from '../Stage'
 import { Room } from '../trial/Room'
+import { Bridge } from './Bridge'
+import { Finish, label, input } from './Finish'
+import './setup.css'
 
 function frames(s: SetupView, p: PlayView | null): LampFrame[] {
   if (!p?.streaming) return []
@@ -26,29 +29,45 @@ export function Setup({view,send,error}:{view:AppView,send:(a:Action)=>void,erro
   const warning=view.trouble || (error?'操作を反映できませんでした':null)
   const trouble=warning && <p className="warning" role="status">{warning}</p>
   const old=<button onClick={()=>send('legacy')}>従来の準備・光り方を試す</button>
-  if(screen==='ended'||screen==='ending'||screen==='error')return <main className="stage stageCenter"><section>
-    <h1>{screen==='ending'?'元に戻しています':screen==='error'?'準備を確認してください':view.restored?'灯は元に戻りました':'復元を続けます'}</h1>
-    {trouble}
-    {screen!=='ending'&&<div className="options">
-    {screen==='ended'&&<><button className="go" onClick={()=>send('start')}>もう一度始める</button>
-    <button onClick={()=>send('sound')}>音を選び直す</button>
-    <button onClick={()=>send('bright')}>明るさと先出し</button></>}
-    <button onClick={()=>send('records')}>演奏の記録を開く</button>{old}</div>}
-  </section></main>
-  const step=bright?3:0
+  if(!screen.startsWith('setup-'))return <Finish view={view} send={send}/>
+  const sound=silent||screen==='setup-sound', done=screen==='setup-done', identify=screen==='setup-lamps'||screen==='setup-dark'
+  const step=done?-1:sound?0:bright?3:identify||['setup-areas','setup-noarea'].includes(screen)?2:1
+  const id=s.identifying??''
+  const current=lamps.find(l=>l.id===id)
+  const area=s.areas.find(a=>s.target?.kind==='hue'&&a.id===s.target.area_id)
+  const strips=lamps.filter(l=>l.archetype?.includes('lightstrip')).length
+  const place=(x:number)=>send({place:{id,x:Math.max(-1,Math.min(1,x))}})
+  const actions=['sound','find','lamps','bright'] as const
   return <main className="stage setupStage">
-    <nav><h2>はじめの準備</h2><ul>{['音','ブリッジ','灯','明るさ'].map((v,i)=><li key={v} className={i===step?'on':''}>{i+1}　{v}<small>{i===step?'いまここ':i<step&&s.complete[i]?'済み':'まだ'}</small></li>)}</ul>
-    <p>4つとも済むと演奏を始められます。<br/>途中で閉じても、済んだ所から続けられます。</p>
-    {bright&&<>{view.shortcut_enabled?<span className="shortcut">{shortcut}</span>:<button onClick={()=>send('enable_shortcut')}>{shortcut}<br/>消灯キーを有効にする</button>}{black}{end}</>}{old}</nav>
+    <nav><h2>はじめの準備</h2><ul>{['音','ブリッジ','灯','明るさ'].map((v,i)=><li key={v} className={i===step?'on':''}><button disabled={!done&&!s.complete[i]&&i>=step} onClick={()=>send(actions[i])}>{i+1}　{v}</button><small>{i===step?'いまここ':s.complete[i]?'済み':'まだ'}</small></li>)}</ul>
+    <p>4つとも済むと演奏を<br/>始められます。<br/>途中で閉じても、済んだ所<br/>から続けられます。</p>
+    {bright&&(view.shortcut_enabled?<span className="shortcut">{shortcut}</span>:<button onClick={()=>send('enable_shortcut')}>{shortcut}<br/>消灯キーを有効にする</button>)}{(identify||bright||view.blackout)&&black}{(identify||bright)&&end}{(sound||bright)&&old}</nav>
     <section>{trouble}
-    {bright?<><h1>いちばん明るい時の明るさを決めてください</h1>
-    <p>{p?.streaming&&!view.blackout?'部屋の灯が、いま山場の明るさで光っています。まぶしくない所まで動かしてください。':'明るさを確認できるまでお待ちください。'}</p>
+    {done?<><h1>準備ができました</h1><p>音も灯も、実際に確かめ終えています。曲をかければ光り始めます。</p>
+      <div className="body"><dl className="facts"><dt>音</dt><dd>{input(s)}</dd><dt>照明</dt><dd>{lamps.length}灯 リボン{strips}、電球{lamps.length-strips}</dd>
+      <dt>いちばん明るい時</dt><dd>{s.cap}%</dd><dt>点滅</dt><dd>毎秒{s.low?1:3}回まで</dd>
+      <dt>ストロボ</dt><dd>{s.strobe_allowed?'許可済み（毎秒4回まで・5秒で停止・10秒休止）':'使わない'}
+      {!s.low&&<button className="allow" onClick={()=>send({allow_strobe:!s.strobe_allowed})}>{s.strobe_allowed?'許可を取り消す':'使えるようにする'}</button>}</dd></dl></div>
+      <footer><span>左の項目を押すと、そこだけやり直せます</span>{s.complete.every(Boolean)&&<button className="go" onClick={()=>send('start')}>演奏を始める</button>}</footer></>:
+    screen==='setup-dark'?<><h1>{label(s,id)} が光りませんでした</h1><p>電球の側を見てください。</p>
+      <div className="body"><ol><li>壁のスイッチで電源が切れていないか</li><li>Hue アプリからその電球を点けられるか</li></ol></div>
+      <footer><span>{lamps.length-s.omitted.length>1&&<>残りの{lamps.length-s.omitted.length-1}灯だけでも始められます</>}</span>
+      {lamps.length-s.omitted.length>1&&<button onClick={()=>send({omit:id})}>この灯を外して進む</button>}<button className="go" onClick={()=>send('retry_lamp')}>もう一度光らせる</button></footer></>:
+    identify?<><h1>{s.lit?'いま部屋で光っている'+(current?.archetype?.includes('lightstrip')?'リボン':'電球')+'は、どこにありますか':'灯を確認しています'}</h1>
+      <p>下の図の、実際の場所を押してください。左右の順番が、光の受け渡しの順番になります。</p>
+      <div className="body"><div className="pick" onClick={e=>{const r=e.currentTarget.getBoundingClientRect();if(s.lit)place(((e.clientX-r.left)/r.width-.5)/.46)}}><Room lamps={lamps} frames={frames(s,p)}/></div>
+      <div className="chips">{lamps.map(l=><div className={l.id===id?'on':''} key={l.id}>{label(s,l.id)}<small>{s.confirmed_lamps.includes(l.id)?'済み':s.omitted.includes(l.id)?'外した':l.id===id&&s.lit?'光っています':'まだ'}</small></div>)}</div></div>
+      <footer><span>エリア「{area?.name}」の{lamps.length}灯</span><button disabled={!id} onClick={()=>send('dark')}>どれも光っていない</button>
+      <button className="go" disabled={!s.lit} onClick={()=>place(current?.bridge_position?.[0]??(lamps.length===1?0:2*lamps.findIndex(l=>l.id===id)/(lamps.length-1)-1))}>ここで合っている</button></footer></>:
+    !bright&&!sound?<Bridge s={s} send={send} screen={screen}/>:
+    bright?<><h1>いちばん明るい時の明るさを決めてください</h1>
+    <p>{s.lit?'部屋の灯が、いま山場の明るさで光っています。まぶしくない所まで動かしてください。':'明るさを確認できるまでお待ちください。'}</p>
     <div className="body"><Room lamps={lamps} frames={frames(s,p)}/>
     <div className="range"><input type="range" min="10" max="100" value={s.cap} onChange={e=>send({cap:+e.target.value})} aria-label="いちばん明るい時"/><output>{s.cap}<small>%</small></output></div>
     <div className="options"><button aria-pressed={s.low} onClick={()=>send({low:!s.low})}>おだやか出力　{s.low?'入':'切'}</button>
     {s.low&&<span>点滅を毎秒1回までに抑え、拍に合わせません</span>}
     <label>先出し <select value={s.ahead_ms} onChange={e=>send({ahead:+e.target.value})}>{Array.from({length:51},(_,i)=><option key={i} value={10*i}>{10*i} ms</option>)}</select></label></div></div>
-    <footer><span>普段はこの5分の1から半分ほどで動きます</span><button className="go" disabled={!p?.streaming||view.blackout} onClick={()=>send('confirm')}>この明るさにする</button></footer></>:
+    <footer><span>普段はこの5分の1から半分ほどで動きます</span><button className="go" disabled={!s.lit} onClick={()=>send('confirm')}>この明るさにする</button></footer></>:
     <><h1>{silent?'まだ音が入ってきていません':'曲を流して、棒が大きく動く行を選んでください'}</h1>
     <p>{silent?'ミキサーで曲を鳴らし、出力(REC OUT など)とPCの入力がつながっているか見てください。':'ミキサーやオーディオIFの音が入っている行です。いま見えている入力を全部同時に聞いています。'}</p>
     <div className="body"><div className="rows">{s.devices.map((d,i)=>{
