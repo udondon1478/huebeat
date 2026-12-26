@@ -28,7 +28,7 @@ export type AppView = {
   revision: number, screen: string, setup: SetupView, play: PlayView | null,
   trouble: string | null, blackout: boolean, pending: number, restored: boolean
 }
-type Action = 'sound' | 'bright' | 'noise' | 'accept_input' | 'confirm' | 'black' | 'end' | 'start' | 'legacy' | 'records' |
+type Action = 'enable_shortcut' | 'sound' | 'bright' | 'noise' | 'accept_input' | 'confirm' | 'black' | 'end' | 'start' | 'legacy' | 'records' |
  {select: number} | {low: boolean} | {cap: number} | {ahead: number}
 
 function frames(s: SetupView, p: PlayView | null): LampFrame[] {
@@ -70,13 +70,14 @@ export function Stage(){
   const {screen,setup:s,play:p}=view
   const bright=screen==='setup-bright', silent=screen==='setup-nosound'
   const black=<button className="black" aria-pressed={view.blackout} onClick={()=>send('black')}>{view.blackout?'消灯を解除':'消灯'}　B</button>
+  const shortcut=view.shortcut_enabled?'Ctrl+Shift+B　消灯に使えます':'Ctrl+Shift+B　使えません'
   const end=<button onClick={()=>send('end')}>終える</button>
   const warning=view.trouble || (error?'操作を反映できませんでした':null)
   const trouble=warning && <p className="warning" role="status">{warning}</p>
   const old=<button onClick={()=>send('legacy')}>従来の準備・光り方を試す</button>
   if(screen==='play'||screen==='resume')return <main className="stage stageCenter">
-    <header>huebeat {end}</header><section>{trouble}<h1>{view.blackout?'消灯中':p?.flow??'前回の用意で始めます'}</h1>
-    {view.setup.low&&<p>おだやか出力　入</p>}</section>{black}</main>
+    <header>huebeat {end}</header><section>{warning!=='消灯中'&&trouble}<h1>{view.blackout?'消灯中':p?.flow??'前回の用意で始めます'}</h1>
+    {view.setup.low&&<p>おだやか出力　入</p>}<p>{shortcut}</p></section>{black}</main>
   if(screen==='ended'||screen==='ending'||screen==='error')return <main className="stage stageCenter"><section>
     <h1>{screen==='ending'?'元に戻しています':screen==='error'?'準備を確認してください':view.restored?'灯は元に戻りました':'復元を続けます'}</h1>
     {trouble}
@@ -90,7 +91,7 @@ export function Stage(){
   return <main className="stage setupStage">
     <nav><h2>はじめの準備</h2><ul>{['音','ブリッジ','灯','明るさ'].map((v,i)=><li key={v} className={i===step?'on':''}>{i+1}　{v}<small>{i===step?'いまここ':i<step&&s.complete[i]?'済み':'まだ'}</small></li>)}</ul>
     <p>4つとも済むと演奏を始められます。<br/>途中で閉じても、済んだ所から続けられます。</p>
-    {bright&&<>{black}{end}</>}{old}</nav>
+    {bright&&<>{view.shortcut_enabled?<span className="shortcut">{shortcut}</span>:<button onClick={()=>send('enable_shortcut')}>{shortcut}<br/>消灯キーを有効にする</button>}{black}{end}</>}{old}</nav>
     <section>{trouble}
     {bright?<><h1>いちばん明るい時の明るさを決めてください</h1>
     <p>{p?.streaming&&!view.blackout?'部屋の灯が、いま山場の明るさで光っています。まぶしくない所まで動かしてください。':'明るさを確認できるまでお待ちください。'}</p>

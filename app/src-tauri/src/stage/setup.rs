@@ -134,6 +134,7 @@ pub enum Action {
     Start,
     Legacy,
     Records,
+    EnableShortcut,
 }
 #[tauri::command]
 pub fn stage_view(stage: tauri::State<'_, Arc<Stage>>) -> AppView {
@@ -142,10 +143,44 @@ pub fn stage_view(stage: tauri::State<'_, Arc<Stage>>) -> AppView {
 #[tauri::command]
 pub async fn stage_action(
     stage: tauri::State<'_, Arc<Stage>>,
+    app: tauri::AppHandle,
+    store: tauri::State<'_, Mutex<crate::settings::Store>>,
     action: Action,
 ) -> Result<AppView, ()> {
     match action {
         Action::End => stage.stop().await,
+        Action::EnableShortcut => {
+            if stage.view().screen != "setup-bright" {
+                return Err(());
+            }
+            let mut store = store.lock().unwrap();
+            let state = store.state();
+            let mut keyboard = state.settings.keyboard;
+            if !keyboard
+                .iter()
+                .any(|b| b.scope == KeyboardBindingScope::Global)
+            {
+                keyboard.push(KeyboardBinding {
+                    scope: KeyboardBindingScope::Global,
+                    chord: "Ctrl+Shift+B".into(),
+                    action: ShortcutAction::Action(ShortcutActionAction::Blackout),
+                });
+                let patch = serde_json::from_value(serde_json::json!({"keyboard":&keyboard}))
+                    .map_err(|_| ())?;
+                stage
+                    .session
+                    .update_settings(
+                        &mut store,
+                        UpdateSettingsArgs {
+                            expected_rev: state.revision,
+                            patch,
+                            persist: true,
+                        },
+                    )
+                    .map_err(|_| ())?;
+            }
+            crate::platform::update_hotkey(&app, &keyboard);
+        }
         Action::Bright => {
             {
                 let mut s = stage.inner.lock().unwrap();
@@ -170,6 +205,9 @@ pub async fn stage_action(
         }
         Action::Legacy | Action::Sound => {
             stage.stop().await;
+            if stage.active() {
+                return Err(());
+            }
             let sound = matches!(action, Action::Sound);
             if !sound && stage.view().blackout {
                 let _ = stage.session.blackout(BlackoutArgs {

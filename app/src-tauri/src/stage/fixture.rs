@@ -26,11 +26,13 @@ pub async fn connect(service: &Service) -> Result<PublicSettings, Fault> {
     old.input = Input::Synthetic {
         fixture: "click".into(),
     };
-    old.keyboard.push(KeyboardBinding {
-        action: ShortcutAction::Action(ShortcutActionAction::Blackout),
-        scope: KeyboardBindingScope::Global,
-        chord: "Ctrl+Shift+B".into(),
-    });
+    if std::env::var_os("HUEBEAT_TEST_KEY_OFF").is_none() {
+        old.keyboard.push(KeyboardBinding {
+            action: ShortcutAction::Action(ShortcutActionAction::Blackout),
+            scope: KeyboardBindingScope::Global,
+            chord: "Ctrl+Shift+B".into(),
+        });
+    }
     Ok(old)
 }
 pub fn meters(stage: Arc<Stage>) {

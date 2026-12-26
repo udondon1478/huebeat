@@ -177,11 +177,13 @@ fn run(
                         }
                     }
                 }
+                stage.shortcut_registered(registered == Some((6, 66)));
                 if chord.is_none() {
                     session.clear_fault(FaultCode::ShortcutConflict);
                 }
             }
             Ok(Command::Shortcut(Err(()))) => {
+                stage.shortcut_registered(false);
                 if registered.take().is_some() {
                     let _ = unsafe { UnregisterHotKey(None, 1) };
                 }

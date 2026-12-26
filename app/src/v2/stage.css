@@ -21,6 +21,7 @@
 .setupStage .row[aria-pressed=true] .meter i {background:#8f918f}
 .setupStage nav li small {font-size:14px}
 .setupStage nav p {margin-top:auto;padding:0 28px 12px;font-size:14px;line-height:1.65;color:var(--sub)}
+.setupStage nav .shortcut {margin:5px 18px;text-align:center;font-size:14px}
 .setupStage nav button {margin:5px 18px;padding:8px;font-size:16px}
 .setupStage section {padding:44px 56px 32px;display:flex;flex-direction:column;min-height:0;min-width:0;overflow:auto}
 .setupStage h1 {font-size:clamp(32px,3.1vw,44px);line-height:1.3;max-width:22em;text-wrap:balance}
