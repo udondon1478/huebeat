@@ -314,6 +314,8 @@ fn submission_delay_and_drops() {
                 (1110, 1110, false),
                 (1120, 1120, true),
                 (1130, 1130, false),
+                (1140, 1140, true),
+                (1150, 1150, false),
             ] {
                 let adjust = |t| if t > 100 { t + delay - 20 } else { t };
                 let t = adjust(at);
@@ -327,9 +329,31 @@ fn submission_delay_and_drops() {
                         ..full()
                     },
                 );
-                assert_eq!(r.previous[0][0] > 0.1, on && at != 1100)
+                assert_eq!(r.previous[0][0] > 0.1, on && !matches!(at, 1100 | 1120))
             }
         }
+    }
+}
+#[test]
+fn strobe_reserves_blackout_without_skipping_pulses() {
+    for dt in 19..=23 {
+        let mut g = Guard::new(1);
+        let p = Policy {
+            strobe_allowed: true,
+            strobe_held: true,
+            ..full()
+        };
+        let mut prev = false;
+        let mut rises = 0;
+        for t in (0..5000).step_by(dt) {
+            let q = g.shape(t, vec![[0.; 3]], &p);
+            assert!(!q.held, "dt={dt} t={t}");
+            let on = q.out()[0][0] > 0.;
+            rises += usize::from(on && !prev);
+            prev = on;
+            g.sent(q, t);
+        }
+        assert_eq!(rises, 18);
     }
 }
 #[test]

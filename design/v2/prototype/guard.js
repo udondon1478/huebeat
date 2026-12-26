@@ -1,7 +1,7 @@
 // 光の最後の関所。どの演出も、手の操作も、試し点灯も、必ずここを通ってから送る。外部依存なし。
 // 順番: 演出の光(線形RGB 0..1) → 画面の明るさ → 上限 → 点滅の数 → 消灯。sRGBへの変換は送信側の既存の処理のまま。
 ;(function (root) {
-const WINDOW = 1000, CATCH_UP = 200, STROBE_HZ = 4, STROBE_MAX = 5000, STROBE_REST = 10000, STROBE_BACK = 1000, SPREAD = 60
+const WINDOW = 1000, CATCH_UP = 200, STROBE_MS = 285, STROBE_MAX = 5000, STROBE_REST = 10000, STROBE_BACK = 1000, SPREAD = 60
 const STROBE_COLOR = [1, .62, .30]                     // 暖かい白。飽和した赤にならない
 const max = Math.max, abs = Math.abs
 const luma = c => .2126 * c[0] + .7152 * c[1] + .0722 * c[2]
@@ -28,8 +28,22 @@ const OLD = [...SERIES.slice(0,4).map(([v]) => [v,(a,b)=>F(b-a)>mul(8*2**-23,b)]
   [oldLuma,(a,b)=>F(b-a)>=F(.1)&&a<F(.8)], [oldRed,RED]]
 const axes = [...SERIES,...OLD,[redness,(a,b)=>b-a>.0625]]
 
+// 送信の16ビット化で消える変化や遅れる変化もある。元の判定を残し、
+// 受信側の上がり・下がりを別々に数え、伝送の揺れに20msを残す。
+const wireValue = v => {
+  const x = F(v)
+  const y = x <= F(.0031308) ? mul(12.92,x) : F(mul(1.055,F(x ** F(1/2.4))) - F(.055))
+  const s = F(Math.round(F(y * 65535)) / 65535)
+  return s <= F(.04045) ? F(s / F(12.92)) : F(F(F(s + F(.055)) / F(1.055)) ** F(2.4))
+}
+function wirePush(q,t,value) {
+  const v=wireValue(value), up=q.up.filter(a=>t-a<1020), down=q.down.filter(a=>t-a<1020)
+  if(q.dir!==1 && F(v-q.lo)>=F(1e-6)) return {lo:v,hi:v,dir:1,up:[...up,t],down}
+  if(q.dir!==-1 && F(q.hi-v)>=F(1e-6)) return {lo:v,hi:v,dir:-1,up,down:[...down,t]}
+  return {lo:Math.min(q.lo,v),hi:max(q.hi,v),dir:q.dir,up,down}
+}
 class Guard {
-  constructor(n) { this.n = n; this.s = { at: null, out: Array.from({ length: n }, () => [0, 0, 0]), big: [], rise: [], marks: [], jumps: [], recent: Array.from({length:n}, () => ({last:-Infinity, samples:[]})) }
+  constructor(n) { this.n = n; this.s = { wire:Array.from({length:n*3},()=>({lo:0,hi:0,dir:0,up:[],down:[]})), at: null, out: Array.from({ length: n }, () => [0, 0, 0]), big: [], rise: [], marks: [], jumps: [], recent: Array.from({length:n}, () => ({last:-Infinity, samples:[]})) }
     for (let i = 0; i <= n; i++) { this.s.big.push(axes.map(newTrack)) } for (let i = 0; i < n; i++) this.s.rise.push(newTrack())
     this.ramp = 0; this.strobe = { from: null, until: -1e9, back: -1e9 }; this.next = null }
   count(s, t, f) { // 光 f を時刻 t に出した後の数
@@ -52,12 +66,14 @@ class Guard {
     })
     // A held level can itself trigger a jump once the 200 ms cooldown expires.
     const pending = recent.filter(({last, samples}, i) => samples.some(([at, low]) => at > last && BIG(low, max(...f[i])))).map(q=>q.last+201)
-    return { at: t, out: f, big, rise, marks, jumps, recent, pending } }
+    const wire = s.wire.map((q,i) => wirePush(q,t,f[Math.floor(i/3)][i%3]))
+    return { wire, at: t, out: f, big, rise, marks, jumps, recent, pending } }
   static most(rows) { let m = 0; for (const r of rows) for (const q of r) m = max(m, q.done.length); return m }
   fits(s, t, f, limit) { const a = this.count(s, t, f)
     const z = this.count(a, t, f.map(() => [0, 0, 0]))
     const start = this.strobe.back
     const fits = events => events.length <= limit && !(this.strobe.from===null && events.filter(x=>x>=start).length>3)
+    if (z.wire.some(q=>!fits(q.up)||!fits(q.down))) return null
     if (!fits(a.marks) || !fits(a.jumps) || z.big.some(row=>row.some(q=>!fits(q.done)))) return null
     // A delayed submission may fall outside a 60 ms group.
     const split = (events, fresh) => fresh && events.length && t-events.at(-1)<=SPREAD &&
@@ -79,7 +95,7 @@ class Guard {
     if (S.from !== null && t - S.from >= STROBE_MAX) { S.until = S.back = t; S.from = null }
     let f = want.map(c => c.map(v => Math.min(1, max(0, v * p.master)) * p.cap)), hold = false
     if (p.blackout) { f = want.map(() => [0, 0, 0]); this.nextRamp = 0; this.next = this.count(this.s, t, f); return { out: f, held: false, strobe: false } }
-    if (S.from !== null) { limit = 4; const on = ((t - S.from) * STROBE_HZ / 1000) % 1 < .4; f = want.map(() => STROBE_COLOR.map(v => on ? v * p.cap : 0)) }
+    if (S.from !== null) { limit = 4; const on = (t - S.from) % STROBE_MS < 100; f = want.map(() => STROBE_COLOR.map(v => on ? v * p.cap : 0)) }
     else if (t - S.back < STROBE_BACK) { limit = 4; ramp = max(ramp, STROBE_BACK - (t - S.back)) }
     if (p.low_stimulation) limit=1
     const aim = f; if (S.from === null && ramp > 0) { const a = Math.min(1, dt / ramp); f = f.map((c, i) => c.map((v, j) => this.s.out[i][j] + (v - this.s.out[i][j]) * a)) }

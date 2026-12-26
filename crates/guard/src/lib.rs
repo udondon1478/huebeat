@@ -185,8 +185,63 @@ pub struct Counts {
     pub jumps: usize,
 }
 
+// This is the wire image, not a new output transform. Match the Hue
+// encoder's f32 sRGB and 16-bit rounding, then the receiver's decoder.
+fn wire_value(v: f64) -> f32 {
+    let x = (v as f32).clamp(0., 1.);
+    let y = if x <= 0.0031308 {
+        12.92 * x
+    } else {
+        1.055 * x.powf(1. / 2.4) - 0.055
+    };
+    let s = (y * 65535.).round() as u16 as f32 / 65535.;
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+// Keep this in addition to every original test, including the old f32
+// limits. Rounding can hide or delay a reversal. Count both phases of a
+// pair independently and reserve the next fall for immediate blackout.
+#[derive(Default, Clone)]
+struct Wire {
+    lo: f32,
+    hi: f32,
+    dir: i8,
+    up: Window,
+    down: Window,
+}
+impl Wire {
+    fn push(&mut self, t: u64, v: f64) {
+        const EDGE: f32 = 1e-6;
+        let v = wire_value(v);
+        for q in [&mut self.up, &mut self.down] {
+            // Allow one frame of differential transport delay. Three
+            // periods at 174 BPM take 1034 ms.
+            while q.0.front().is_some_and(|&at| t - at >= 1020) {
+                q.0.pop_front();
+            }
+        }
+        if self.dir != 1 && v - self.lo >= EDGE {
+            self.up.0.push_back(t);
+            self.dir = 1;
+        } else if self.dir != -1 && self.hi - v >= EDGE {
+            self.down.0.push_back(t);
+            self.dir = -1;
+        } else {
+            self.lo = self.lo.min(v);
+            self.hi = self.hi.max(v);
+            return;
+        }
+        self.lo = v;
+        self.hi = v;
+    }
+}
 #[derive(Clone)]
 struct History {
+    wire: Vec<[Wire; 3]>,
     tracks: Vec<[Track; 13]>,
     lamps: Vec<Lamp>,
     marks: Window,
@@ -195,6 +250,7 @@ struct History {
 impl History {
     fn new(n: usize) -> Self {
         Self {
+            wire: vec![Default::default(); n],
             tracks: vec![Default::default(); n + 1],
             lamps: vec![Lamp::default(); n],
             marks: Window::default(),
@@ -251,6 +307,14 @@ impl History {
         for due in pending {
             future = future.reserve(due, true);
             budget = budget.max(cost(&future, 0));
+        }
+        for (channels, rgb) in self.wire.iter_mut().zip(f) {
+            for (w, &v) in channels.iter_mut().zip(rgb) {
+                w.push(t, v);
+                budget = budget
+                    .max(cost(&w.up, 0))
+                    .max(cost(&w.down, usize::from(w.dir == 1)));
+            }
         }
         for (i, tracks) in self.tracks.iter_mut().enumerate() {
             let [r, g, b] = f
@@ -316,6 +380,11 @@ impl History {
             .iter()
             .map(|row| row.iter().map(|q| q.done.0.len()).max().unwrap())
             .collect();
+        for (n, channels) in lamps.iter_mut().zip(&self.wire) {
+            for w in channels {
+                *n = (*n).max(w.down.0.len()).max(w.up.0.len());
+            }
+        }
         Counts {
             mean: lamps.pop().unwrap(),
             lamps,
@@ -424,9 +493,9 @@ impl Guard {
             };
             for (rgb, prev) in light.iter_mut().zip(&self.out) {
                 *rgb = match pulse {
-                    Some(ms) if (ms as f64 * 4. / 1000.).fract() < 0.4 => {
-                        [cap, 0.62 * cap, 0.30 * cap]
-                    }
+                    // 4 periods minus the lit time leave 1040 ms for
+                    // the preceding fall, including frame rounding.
+                    Some(ms) if ms % 285 < 100 => [cap, 0.62 * cap, 0.30 * cap],
                     Some(_) => [0.; 3],
                     None => rgb.map(|x| unit(x * unit(p.master)) * cap),
                 };

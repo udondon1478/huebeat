@@ -73,6 +73,8 @@ async fn stage3_soak() {
     let mut black = 0;
     let mut peak = 0;
     let mut flashes: BTreeMap<(u8, usize), WireFlash> = BTreeMap::new();
+    let mut trace = VecDeque::new();
+    let mut violation = None;
     for i in 1..=seconds {
         sleep(Duration::from_secs(1)).await;
         let mut frames = f.frames.lock().unwrap();
@@ -87,8 +89,20 @@ async fn stage3_soak() {
                 for (j, rgb) in channel[1..].chunks_exact(2).enumerate() {
                     let track = flashes.entry((channel[0], j)).or_default();
                     track.record(at, linear(u16::from_be_bytes([rgb[0], rgb[1]])), 1e-6);
+                    if violation.is_none() && track.peak > 3 {
+                        violation = Some((at, channel[0], j, track.cycles.clone()));
+                    }
                     peak = peak.max(track.peak);
                 }
+            }
+            // Keep only anonymous mock channel numbers and RGB16 samples.
+            if violation.is_none() {
+                while trace.front().is_some_and(|(t, _)| at - *t > 1500) {
+                    trace.pop_front();
+                }
+            }
+            if violation.as_ref().is_none_or(|(t, ..)| at - *t <= 1500) {
+                trace.push_back((at, packet[52..].to_vec()));
             }
         }
         drop(frames);
@@ -110,6 +124,15 @@ async fn stage3_soak() {
     assert!(f.service.pending().unwrap().is_none());
     assert!(gaps.len() > seconds as usize * 25);
     assert_eq!(black, 0);
+    if let Some((at, lamp, component, cycles)) = violation {
+        eprintln!("at={at} lamp={lamp} component={component} cycles={cycles:?}");
+        for (time, frame) in trace {
+            for c in frame.chunks_exact(7).filter(|c| c[0] == lamp) {
+                let k = 1 + 2 * component;
+                eprintln!("{time},{}", u16::from_be_bytes([c[k], c[k + 1]]));
+            }
+        }
+    }
     assert!(peak <= 3);
 }
 const LAMPS: [&str; 3] = [
@@ -655,6 +678,61 @@ fn linear(value: u16) -> f32 {
     } else {
         ((srgb + 0.055) / 1.055).powf(2.4)
     }
+}
+
+// Keep the receiver independent of the sender's history. The first
+// descent can be invisible on the wire or can arrive a few ms late.
+fn check_wire_boundary(sub_code: bool, lag: u64) {
+    let mut g = guard::Guard::new(1);
+    let mut wire = WireFlash::default();
+    let mut trace = Vec::new();
+    for (time, value) in [
+        (0, 0.5),
+        (20, if sub_code { 0.499999 } else { 0.4 }),
+        (80, 0.4),
+        (340, 0.5),
+        (400, 0.4),
+        (680, 0.5),
+        (740, 0.4),
+        (1020, 0.5),
+        (1021, 0.),
+    ] {
+        let q = g.shape(
+            time,
+            vec![[value; 3]],
+            &guard::Policy {
+                cap: 1.,
+                blackout: time == 1021,
+                ..Default::default()
+            },
+        );
+        let out = q.out()[0][0];
+        let code = u16::from_be_bytes(hue_stream::unverified::linear_rgb_component(out as f32));
+        let received = time + if time == 20 { lag } else { 0 };
+        wire.record(received, linear(code), 1e-6);
+        g.sent(q, time);
+        trace.push((
+            time,
+            received,
+            out,
+            code,
+            wire.cycles.clone(),
+            g.counts().lamps[0],
+        ));
+        if time == 1021 {
+            assert_eq!(code, 0);
+        }
+    }
+    assert!(wire.peak <= 3, "{trace:?}");
+}
+
+#[test]
+fn wire_boundary_receiver_jitter() {
+    check_wire_boundary(false, 4)
+}
+#[test]
+fn wire_boundary_quantization() {
+    check_wire_boundary(true, 0)
 }
 
 fn summarize(samples: &mut [u64]) -> [u64; 3] {
