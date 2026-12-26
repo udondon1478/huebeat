@@ -45,9 +45,11 @@ impl Preferences {
     pub fn ready(&self) -> bool {
         matches!(self.target, Some(Target::Hue { .. }))
             && match &self.input {
-                Input::Line { device_id, .. } | Input::Loopback { device_id, .. } => {
-                    device_id.is_some()
-                }
+                Input::Line {
+                    device_id,
+                    channels,
+                } => device_id.is_some() && channels.is_some(),
+                Input::Loopback { device_id, .. } => device_id.is_some(),
                 Input::Synthetic { .. } => cfg!(any(test, feature = "isolated-desktop")),
             }
     }

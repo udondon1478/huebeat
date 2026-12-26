@@ -104,7 +104,8 @@ export function Stage(){
     <p>{silent?'ミキサーで曲を鳴らし、出力(REC OUT など)とPCの入力がつながっているか見てください。':'ミキサーやオーディオIFの音が入っている行です。いま見えている入力を全部同時に聞いています。'}</p>
     <div className="body"><div className="rows">{s.devices.map((d,i)=>{
       const level=s.meters[i]??-120
-      return <button key={d.id} className="row" aria-pressed={s.input?.kind!=='synthetic'&&d.id===s.input?.device_id} onClick={()=>send({select:i})}>
+      const first=d.channels[0]?.index
+      return <button key={d.id+'-'+i} className="row" aria-pressed={s.input?.kind!=='synthetic'&&d.id===s.input?.device_id&&(s.input.channels?.[0]??0)===first} onClick={()=>send({select:i})}>
       <span>{d.label}</span><span className="meter"><i style={{width:Math.max(0,Math.min(100,(60+level)*1.67))+'%'}}/></span><small>{level< -120?'開けません':level> -60?'入っています':'音なし'}</small></button>
     })}</div></div>
     <footer><span>{s.signal_ms>=3000?'音が3秒続けて入っているのを確かめました':'音が入ると、その行の棒が動きます。聞き続けています'}</span>

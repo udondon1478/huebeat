@@ -1,6 +1,23 @@
 use super::*;
 use audio_capture::{monitor_all, DeviceKind as Kind};
 
+fn input_for(device: &Device) -> Option<Input> {
+    let device_id = Some(device.id.clone());
+    let first = device.channels.first()?.index.clone();
+    let last = device.channels.last()?.index.clone();
+    let channels = Some([first, last]);
+    Some(match device.kind {
+        DeviceKind::Line => Input::Line {
+            device_id,
+            channels,
+        },
+        DeviceKind::Loopback => Input::Loopback {
+            device_id,
+            channels,
+        },
+    })
+}
+
 impl Stage {
     pub fn monitor(self: &Arc<Self>) {
         let stage = self.clone();
@@ -10,25 +27,34 @@ impl Stage {
         }
         std::thread::spawn(move || {
             let probes = monitor_all().unwrap_or_default();
-            let devices = probes
-                .iter()
-                .map(|p| Device {
-                    id: p.device.id.clone(),
-                    label: p.device.name.clone(),
-                    kind: if matches!(p.device.kind, Kind::Loopback) {
-                        DeviceKind::Loopback
-                    } else {
-                        DeviceKind::Line
-                    },
-                    is_default: p.device.is_default,
-                    channels: (0..p.device.channels)
-                        .map(|n| DeviceChannelsItem {
-                            index: n.into(),
-                            label: format!("{}", n + 1),
-                        })
-                        .collect(),
-                })
-                .collect();
+            let mut devices = Vec::new();
+            let mut rows = Vec::new();
+            for (index, p) in probes.iter().enumerate() {
+                for first in (0..p.device.channels.max(1)).step_by(2) {
+                    let end = first.saturating_add(2).min(p.device.channels);
+                    rows.push((index, first as usize..end as usize));
+                    devices.push(Device {
+                        id: p.device.id.clone(),
+                        label: if p.device.channels > 2 {
+                            format!("{}　{}–{}", p.device.name, first + 1, end)
+                        } else {
+                            p.device.name.clone()
+                        },
+                        kind: if matches!(p.device.kind, Kind::Loopback) {
+                            DeviceKind::Loopback
+                        } else {
+                            DeviceKind::Line
+                        },
+                        is_default: p.device.is_default,
+                        channels: (first..end)
+                            .map(|n| DeviceChannelsItem {
+                                index: n.into(),
+                                label: format!("{}", n + 1),
+                            })
+                            .collect(),
+                    });
+                }
+            }
             stage.inner.lock().unwrap().view.setup.devices = devices;
             let mut last = stage.clock.now_ms();
             let mut noise = Vec::new();
@@ -39,20 +65,23 @@ impl Stage {
                     break;
                 }
                 let now = stage.clock.now_ms();
-                let meters: Vec<f32> = probes
+                let readings = probes.iter().map(|p| p.read().ok()).collect::<Vec<_>>();
+                let meters: Vec<f32> = rows
                     .iter()
-                    .map(|p| {
-                        p.read()
-                            .map(|m| m.iter().map(|x| x.rms_dbfs).fold(-120., f32::max))
+                    .map(|(index, range)| {
+                        readings[*index]
+                            .as_ref()
+                            .and_then(|m| m.get(range.clone()))
+                            .and_then(|pair| pair.iter().map(|x| x.rms_dbfs).reduce(f32::max))
                             .unwrap_or(-150.)
                     })
                     .collect();
-                let selected = match &s.prefs.input {
-                    Input::Loopback { device_id, .. } | Input::Line { device_id, .. } => probes
-                        .iter()
-                        .position(|p| Some(&p.device.id) == device_id.as_ref()),
-                    _ => None,
-                };
+                let selected = s
+                    .view
+                    .setup
+                    .devices
+                    .iter()
+                    .position(|d| input_for(d).as_ref() == Some(&s.prefs.input));
                 let db = selected
                     .and_then(|k| meters.get(k))
                     .copied()
@@ -174,17 +203,7 @@ pub async fn stage_action(
             match action {
                 Action::Select(i) if sound => {
                     let device = s.view.setup.devices.get(i).ok_or(())?;
-                    let device_id = Some(device.id.clone());
-                    s.prefs.input = match device.kind {
-                        DeviceKind::Line => Input::Line {
-                            device_id,
-                            channels: None,
-                        },
-                        DeviceKind::Loopback => Input::Loopback {
-                            device_id,
-                            channels: None,
-                        },
-                    };
+                    s.prefs.input = input_for(device).ok_or(())?;
                     s.prefs.noise_floor_db = None;
                     s.view.setup.signal_ms = 0;
                     s.view.setup.measuring_ms = None;
@@ -242,4 +261,30 @@ pub async fn stage_action(
         }
     }
     Ok(stage.view())
+}
+
+#[test]
+fn selected_meter_is_the_captured_channel_pair() {
+    for indices in [vec![0u16], vec![0, 1], vec![4, 5]] {
+        let d = Device {
+            id: "test".into(),
+            label: String::new(),
+            kind: DeviceKind::Line,
+            is_default: false,
+            channels: indices
+                .iter()
+                .map(|&index| DeviceChannelsItem {
+                    index: index.into(),
+                    label: String::new(),
+                })
+                .collect(),
+        };
+        assert_eq!(
+            crate::session::input_selection(input_for(&d).unwrap()),
+            core_types::InputSelection::Line {
+                device_id: Some("test".into()),
+                channels: Some([indices[0], *indices.last().unwrap()])
+            }
+        );
+    }
 }

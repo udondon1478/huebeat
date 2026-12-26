@@ -53,7 +53,10 @@ pub fn meters(stage: Arc<Stage>) {
                 .map(|i| Device {
                     id: format!("test{i}"),
                     label: format!("入力 {}", i + 1),
-                    channels: vec![],
+                    channels: vec![DeviceChannelsItem {
+                        index: 0.into(),
+                        label: "1".into(),
+                    }],
                     kind: DeviceKind::Line,
                     is_default: false,
                 })
