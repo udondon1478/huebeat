@@ -70,14 +70,69 @@ fn record(dir: &Path, seed: u64) -> std::io::Result<BufWriter<std::fs::File>> {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let mut out = BufWriter::new(std::fs::File::create_new(
-        dir.join(format!("{timestamp}-{seed}.csv")),
-    )?);
+    let current = dir.join(format!("{timestamp}-{seed}.csv"));
+    let mut out = BufWriter::new(std::fs::File::create_new(&current)?);
+    // The Hue lease excludes other performances. Protect the open path even
+    // if the wall clock went backwards since the previous recording.
+    if prune(&dir, &current, 64, 128 * 1024 * 1024).is_err() {
+        tracing::warn!("Could not rotate performance records");
+    }
     writeln!(
         out,
         "ms,flow,look,palette,beat,held,send_ms,reconnect,black,flashes,master"
     )?;
     Ok(out)
+}
+
+fn prune(dir: &Path, current: &Path, limit: usize, bytes: u64) -> std::io::Result<()> {
+    let mut recordings = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path == current || !entry.file_type()?.is_file() {
+            continue;
+        }
+        let Some((timestamp, seed)) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".csv"))
+            .and_then(|n| n.split_once('-'))
+        else {
+            continue;
+        };
+        let (Ok(timestamp), Ok(_)) = (timestamp.parse::<u128>(), seed.parse::<u64>()) else {
+            continue;
+        };
+        recordings.push((timestamp, path, entry.metadata()?.len()));
+    }
+    recordings.sort_unstable();
+    let mut total: u64 = recordings.iter().map(|entry| entry.2).sum();
+    let mut count = recordings.len();
+    for (_, path, size) in recordings {
+        if count <= limit && total <= bytes {
+            break;
+        }
+        std::fs::remove_file(path)?;
+        total -= size;
+        count -= 1;
+    }
+    Ok(())
+}
+
+#[test]
+fn retention_excludes_current_and_unrelated_files() {
+    let dir = std::env::temp_dir().join(format!("huebeat-rotation-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    for name in ["1-1.csv", "9-2.csv", "10-1.csv", "11-1.csv", "my.csv"] {
+        std::fs::write(dir.join(name), b"data").unwrap();
+    }
+    let active = dir.join("1-1.csv");
+    prune(&dir, &active, 2, 100).unwrap();
+    assert!(!dir.join("9-2.csv").exists() && dir.join("10-1.csv").exists());
+    prune(&dir, &active, 2, 4).unwrap();
+    assert!(!dir.join("10-1.csv").exists() && dir.join("11-1.csv").exists());
+    assert!(active.exists() && dir.join("my.csv").exists());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 impl Stage {
     pub(super) async fn play(
