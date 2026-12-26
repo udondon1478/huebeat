@@ -1,3 +1,4 @@
+import { shortcut as playKey } from './play/keys'
 import { Play } from './play/Play'
 import { useEffect, useMemo, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
@@ -16,7 +17,7 @@ export type SetupView = {
   cap: number, low: boolean, ahead_ms: number, confirmed: boolean, strobe_allowed: boolean
 }
 export type PlayView = {
-  history: {at_ms:number,rgb:RGB[]}[], night: {at_ms:number,rgb:RGB[]}[], hand:boolean,
+  brightness:number, hand:boolean,
   strobe_held:boolean, strobe_cooldown_ms:number, connected_since_ms:number|null,
   started_ms:number, confidence:number, anchor_ms:number|null,
   flow: string, look: string, palette: string, w: number, beat: number | null,
@@ -56,12 +57,18 @@ export function Stage(){
     if(legacy)return
     let closed=false
     const poll=async()=>{
-      try{accept(await invoke<AppView>('stage_view'))}catch{setError(true)}
-      if(!closed)window.setTimeout(poll,33)
+      let delay=33
+      try{
+        const next=await invoke<AppView>('stage_view')
+        if(next.screen==='play')delay=12
+        accept(next)
+        setError(false)
+      }catch{setError(true)}
+      if(!closed)window.setTimeout(poll,delay)
     }
     void poll()
     const key=(e:KeyboardEvent)=>{
-      if(e.code==='KeyB'&&!e.repeat&&!e.isComposing&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&!e.shiftKey){e.preventDefault();send('black')}
+      if(playKey(e,false)==='black'){e.preventDefault();send('black')}
     }
     window.addEventListener('keydown',key)
     return ()=>{closed=true;window.removeEventListener('keydown',key)}
@@ -76,7 +83,7 @@ export function Stage(){
   const warning=view.trouble || (error?'操作を反映できませんでした':null)
   const trouble=warning && <p className="warning" role="status">{warning}</p>
   const old=<button onClick={()=>send('legacy')}>従来の準備・光り方を試す</button>
-  if(screen==='play'||screen==='resume')return <Play {...{view,end,black,warning,trouble,shortcut}}/>
+  if(screen==='play'||screen==='resume')return <Play {...{view,end,warning,shortcut}} toggle={()=>send('black')} setup={()=>send('sound')}/>
   if(screen==='ended'||screen==='ending'||screen==='error')return <main className="stage stageCenter"><section>
     <h1>{screen==='ending'?'元に戻しています':screen==='error'?'準備を確認してください':view.restored?'灯は元に戻りました':'復元を続けます'}</h1>
     {trouble}

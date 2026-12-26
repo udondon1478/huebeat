@@ -1,0 +1,502 @@
+.play {
+  --panel: #242526;
+  --up: #303133;
+  --key: #434447;
+  --key2: #525357;
+  --dark: #000;
+  --line: #85878a;
+  --text: #eeede8;
+  --sub: #bdbdb9;
+  --on: #dad9d2;
+  --ink: #111;
+  color-scheme: dark;
+  position: relative;
+  min-height: 600px;
+  overflow: hidden;
+  font:
+    400 16px/1.5 'LINE Seed JP',
+    'Yu Gothic UI',
+    sans-serif;
+  color: var(--text);
+  background: var(--panel);
+  font-feature-settings: 'palt';
+  word-break: auto-phrase;
+  & button {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+    text-align: left;
+    min-height: 0;
+    border-radius: 0;
+  }
+  & button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .num {
+    font-feature-settings: 'tnum';
+  }
+  & {
+    height: 100vh;
+    display: grid;
+    gap: 8px;
+    padding: 0 8px 8px;
+    grid-template: 40px minmax(0, 1fr) 34px clamp(150px, 22vh, 220px) 52px 72px / minmax(0, 1fr) 208px;
+    grid-template-areas: 'head head' 'room side' 'beat side' 'score side' 'night side' 'keys side';
+  }
+  .head {
+    grid-area: head;
+    display: flex;
+    align-items: center;
+    gap: 28px;
+    padding: 0 8px;
+    font-size: 15px;
+    color: var(--sub);
+    white-space: nowrap;
+  }
+  .head b {
+    color: var(--text);
+  }
+  .head .sp {
+    flex: 1;
+  }
+  .head button {
+    padding: 9px 6px;
+    color: var(--text);
+    text-decoration: underline;
+    text-underline-offset: 5px;
+    text-decoration-thickness: 1px;
+  }
+  .room {
+    grid-area: room;
+    position: relative;
+    background: #000;
+    border-radius: 2px;
+    overflow: hidden;
+  }
+  .room canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .say {
+    position: absolute;
+    left: 28px;
+    bottom: 20px;
+    right: 28px;
+    text-shadow:
+      0 0 14px #000,
+      0 0 5px #000;
+  }
+  &.handopen .say {
+    bottom: auto;
+    top: 14px;
+  }
+  &.handopen .say h1 {
+    font-size: 44px;
+  }
+  .say h1 {
+    font-size: clamp(52px, 6.2vw, 92px);
+    line-height: 1.12;
+    letter-spacing: -0.01em;
+  }
+  .say p {
+    font-size: clamp(17px, 1.5vw, 22px);
+    margin-top: 4px;
+  }
+  .beat {
+    grid-area: beat;
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding: 0 8px;
+    white-space: nowrap;
+    font-size: 16px;
+    color: var(--sub);
+    overflow: hidden;
+  }
+  .beat b {
+    color: var(--text);
+    font-size: 24px;
+    line-height: 1;
+  }
+  .beat i {
+    display: flex;
+    gap: 3px;
+  }
+  .beat i s {
+    width: 42px;
+    height: 16px;
+    background: #000;
+    border-radius: 2px;
+  }
+  .beat i s.on {
+    background: var(--on);
+  }
+  .beat .sp {
+    flex: 1;
+  }
+  .score,
+  .night {
+    position: relative;
+    background: #000;
+    border-radius: 2px;
+    overflow: hidden;
+  }
+  .score {
+    grid-area: score;
+  }
+  .night {
+    grid-area: night;
+  }
+  .score canvas,
+  .night canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .keys {
+    grid-area: keys;
+    display: grid;
+    grid-template-columns: 1.1fr 1.1fr 1.9fr 1fr;
+    gap: 8px;
+  }
+  .k {
+    background: var(--key);
+    border-radius: 7px;
+    padding: 0 18px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    position: relative;
+    min-width: 0;
+  }
+  .k:hover {
+    background: var(--key2);
+  }
+  .k b {
+    font-size: 20px;
+    line-height: 1.35;
+  }
+  .k small {
+    font-size: 13px;
+    color: var(--sub);
+    line-height: 1.35;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .k kbd {
+    position: absolute;
+    right: 12px;
+    top: 8px;
+    font:
+      400 13px 'LINE Seed JP',
+      sans-serif;
+    color: var(--sub);
+  }
+  .on,
+  .k.on:hover,
+  .pad.on:hover {
+    background: var(--on) !important;
+    color: var(--ink) !important;
+  }
+  .on small,
+  .on kbd {
+    color: #3a3a38 !important;
+  }
+  .tri {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 2px;
+  }
+  .tri .k {
+    align-items: center;
+    border-radius: 0;
+    padding: 0 6px;
+  }
+  .tri .k:first-child {
+    border-radius: 7px 0 0 7px;
+  }
+  .tri .k:last-child {
+    border-radius: 0 7px 7px 0;
+  }
+  .tri b {
+    font-size: 18px;
+  }
+  .side {
+    grid-area: side;
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) 176px;
+    gap: 8px;
+  }
+  .master {
+    background: var(--up);
+    border-radius: 7px;
+    padding: 14px 12px 12px;
+    display: flex;
+    flex-direction: column;
+    touch-action: none;
+    user-select: none;
+  }
+  .master label {
+    font-size: 15px;
+    color: var(--sub);
+    display: flex;
+    justify-content: space-between;
+  }
+  .master output {
+    font-size: 64px;
+    font-weight: 700;
+    line-height: 1.1;
+    text-align: right;
+    letter-spacing: -0.03em;
+  }
+  .master output small {
+    font-size: 24px;
+    letter-spacing: 0;
+  }
+  .fader {
+    flex: 1;
+    background: #000;
+    border-radius: 2px;
+    position: relative;
+    margin-top: 8px;
+    cursor: ns-resize;
+    min-height: 60px;
+  }
+  .fader i {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: #5d5f63;
+  }
+  .fader u {
+    position: absolute;
+    left: -5px;
+    right: -5px;
+    height: 30px;
+    margin-bottom: -15px;
+    background: linear-gradient(var(--on) 44%, #111 44% 56%, var(--on) 56%);
+    border-radius: 3px;
+  }
+  .off {
+    background: #000;
+    border: 3px solid var(--on);
+    border-radius: 7px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+  }
+  .off b {
+    font-size: 48px;
+    line-height: 1.2;
+  }
+  .off small {
+    font-size: 14px;
+    color: var(--sub);
+  }
+  .off kbd {
+    position: absolute;
+    right: 12px;
+    top: 8px;
+    font: 400 13px 'LINE Seed JP';
+  }
+  .off.on {
+    background: var(--on);
+  }
+  &.dim .keys,
+  &.dim .master {
+    opacity: 0.45;
+  }
+  .trouble {
+    position: absolute;
+    inset: 0;
+    background: repeating-linear-gradient(135deg, #3b3c3e 0 22px, #0c0c0c 22px 44px);
+    display: flex;
+    align-items: flex-end;
+  }
+  .trouble > div {
+    background: #0c0c0c;
+    padding: 26px 32px 28px;
+    margin: 24px;
+    max-width: 860px;
+    border-radius: 2px;
+  }
+  .trouble h1 {
+    font-size: clamp(36px, 4vw, 58px);
+    line-height: 1.2;
+  }
+  .trouble p {
+    font-size: 20px;
+    margin-top: 10px;
+    color: var(--text);
+  }
+  .trouble .next {
+    margin-top: 18px;
+    display: flex;
+    gap: 14px;
+    align-items: center;
+  }
+  /* 手で出す */
+  .hand {
+    position: absolute;
+    left: 8px;
+    right: 224px;
+    bottom: 88px;
+    background: var(--up);
+    border-radius: 7px;
+    padding: 14px;
+    box-shadow: 0 0 0 8px var(--panel);
+  }
+  .hand header {
+    display: flex;
+    gap: 16px;
+    align-items: baseline;
+    margin-bottom: 12px;
+  }
+  .hand header b {
+    font-size: 20px;
+  }
+  .hand header span {
+    color: var(--sub);
+    flex: 1;
+  }
+  .pads {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }
+  .pad {
+    background: var(--key);
+    border-radius: 7px;
+    padding: 10px 12px 12px;
+    position: relative;
+  }
+  .pad:hover {
+    background: var(--key2);
+  }
+  .pad b {
+    font-size: 19px;
+  }
+  .pad kbd {
+    position: absolute;
+    right: 12px;
+    top: 11px;
+    font: 400 13px 'LINE Seed JP';
+    color: var(--sub);
+  }
+  .pad canvas {
+    width: 100%;
+    height: 58px;
+    display: block;
+    margin-top: 6px;
+    background: #000;
+    border-radius: 2px;
+  }
+  .cols {
+    display: grid;
+    grid-template-columns: repeat(12, 1fr);
+    gap: 4px;
+    margin-top: 10px;
+  }
+  .cols button {
+    background: var(--key);
+    border-radius: 7px;
+    padding: 6px 8px 8px;
+    font-size: 13px;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .cols button i {
+    display: flex;
+    height: 14px;
+    margin-top: 4px;
+  }
+  .cols button i s {
+    flex: 1;
+  }
+  .cols button i s:first-child {
+    flex: 2;
+  }
+  @media (max-width: 1100px) and (min-aspect-ratio: 1/1) {
+    & {
+      grid-template-columns: minmax(0, 1fr) 180px;
+    }
+    .hand {
+      right: 196px;
+    }
+  }
+  @media (max-aspect-ratio: 1/1) {
+    & {
+      grid-template: 40px minmax(0, 1fr) 34px 220px 52px 72px 72px / minmax(0, 1fr) 148px;
+      grid-template-areas: 'head head' 'room side' 'beat side' 'score side' 'night side' 'keys side' 'keys side';
+    }
+    .keys {
+      grid-template-columns: 1fr 1fr 1fr;
+      grid-template-rows: 1fr 1fr;
+    }
+    .keys .tri {
+      grid-column: 1/-1;
+      grid-row: 1;
+    }
+    .head {
+      gap: 18px;
+    }
+    .head .opt {
+      display: none;
+    }
+    .side {
+      grid-template-rows: minmax(0, 1fr) 220px;
+    }
+    .master output {
+      font-size: 48px;
+    }
+    .off b {
+      font-size: 38px;
+    }
+    .hand {
+      right: 164px;
+      bottom: 168px;
+    }
+    .pads {
+      grid-template-columns: repeat(2, 1fr);
+    }
+    .cols {
+      grid-template-columns: repeat(4, 1fr);
+    }
+  }
+  .hand header button {
+    padding: 6px 16px;
+    background: var(--key);
+    border-radius: 7px;
+  }
+  .next {
+    font-size: 17px;
+    color: var(--sub);
+  }
+  .shortcut {
+    font-size: 14px;
+    color: var(--sub);
+  }
+  .head .shortcut {
+    margin-left: auto;
+  }
+  @media (max-width: 1050px) {
+    .head {
+      gap: 10px;
+      font-size: 13px;
+    }
+    .shortcut {
+      font-size: 12px;
+    }
+  }
+}
