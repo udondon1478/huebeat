@@ -176,7 +176,6 @@ impl Lamp {
             total,
         } = *self;
         let t = s.anim;
-        let swell = s.swell;
         let accent = s.accent && i == s.pick % n;
         match look {
             Drift => [
@@ -192,16 +191,13 @@ impl Lamp {
                 [rest::BASE + rest::DEPTH * u, rest::KEY + rest::TINT * u, 0.]
             }
             Tide => {
-                let u = tide::SWELL * swell + tide::WAVE * wave(t / tide::PERIOD);
-                if strip {
-                    [tide::BASE + tide::DEPTH * u, tide::KEY + tide::TINT * u, 0.]
-                } else {
-                    [
-                        tide::BULB - tide::DIP * u * (tide::EVEN + tide::ODD * (i % 2.)),
-                        tide::BULB_KEY + tide::BULB_TINT * noise(t / tide::COLOR_PERIOD, i),
-                        0.,
-                    ]
-                }
+                // Ribbons and bulbs fill together from the left, then recede in reverse.
+                let u = (t / tide::PERIOD).fract();
+                let groups = tide::STEPS.min(total);
+                let h = (u.min(2. * tide::MOVE + tide::HIGH - u) / tide::MOVE).clamp(0., 1.);
+                let group = (all * groups / total).floor();
+                let a = smooth((h * (groups - 1. + tide::OVERLAP) - group) / tide::OVERLAP);
+                [tide::BASE + tide::DEPTH * a, tide::KEY + tide::TINT * a, 0.]
             }
             Pass if strip => [
                 pass::RIBBON + pass::DEPTH * wave(k / pass::PERIOD),
@@ -310,7 +306,6 @@ pub struct Conductor {
     t: f64,
     free: f64,
     w: f64,
-    swell: f64,
     wave_at: Option<f64>,
     lift: f64,
     bloom: f64,
@@ -391,7 +386,6 @@ impl Conductor {
             t: 0.,
             free: 0.,
             w: 0.,
-            swell: 0.,
             wave_at: None,
             lift: 0.,
             bloom: 0.,
@@ -647,13 +641,6 @@ impl Conductor {
         let pace = 1. - 0.6 * self.rest;
         self.anim += dt * pace;
         self.free += dt * pace / 2.6;
-        let low_hi = if self.fixed.is_some() {
-            -16.
-        } else {
-            self.sec.low_hi
-        };
-        let s = ((self.sec.low - (low_hi - 16.)) / 16.).clamp(0., 1.);
-        self.swell = ema(self.swell, s, dt, if s > self.swell { 0.8 } else { 2. });
         // Both phases are sampled before this frame's automatic transitions.
         let (prev_off, off) = (self.prev_off, self.off);
         let bar = self.clock.bar(f.grid);
@@ -725,7 +712,7 @@ impl Conductor {
             None => mix(HEAT[0], HEAT[1], self.sec.heat),
         };
         if kind == Peak {
-            target *= mix(0.68, 1., smooth(self.bloom / 0.5))
+            target *= mix(0.9, 1., smooth(self.bloom / 0.5))
         }
         target = (target * self.bias * wave * (1. + 0.35 * self.lift)).min(1.);
         let tau = if ev.drop > 0.45 || kind == Peak && target > self.level {
