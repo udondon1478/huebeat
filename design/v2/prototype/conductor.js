@@ -183,7 +183,7 @@ class Conductor {
     this.t += dt; const g = this.grid = f.grid, K = this.clock.step(g, at), ev = this.sec.step(f, dt), kind = this.sec.kind
     // 拍を信じる度合い。上げるのは遅く、下げるのは速い。
     const trust = smooth(g ? g.confidence : 0, .72, .9); this.w = ema(this.w, trust, dt, trust > this.w ? 1.6 : .5)
-    const still = kind === 'idle' || kind === 'quiet' || kind === 'break'; this.rest = this.fixed === undefined ? ema(this.rest, still ? 1 : 0, dt, still ? 2.5 : .8) : 0
+    const still = kind === 'idle' || kind === 'quiet' || kind === 'break'; const calm = this.fixed !== undefined || kind === 'peak' || kind === 'build' ? 0 : still ? 1 : 1 - smooth(this.sec.heat, .12, .4); this.rest = this.fixed !== undefined ? 0 : ema(this.rest, calm, dt, calm > this.rest ? 2.5 : .8)
     const pace = 1 - .6 * this.rest; this.anim += dt * pace; this.free += dt * pace / 2.6; const k = K + this.off, kp = K + this.prevOff
     const s0 = clamp((this.sec.low - (this.sec.lowHi - 16)) / 16); this.swell = ema(this.swell, s0, dt, s0 > this.swell ? .8 : 2)
     const bar = this.clock.bar(g), boundary = this.w > .4 && bar !== null ? this.lastBar !== null && bar < this.lastBar - 2 : true; this.lastBar = bar
@@ -208,7 +208,7 @@ class Conductor {
     const cols = [0, 1, 2].map(i => { const a = tint(this.palFrom.c[i]), b = tint(this.pal.c[i]); return a.map((v, j) => mix(v, b[j], PT)) })
     const val = []; this.frame = this.lamps.map((L, i) => {
       const at = (id, k) => { const lk = LOOKS[id]; let b = lk.f(L, lk.beat ? k : this.free, st); if (lk.beat && this.w <= .995) { const q = lk.f(L, this.free, st); b = b.map((v, j) => mix(j ? q[j] : .5 + (q[j] - .5) * .55, v, this.w)) }
-        if (this.fixed === undefined) b[0] = mix(mix(b[0] * EVEN[id], .5, .35 * this.rest), .9, id === this.look ? open : 0); return b } // 休みの間は動きをゆっくり、浅くする
+        if (this.fixed === undefined) b[0] = mix(mix(b[0] * EVEN[id], .5, .55 * this.rest), .9, id === this.look ? open : 0); return b } // 休みと弱い所では、動きをゆっくり、浅くする
       const a = this.snap ? this.snap[i] : at(this.prev, kp), b = at(this.look, k), v = val[i] = a.map((x, j) => mix(x, b[j], X)), c = cols[0].map((x, j) => mix(mix(x, cols[1][j], v[1]), cols[2][j], v[2]))
       const y = clamp(this.level * v[0]), warm = smooth(.05 - y, 0, .05) * .5, w0 = tint([60, .12])
       const lin = c.map((x, j) => mix(x, w0[j], warm) * y), o = this.out[i]
