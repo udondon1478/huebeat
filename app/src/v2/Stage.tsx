@@ -1,3 +1,4 @@
+import { Play } from './play/Play'
 import { useEffect, useMemo, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { App } from '../App'
@@ -75,9 +76,7 @@ export function Stage(){
   const warning=view.trouble || (error?'操作を反映できませんでした':null)
   const trouble=warning && <p className="warning" role="status">{warning}</p>
   const old=<button onClick={()=>send('legacy')}>従来の準備・光り方を試す</button>
-  if(screen==='play'||screen==='resume')return <main className="stage stageCenter">
-    <header>huebeat {end}</header><section>{warning!=='消灯中'&&trouble}<h1>{view.blackout?'消灯中':p?.flow??'前回の用意で始めます'}</h1>
-    {view.setup.low&&<p>おだやか出力　入</p>}<p>{shortcut}</p></section>{black}</main>
+  if(screen==='play'||screen==='resume')return <Play {...{view,end,black,warning,trouble,shortcut}}/>
   if(screen==='ended'||screen==='ending'||screen==='error')return <main className="stage stageCenter"><section>
     <h1>{screen==='ending'?'元に戻しています':screen==='error'?'準備を確認してください':view.restored?'灯は元に戻りました':'復元を続けます'}</h1>
     {trouble}
