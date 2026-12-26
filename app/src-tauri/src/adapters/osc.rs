@@ -1,73 +1,90 @@
-use core_types::{AnalysisFrame, BandBeatEvent, BeatUpdate, Palette};
+//! OSC stays outbound only. DNS and UDP never block the lighting loop.
+use core_types::{linear_to_srgb8, Band, Heard, Palette};
 use tokio::sync::mpsc;
 
 struct Packet {
+    periodic: bool,
     bpm: Option<f32>,
-    intensity: Option<f32>,
-    beats: Vec<BandBeatEvent>,
-    genre: Option<String>,
+    intensity: f32,
+    beat: Option<(Band, f32)>,
+    flow: Option<String>,
     palette: Option<Palette>,
 }
 
-#[derive(Default)]
 pub struct Output {
-    target: Option<String>,
-    packets: Option<mpsc::Sender<Packet>>,
+    queue: mpsc::Sender<Packet>,
     next_update: u64,
-    genre: Option<String>,
-    palette: Option<String>,
+    cycle: Option<u64>,
+    flow: Option<conductor::Kind>,
+    palette: Option<conductor::PaletteId>,
 }
 
 impl Output {
+    pub fn new(target: &str) -> Self {
+        hue_client::diag::record("OSC /hue2/genre retired; sending flow instead".into());
+        tracing::warn!("OSC /hue2/genre now reports musical flow, not genre");
+        Self {
+            queue: connect(target),
+            next_update: 0,
+            cycle: None,
+            flow: None,
+            palette: None,
+        }
+    }
+
     pub fn update(
         &mut self,
-        target: Option<&str>,
         now: u64,
-        beat: &BeatUpdate,
-        analysis: Option<&AnalysisFrame>,
-        genre: Option<&str>,
-        palette: Option<(&str, Palette)>,
+        h: &Heard,
+        v: &conductor::ConductorView,
+        sent: &guard::Light,
     ) {
-        if self.target.as_deref() != target {
-            self.target = target.map(str::to_owned);
-            self.packets = target.map(connect);
-            self.next_update = 0;
-            self.genre = None;
-            self.palette = None;
-        }
-        let Some(packets) = &self.packets else { return };
         let periodic = now >= self.next_update;
-        let genre_changed = self.genre.as_deref() != genre;
-        let palette_id = palette.as_ref().map(|(id, _)| (*id).to_owned());
-        let palette_changed = self.palette != palette_id;
-        if !periodic && beat.band_hits.is_empty() && !genre_changed && !palette_changed {
+        let cycle = h.grid.map(|_| v.k.floor() as u64);
+        let pulse = cycle.is_some() && self.cycle.is_some() && cycle != self.cycle;
+        let changed = self.palette != Some(v.palette);
+        let flow_changed = self.flow != Some(v.kind);
+        if !pulse && !periodic && !changed && !flow_changed {
+            self.cycle = cycle;
             return;
         }
         let packet = Packet {
-            bpm: if periodic { beat.grid.bpm } else { None },
-            intensity: if periodic {
-                analysis.map(|frame| frame.intensity)
+            periodic,
+            bpm: h
+                .grid
+                .filter(|g| g.period_ms > 0.)
+                .map(|g| (60000. / g.period_ms) as f32),
+            intensity: if h.signal {
+                ((h.loud + 60.) / 60.).clamp(0., 1.)
             } else {
-                None
+                0.
             },
-            beats: beat.band_hits.clone(),
-            genre: if genre_changed {
-                genre.map(str::to_owned)
-            } else {
-                None
-            },
-            palette: if palette_changed {
-                palette.map(|(_, value)| value)
-            } else {
-                None
-            },
+            beat: pulse.then(|| {
+                let band = if h.low >= h.mid && h.low >= h.high {
+                    Band::Low
+                } else if h.high >= h.mid {
+                    Band::High
+                } else {
+                    Band::LowMid
+                };
+                (band, h.grid.unwrap().confidence.clamp(0., 1.))
+            }),
+            flow: flow_changed.then(|| format!("{:?}", v.kind)),
+            palette: changed.then(|| Palette {
+                name: format!("{:?}", v.palette),
+                colors: sent
+                    .iter()
+                    .map(|c| linear_to_srgb8(c.map(|x| x as f32)))
+                    .collect(),
+            }),
         };
-        if packets.try_send(packet).is_ok() {
+        if self.queue.try_send(packet).is_ok() {
             if periodic {
                 self.next_update = now.saturating_add(250);
             }
-            self.genre = genre.map(str::to_owned);
-            self.palette = palette_id;
+            self.cycle = cycle;
+            self.flow = Some(v.kind);
+            self.palette = Some(v.palette);
         }
     }
 }
@@ -85,20 +102,20 @@ fn connect(target: &str) -> mpsc::Sender<Packet> {
             return;
         };
         while let Some(packet) = receive.recv().await {
-            if let Some(bpm) = packet.bpm {
-                let _ = sender.send_bpm(bpm);
+            if packet.periodic {
+                if let Some(bpm) = packet.bpm {
+                    let _ = sender.send_bpm(bpm);
+                }
+                let _ = sender.send_intensity(packet.intensity);
             }
-            if let Some(intensity) = packet.intensity {
-                let _ = sender.send_intensity(intensity);
-            }
-            if let Some(genre) = packet.genre {
-                let _ = sender.send_genre(&genre);
+            if let Some(flow) = packet.flow {
+                let _ = sender.send_genre(&flow);
             }
             if let Some(palette) = packet.palette {
                 let _ = sender.send_palette(&palette);
             }
-            for beat in packet.beats {
-                let _ = sender.send_beat(beat.band, beat.strength);
+            if let Some((band, strength)) = packet.beat {
+                let _ = sender.send_beat(band, strength);
             }
         }
     });

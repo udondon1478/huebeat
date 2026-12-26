@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod hue;
 pub mod input;
+pub mod osc;
 
 use crate::ipc::types::*;
 use core_types::{Clock, InputSelection, LampKind, LampPlace, OutputLamp, OutputTarget};

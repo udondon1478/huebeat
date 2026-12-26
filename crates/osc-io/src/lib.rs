@@ -1,4 +1,4 @@
-//! OSC output: broadcasts BPM, beats, genre and palette changes so
+//! OSC output: broadcasts BPM, beats, flow and palette changes so
 //! external VJ tools (Resolume, TouchDesigner, ...) can follow huebeat.
 //!
 //! Address space — the `/hue2` prefix predates the rename and is kept so
@@ -6,7 +6,7 @@
 //!   /hue2/bpm        (f)    current BPM
 //!   /hue2/beat       (s f)  band name, strength — fired per detected beat
 //!   /hue2/intensity  (f)    loudness envelope 0..1
-//!   /hue2/genre      (s)    genre id, e.g. "deep_house"
+//!   /hue2/genre      (s)    current flow, e.g. "Groove"
 //!   /hue2/palette    (s s*) palette name followed by hex colors
 
 use std::net::UdpSocket;

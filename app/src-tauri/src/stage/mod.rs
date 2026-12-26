@@ -36,6 +36,7 @@ pub struct Stage {
     hue: Arc<Service>,
     pub dir: PathBuf,
     model: PathBuf,
+    osc_target: Option<String>,
     inner: Mutex<State>,
     capture_slots: Arc<tokio::sync::Semaphore>,
     archive: Mutex<desk::Archive>,
@@ -134,6 +135,7 @@ impl Stage {
             hue,
             dir,
             model,
+            osc_target: old.osc.target.clone(),
             inner: Mutex::new(State {
                 task: None,
                 generation: 0,

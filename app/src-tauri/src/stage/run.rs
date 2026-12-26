@@ -113,6 +113,8 @@ impl Stage {
         let mut preview = conductor.clone();
         let mut guard = Guard::new(lamps.len());
         let sound = (!self.inner.lock().unwrap().preview).then(|| sound::start(self, input));
+        let mut osc = sound.as_ref().and(self.osc_target.as_deref())
+            .map(crate::adapters::osc::Output::new);
         let mut due = self.clock.now_ms();
         let mut resumed = false;
         let mut stopping_frames = 0;
@@ -254,6 +256,11 @@ impl Stage {
             }) {
                 let sent = ticket.out().clone();
                 guard.sent(ticket, done);
+                if !stopping {
+                    if let Some(output) = &mut osc {
+                        output.update(done, &h, &v, &sent);
+                    }
+                }
                 let counts = guard.counts();
                 let flashes = counts
                     .lamps
