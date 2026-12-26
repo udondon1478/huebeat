@@ -195,12 +195,13 @@ export function drawNight(
   night: Sample[],
   start: number,
   at: number,
+  ended = false,
 ) {
   const { w, h, g } = surface(cv)
   const t = (at - start) / 1000,
-    span = Math.max(3600, t * 1.02),
+    span = ended ? Math.max(0.02, t) : Math.max(3600, t * 1.02),
     pps = w / (span * 1000),
-    bh = (h - 20) / L.length
+    bh = (ended ? h : h - 20) / L.length
   night.forEach((q, k) =>
     q.rgb.forEach((c, i) => {
       g.fillStyle = css(c)
@@ -213,6 +214,7 @@ export function drawNight(
       )
     }),
   )
+  if (ended) return
   const x = (t / span) * w
   g.fillStyle = '#dad9d2'
   g.fillRect(x - 1, 0, 3, h - 18)

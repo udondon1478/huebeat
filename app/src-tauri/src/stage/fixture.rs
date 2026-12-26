@@ -4,6 +4,9 @@ pub fn enabled() -> bool {
     std::env::var_os("HUEBEAT_STAGE_FIXTURE").is_some()
 }
 pub async fn connect(service: &Service) -> Result<PublicSettings, Fault> {
+    if std::env::var_os("HUEBEAT_EMPTY_SETUP").is_some() {
+        return Ok(crate::settings::defaults().settings);
+    }
     let trust = service
         .probe(&std::net::Ipv4Addr::LOCALHOST.to_string())
         .await?;
@@ -38,6 +41,7 @@ pub async fn connect(service: &Service) -> Result<PublicSettings, Fault> {
 pub fn meters(stage: Arc<Stage>) {
     std::thread::spawn(move || {
         let start = stage.clock.now_ms();
+        let mut noise = Vec::new();
         loop {
             std::thread::sleep(Duration::from_millis(50));
             let mut s = stage.inner.lock().unwrap();
@@ -76,8 +80,17 @@ pub fn meters(stage: Arc<Stage>) {
                 * (samples.iter().map(|x| x * x).sum::<f32>() / 960.)
                     .max(1e-12)
                     .log10();
-            s.view.setup.meters = vec![db, -120., -120., -120.];
-            s.view.setup.signal_ms = t.saturating_sub(3000);
+            let signal = if s.view.setup.measuring_ms.is_some() {
+                -85.
+            } else {
+                db
+            };
+            s.observe(
+                stage.clock.now_ms(),
+                vec![signal, -120., -120., -120.],
+                |_| true,
+                &mut noise,
+            );
         }
     });
 }

@@ -90,10 +90,18 @@ impl Stage {
     ) {
         let places = crate::session::trial::places(lamps);
         let seed = seed();
-        let mut out = record(&self.dir, seed).ok();
+        let mut out = (!self.inner.lock().unwrap().preview)
+            .then(|| record(&self.dir, seed).ok())
+            .flatten();
         let noise = self.inner.lock().unwrap().prefs.noise_floor_db;
         let mut conductor = Conductor::new(&places, seed, noise);
-        self.inner.lock().unwrap().desk = Default::default();
+        {
+            let mut s = self.inner.lock().unwrap();
+            s.desk.release(self.clock.now_ms());
+            let cooldown = s.desk.cooldown;
+            s.desk = Default::default();
+            s.desk.cooldown = cooldown;
+        }
         let mail = {
             let mut archive = self.archive.lock().unwrap();
             *archive = Default::default();
@@ -104,7 +112,7 @@ impl Stage {
         let mut since = 0;
         let mut preview = conductor.clone();
         let mut guard = Guard::new(lamps.len());
-        let sound = sound::start(self, input);
+        let sound = (!self.inner.lock().unwrap().preview).then(|| sound::start(self, input));
         let mut due = self.clock.now_ms();
         let mut resumed = false;
         let mut stopping_frames = 0;
@@ -122,10 +130,24 @@ impl Stage {
             }
             let now = self.clock.now_ms();
             due = now + 20;
-            let (p, op, brightness, panel, strength, allowed, strobe, cooldown, actions) = {
+            let (
+                p,
+                op,
+                brightness,
+                panel,
+                strength,
+                allowed,
+                strobe,
+                cooldown,
+                actions,
+                previewing,
+                identify,
+                dark_test,
+            ) = {
                 let mut s = self.inner.lock().unwrap();
                 s.frame = Cancellation::default();
-                let allowed = s.view.setup.strobe_allowed && s.prefs.confirmed && !s.prefs.low;
+                let allowed =
+                    !s.preview && s.prefs.setup.strobe_allowed && s.prefs.confirmed && !s.prefs.low;
                 let enabled = allowed && !s.prefs.blackout && !c.is_cancelled();
                 conductor.set_low_stimulation(s.prefs.low);
                 let (strobe, actions) = s.desk.tick(now, &mut conductor, enabled);
@@ -139,11 +161,16 @@ impl Stage {
                     strobe,
                     s.desk.cooldown.saturating_sub(now),
                     actions,
+                    s.preview,
+                    s.view.setup.identifying.clone(),
+                    s.view.screen == "setup-dark",
                 )
             };
             let stopping = c.is_cancelled();
-            let black = p.blackout || stopping;
-            let (mut h, lost, missing) = *sound.borrow();
+            let black = p.blackout || stopping || dark_test;
+            let (mut h, lost, missing) = sound
+                .as_ref()
+                .map_or((sound::quiet(now), false, false), |rx| *rx.borrow());
             if now.saturating_sub(h.at_ms) > 150 || lost {
                 h = sound::quiet(now)
             }
@@ -159,7 +186,7 @@ impl Stage {
                 low_stimulation: p.low,
                 ..Default::default()
             };
-            let show = if p.confirmed {
+            let show = if !previewing {
                 &mut conductor
             } else {
                 h = conductor::audition_heard(now);
@@ -171,9 +198,18 @@ impl Stage {
                 &mut preview
             };
             show.set_low_stimulation(p.low);
-            let light = show.step(&h, now + p.ahead_ms);
+            let mut light = show.step(&h, now + p.ahead_ms);
+            if let Some(id) = &identify {
+                for (lamp, rgb) in lamps.iter().zip(&mut light) {
+                    *rgb = if !dark_test && &lamp.id == id {
+                        [0.45, 0.38, 0.30]
+                    } else {
+                        [0.; 3]
+                    };
+                }
+            }
             let v = show.view();
-            if p.confirmed {
+            if !previewing {
                 if black || !actions.is_empty() {
                     since = now + 1;
                 }
@@ -253,7 +289,7 @@ impl Stage {
                         out = None
                     }
                 }
-                if p.confirmed {
+                if !previewing {
                     let origin = *playing_since.get_or_insert(done);
                     // Never wait for a history reader. Bound the backlog even
                     // if the reader is suspended while cloning a snapshot.
@@ -276,9 +312,25 @@ impl Stage {
                 resumed = false;
                 let mut s = self.inner.lock().unwrap();
                 s.desk.disconnected = None;
-                s.trouble.record = out.is_none();
-                s.trouble.model = missing;
-                s.trouble.lost = lost;
+                if s.view.screen == "resume" && !stopping {
+                    s.view.screen = "play";
+                }
+                if previewing && !black && !s.prefs.blackout && !dark && !held {
+                    if s.view.screen == "setup-lamps"
+                        && identify == s.view.setup.identifying
+                        && lamps.iter().zip(&sent).any(|(l, rgb)| {
+                            Some(&l.id) == identify.as_ref() && rgb.iter().any(|v| *v > 0.)
+                        })
+                    {
+                        s.emitting = identify;
+                    }
+                    if s.view.screen == "setup-bright" {
+                        s.shown_cap = Some(p.cap);
+                    }
+                }
+                s.trouble.record = !previewing && out.is_none();
+                s.trouble.model = !previewing && missing;
+                s.trouble.lost = !previewing && lost;
                 if h.signal && v.kind == Kind::Idle {
                     s.trouble.waiting.get_or_insert(now);
                 } else {

@@ -154,7 +154,7 @@ pub fn play_control(stage: tauri::State<'_, Arc<Stage>>, action: Control) -> Res
     if s.view.screen != "play" || !p.streaming || s.prefs.blackout {
         return Ok(());
     }
-    let (keep, low, allowed) = (p.keep, s.prefs.low, s.view.setup.strobe_allowed);
+    let (keep, low, allowed) = (p.keep, s.prefs.low, s.prefs.setup.strobe_allowed);
     s.desk.apply(action, now, low, allowed, keep)
 }
 
@@ -271,6 +271,31 @@ fn interrupted_bucket_does_not_paint_across_outage() {
     assert_eq!(a.night.len(), 2);
     assert_eq!((a.night[0].end_ms, a.night[1].at_ms), (80, 5000));
     assert_eq!((a.score[1].end_ms, a.score[2].at_ms), (80, 5000));
+}
+
+#[test]
+fn permission_and_strobe_deadlines_are_enforced_without_the_window() {
+    let mut d = Desk::default();
+    let mut c = conductor::Conductor::new(&[], 1, None);
+    for (low, allowed) in [(true, true), (false, false)] {
+        d.apply(Control::Strobe(true), 0, low, allowed, false)
+            .unwrap();
+        assert!(!d.tick(0, &mut c, true).0);
+    }
+    d.apply(Control::Strobe(true), 0, false, true, false)
+        .unwrap();
+    for now in (0..5000).step_by(100) {
+        d.apply(Control::Sustain, now, false, true, false).unwrap();
+        assert!(d.tick(now, &mut c, true).0);
+    }
+    assert!(!d.tick(5000, &mut c, true).0);
+    for now in [5001, 14999, 15000] {
+        d.apply(Control::Strobe(true), now, false, true, false)
+            .unwrap();
+        assert_eq!(d.tick(now, &mut c, true).0, now == 15000);
+    }
+    assert!(!d.tick(15001, &mut c, false).0);
+    assert_eq!(d.cooldown, 25001);
 }
 
 #[test]

@@ -90,17 +90,20 @@ pub fn run() {
             app.manage(adapters::audio::MonitorControl::default());
             app.manage(session);
             app.manage(std::sync::Mutex::new(store));
-            platform::update_hotkey(app.handle(), &keyboard);
-            if matches!(stage.view().screen, "resume" | "setup-bright") {
+            if !cfg!(feature = "isolated-desktop") {
+                platform::update_hotkey(app.handle(), &keyboard);
+            }
+            if stage.view().screen == "resume" {
                 stage.start();
-            } else if stage.view().screen == "setup-sound" {
-                stage.monitor();
+            } else if stage.view().screen != "error" {
+                stage.continue_setup();
             }
             Ok(())
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Focused(false) = event {
                 window.state::<Session>().release_hold();
+                window.state::<Arc<stage::Stage>>().release_strobe();
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let session = window.state::<Session>().inner().clone();

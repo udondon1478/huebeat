@@ -1657,7 +1657,9 @@ async fn request(
     acceptor: TlsAcceptor,
     stream: TcpStream,
 ) -> io::Result<()> {
-    if fixture.offline.load(Ordering::Relaxed) {
+    if fixture.offline.load(Ordering::Relaxed)
+        || (fixture.desktop.load(Ordering::Relaxed) && desktop_condition("offline"))
+    {
         return Ok(());
     }
     let mut tls = acceptor.accept(stream).await?;
@@ -1669,7 +1671,9 @@ async fn request(
             }
             header.push(tls.read_u8().await?);
         }
-        if fixture.offline.load(Ordering::Relaxed) {
+        if fixture.offline.load(Ordering::Relaxed)
+            || (fixture.desktop.load(Ordering::Relaxed) && desktop_condition("offline"))
+        {
             return Ok(());
         }
         let header = String::from_utf8(header).map_err(io::Error::other)?;
@@ -1720,7 +1724,10 @@ async fn request(
                 json!({})
             }
             ("GET", "/") => json!({}),
-            ("POST", "/api") if fixture.pair_button_required.swap(false, Ordering::Relaxed) => {
+            ("POST", "/api")
+                if (fixture.desktop.load(Ordering::Relaxed) && desktop_condition("wait"))
+                    || fixture.pair_button_required.swap(false, Ordering::Relaxed) =>
+            {
                 json!([{"error":{"type":101,"description":"link button not pressed"}}])
             }
             ("POST", "/api") => {
@@ -1734,7 +1741,8 @@ async fn request(
                 json!({"bridgeid": BRIDGE_ID,"modelid":"BSB002","swversion":"12345678"})
             }
             ("GET", "/clip/v2/resource/entertainment_configuration")
-                if fixture.area_missing.load(Ordering::Relaxed) =>
+                if fixture.area_missing.load(Ordering::Relaxed)
+                    || (fixture.desktop.load(Ordering::Relaxed) && desktop_condition("empty")) =>
             {
                 json!({"errors":[],"data":[]})
             }
@@ -1805,7 +1813,12 @@ async fn request(
                 if path == format!("/clip/v2/resource/entertainment_configuration/{AREA}") =>
             {
                 let mut owner = fixture.owner.lock().unwrap();
-                let delay = fixture.transition_delay_ms.load(Ordering::Relaxed)
+                let delay = if fixture.desktop.load(Ordering::Relaxed) && desktop_condition("slow")
+                {
+                    850
+                } else {
+                    0
+                } + fixture.transition_delay_ms.load(Ordering::Relaxed)
                     + if body["action"] == "start" {
                         fixture.initial_start_delay_ms.swap(0, Ordering::Relaxed)
                     } else {
@@ -1848,6 +1861,9 @@ async fn request(
             }
             ("PUT", path) if path.starts_with("/clip/v2/resource/light/") => {
                 if fixture.refuse_restore.load(Ordering::Relaxed)
+                    || (fixture.desktop.load(Ordering::Relaxed)
+                        && desktop_condition("fail")
+                        && path.ends_with(LAMPS[0]))
                     || (path.ends_with(LAMPS[0]) && fixture.refuse_first.load(Ordering::Relaxed))
                 {
                     json!({"errors":[{"description":"fixture restore failure"}],"data":[]})
@@ -1932,7 +1948,9 @@ async fn dtls_fixture(
                 while let Ok(Ok(size)) =
                     timeout(Duration::from_secs(2), connection.recv(&mut packet)).await
                 {
-                    if fixture.drop_dtls.swap(false, Ordering::Relaxed) {
+                    if fixture.drop_dtls.swap(false, Ordering::Relaxed)
+                        || (fixture.desktop.load(Ordering::Relaxed) && desktop_condition("offline"))
+                    {
                         break;
                     }
                     if size >= 52 {
@@ -1940,12 +1958,13 @@ async fn dtls_fixture(
                             && std::env::var_os("HUEBEAT_WIRE_TRACE").is_some()
                         {
                             println!(
-                                "wire {} {}",
+                                "wire {} {} {:?}",
                                 std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
                                     .unwrap()
                                     .as_millis(),
-                                dark(&packet[..size])
+                                dark(&packet[..size]),
+                                &packet[52..size]
                             );
                         }
                         let mut frames = frames.lock().unwrap();
@@ -2025,7 +2044,10 @@ async fn desktop_loopback_bridge() {
     for _ in 0..900 {
         sleep(Duration::from_secs(1)).await;
         let stops = clip.stops.load(Ordering::Relaxed);
-        if stops >= 3 && clip.restored.lock().unwrap().len() == 3 {
+        if stops >= 3
+            && (std::env::var_os("HUEBEAT_SETUP_MOCK").is_none() || desktop_condition("done"))
+            && clip.restored.lock().unwrap().len() == 3
+        {
             assert!(!frames.lock().unwrap().is_empty());
             sleep(Duration::from_secs(5)).await;
             println!(
@@ -2226,4 +2248,9 @@ async fn trial_stop_timeout_and_restart() {
         assert_eq!(f.clip.restored.lock().unwrap().len(), 3);
         f.clip.restored.lock().unwrap().clear();
     }
+}
+
+fn desktop_condition(name: &str) -> bool {
+    std::env::var_os("HUEBEAT_SETUP_MOCK")
+        .is_some_and(|dir| PathBuf::from(dir).join(name).is_file())
 }

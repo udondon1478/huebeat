@@ -52,7 +52,7 @@ pub fn start(stage: &Stage, input: Input) -> tokio::sync::watch::Receiver<(Heard
         let selection = input_selection(input);
         #[cfg(windows)]
         let _priority = listen::AudioThread::register().ok();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "isolated-desktop"))]
         let mut injected = false;
         while !tx.is_closed() {
             let Ok(slot) = slots.clone().try_acquire_owned() else {
@@ -65,7 +65,7 @@ pub fn start(stage: &Stage, input: Input) -> tokio::sync::watch::Receiver<(Heard
                 &selection,
                 &crate::settings::defaults().settings.analyzer,
             );
-            #[cfg(test)]
+            #[cfg(any(test, feature = "isolated-desktop"))]
             let source: Box<dyn core_types::AudioSource> =
                 if matches!(selection, core_types::InputSelection::Synthetic { .. }) {
                     Box::new(super::signals::Signal::new(std::mem::replace(
@@ -92,6 +92,12 @@ pub fn start(stage: &Stage, input: Input) -> tokio::sync::watch::Receiver<(Heard
                     break;
                 }
                 let data = capture.read(now);
+                if matches!(selection, core_types::InputSelection::Loopback { .. })
+                    && now.saturating_sub(last_data) >= 5000
+                {
+                    // A suspended endpoint can remain pending forever. Reopen quietly.
+                    break;
+                }
                 if !matches!(data, AudioRead::Pending) {
                     last_data = now;
                 }
@@ -138,9 +144,12 @@ pub fn start(stage: &Stage, input: Input) -> tokio::sync::watch::Receiver<(Heard
                     }
                 }
             }
+            let capture_failed = capture.stopped(clock.now_ms());
             drop(capture);
             if !tx.is_closed() {
-                tx.send_replace((quiet(clock.now_ms()), true, false));
+                let lost = !matches!(selection, core_types::InputSelection::Loopback { .. })
+                    || capture_failed;
+                tx.send_replace((quiet(clock.now_ms()), lost, false));
                 std::thread::sleep(Duration::from_secs(1));
             }
         }

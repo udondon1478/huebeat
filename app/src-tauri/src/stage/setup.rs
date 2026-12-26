@@ -25,7 +25,13 @@ impl Stage {
         if super::fixture::enabled() {
             return super::fixture::meters(stage);
         }
-        std::thread::spawn(move || {
+        let epoch = self.inner.lock().unwrap().epoch;
+        std::thread::spawn(move || loop {
+            if stage.inner.lock().unwrap().epoch != epoch {
+                return;
+            }
+            let opened = std::time::Instant::now();
+            let mut scan = opened;
             let probes = monitor_all().unwrap_or_default();
             let mut devices = Vec::new();
             let mut rows = Vec::new();
@@ -55,14 +61,36 @@ impl Stage {
                     });
                 }
             }
-            stage.inner.lock().unwrap().view.setup.devices = devices;
-            let mut last = stage.clock.now_ms();
+            {
+                let mut s = stage.inner.lock().unwrap();
+                if s.epoch != epoch {
+                    return;
+                }
+                s.view.setup.devices = devices;
+                s.view.setup.signal_ms = 0;
+                s.view.setup.measuring_ms = None;
+                s.view.setup.meters.clear();
+            }
+
             let mut noise = Vec::new();
             loop {
                 std::thread::sleep(Duration::from_millis(50));
+                if scan.elapsed() >= Duration::from_secs(2) {
+                    let devices = audio_capture::list_devices();
+                    if devices.iter().map(|d| (&d.id, d.channels)).ne(probes
+                        .iter()
+                        .filter(|p| p.device.channels > 0)
+                        .map(|p| (&p.device.id, p.device.channels)))
+                        || probes.iter().any(|p| p.read().is_err())
+                            && opened.elapsed() >= Duration::from_secs(8)
+                    {
+                        break;
+                    }
+                    scan = std::time::Instant::now();
+                }
                 let mut s = stage.inner.lock().unwrap();
-                if !matches!(s.view.screen, "setup-sound" | "setup-nosound") {
-                    break;
+                if s.epoch != epoch || !matches!(s.view.screen, "setup-sound" | "setup-nosound") {
+                    return;
                 }
                 let now = stage.clock.now_ms();
                 let readings = probes.iter().map(|p| p.read().ok()).collect::<Vec<_>>();
@@ -73,46 +101,11 @@ impl Stage {
                             .as_ref()
                             .and_then(|m| m.get(range.clone()))
                             .and_then(|pair| pair.iter().map(|x| x.rms_dbfs).reduce(f32::max))
+                            .map(|db| if probes[*index].fresh() { db } else { -120. })
                             .unwrap_or(-150.)
                     })
                     .collect();
-                let selected = s
-                    .view
-                    .setup
-                    .devices
-                    .iter()
-                    .position(|d| input_for(d).as_ref() == Some(&s.prefs.input));
-                let db = selected
-                    .and_then(|k| meters.get(k))
-                    .copied()
-                    .unwrap_or(-150.);
-                s.view.screen = if meters.iter().any(|db| *db > -60.) {
-                    "setup-sound"
-                } else {
-                    "setup-nosound"
-                };
-                let dt = now.saturating_sub(last).min(100);
-                last = now;
-                let setup = &mut s.view.setup;
-                setup.meters = meters;
-                setup.signal_ms = if db > -60. { setup.signal_ms + dt } else { 0 };
-                if let Some(t) = setup.measuring_ms {
-                    if db < -120. {
-                        setup.measuring_ms = None;
-                        noise.clear();
-                    } else {
-                        noise.push(db);
-                        setup.measuring_ms = Some(t + dt);
-                        if t + dt >= 5000 {
-                            noise.sort_by(f32::total_cmp);
-                            setup.measuring_ms = None;
-                            s.prefs.noise_floor_db = Some(noise[noise.len() / 2]);
-                            noise.clear();
-                        }
-                    }
-                } else {
-                    noise.clear()
-                }
+                s.observe(now, meters, |k| probes[rows[k].0].fresh(), &mut noise);
             }
         });
     }
@@ -120,6 +113,20 @@ impl Stage {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
+    Find,
+    Pair(String),
+    Registered(String),
+    Areas,
+    Lamps,
+    Area(usize),
+    Dark,
+    RetryLamp,
+    Omit(String),
+    Place { id: String, x: f32 },
+    Done,
+    AllowStrobe(bool),
+    Restore,
+    Close,
     Sound,
     Bright,
     Select(usize),
@@ -148,9 +155,137 @@ pub async fn stage_action(
     action: Action,
 ) -> Result<AppView, ()> {
     match action {
+        Action::Close => {
+            use tauri::Manager;
+            app.get_webview_window("main")
+                .ok_or(())?
+                .close()
+                .map_err(|_| ())?;
+        }
+        Action::Restore => {
+            {
+                let mut s = stage.inner.lock().unwrap();
+                if s.active.is_some()
+                    || s.view.screen != "endfail"
+                    || !stage.session.reserve_performance()
+                {
+                    return Err(());
+                }
+                s.page("ending");
+            }
+            if let Ok(Some(old)) = stage.hue.pending() {
+                let _ = stage
+                    .hue
+                    .retry(&old, &stage.op(&Cancellation::default(), 10000))
+                    .await;
+            }
+            let pending = stage.hue.pending();
+            stage.session.release_performance(pending.clone());
+            let mut s = stage.inner.lock().unwrap();
+            s.view.restored = matches!(pending, Ok(None));
+            s.view.failed_lamps = pending.ok().flatten().map_or_else(Vec::new, |r| r.pending);
+            s.view.pending = s.view.failed_lamps.len();
+            s.view.screen = if s.view.restored { "ended" } else { "endfail" };
+        }
+        Action::Find | Action::Lamps | Action::Done | Action::Sound | Action::Bright => {
+            stage.stop().await;
+            if stage.active() || matches!(stage.view().screen, "error" | "ending" | "endfail") {
+                return Err(());
+            }
+            match action {
+                Action::Find => stage.find(),
+                Action::Lamps => stage.areas(true),
+                Action::Sound => {
+                    {
+                        let mut s = stage.inner.lock().unwrap();
+                        s.page("setup-sound");
+                        s.view.setup.signal_ms = 0;
+                        s.view.setup.measuring_ms = None;
+                        s.view.play = None;
+                    }
+                    stage.monitor()
+                }
+                Action::Bright => {
+                    if !stage.preview(false) {
+                        return Err(());
+                    }
+                }
+                _ => stage.continue_setup(),
+            }
+        }
+        Action::Pair(ip) => stage.pair(ip)?,
+        Action::Registered(id) => stage.registered(id)?,
+        Action::Areas
+            if matches!(
+                stage.view().screen,
+                "setup-noarea" | "setup-pressed" | "setup-areas"
+            ) =>
+        {
+            stage.areas(false)
+        }
+        Action::Area(i) => stage.choose_area(i, true)?,
+        Action::Dark | Action::RetryLamp | Action::Omit(_) | Action::Place { .. } => {
+            let finished = {
+                let mut s = stage.inner.lock().unwrap();
+                let id = s.view.setup.identifying.clone().ok_or(())?;
+                if !s.preview || s.active.is_none() {
+                    return Err(());
+                }
+                match action {
+                    Action::Dark if s.view.screen == "setup-lamps" => {
+                        s.frame.cancel();
+                        s.page("setup-dark");
+                        s.emitting = None;
+                        false
+                    }
+                    Action::RetryLamp if s.view.screen == "setup-dark" => {
+                        s.page("setup-lamps");
+                        s.emitting = None;
+                        false
+                    }
+                    Action::Omit(lamp)
+                        if lamp == id
+                            && s.view.screen == "setup-dark"
+                            && s.prefs.setup.omitted.len() + 1 < s.view.setup.lamps.len() =>
+                    {
+                        s.prefs.setup.omitted.push(id);
+                        s.next_lamp()
+                    }
+                    Action::Place { id: lamp, x }
+                        if id == lamp
+                            && (-1.0..=1.).contains(&x)
+                            && !s.prefs.blackout
+                            && s.view.screen == "setup-lamps"
+                            && s.emitting.as_ref() == Some(&id)
+                            && s.view.play.as_ref().is_some_and(|v| v.streaming) =>
+                    {
+                        s.prefs.setup.positions.insert(id, x);
+                        s.next_lamp()
+                    }
+                    _ => return Err(()),
+                }
+            };
+            let _ = stage.persist();
+            if finished {
+                stage.stop().await;
+                if stage.view().restored {
+                    stage.continue_setup();
+                }
+            }
+        }
+        Action::AllowStrobe(allowed) => {
+            {
+                let mut s = stage.inner.lock().unwrap();
+                if s.view.screen != "setup-done" || s.prefs.low {
+                    return Err(());
+                }
+                s.prefs.setup.strobe_allowed = allowed;
+            }
+            stage.persist()?;
+        }
         Action::End => stage.stop().await,
         Action::EnableShortcut => {
-            if stage.view().screen != "setup-bright" {
+            if cfg!(feature = "isolated-desktop") || stage.view().screen != "setup-bright" {
                 return Err(());
             }
             let mut store = store.lock().unwrap();
@@ -181,18 +316,6 @@ pub async fn stage_action(
             }
             crate::platform::update_hotkey(&app, &keyboard);
         }
-        Action::Bright => {
-            {
-                let mut s = stage.inner.lock().unwrap();
-                if s.active.is_some() || s.invalid || s.view.screen != "ended" {
-                    return Err(());
-                }
-                s.prefs.confirmed = false;
-            }
-            if !stage.start() {
-                return Err(());
-            }
-        }
         Action::Black => stage.black(false),
         Action::Records => {
             let dir = stage.dir.join("performances");
@@ -203,13 +326,12 @@ pub async fn stage_action(
                 .spawn()
                 .map_err(|_| ())?;
         }
-        Action::Legacy | Action::Sound => {
+        Action::Legacy => {
             stage.stop().await;
             if stage.active() {
                 return Err(());
             }
-            let sound = matches!(action, Action::Sound);
-            if !sound && stage.view().blackout {
+            if stage.view().blackout {
                 let _ = stage.session.blackout(BlackoutArgs {
                     enabled: true,
                     session_id: None,
@@ -217,83 +339,98 @@ pub async fn stage_action(
             }
             {
                 let mut s = stage.inner.lock().unwrap();
-                s.view.screen = if sound { "setup-sound" } else { "legacy" };
+                s.page("legacy");
                 s.view.setup.signal_ms = 0;
                 s.view.play = None;
             }
-            if sound {
-                stage.monitor()
-            }
         }
         Action::Start => {
-            if stage.view().screen != "ended" || !stage.start() {
+            if !matches!(stage.view().screen, "ended" | "setup-done") || !stage.start() {
                 return Err(());
             }
         }
         _ => {
-            let mut s = stage.inner.lock().unwrap();
-            if s.invalid {
-                return Err(());
-            }
-            let sound = matches!(s.view.screen, "setup-sound" | "setup-nosound");
-            let bright = s.view.screen == "setup-bright";
-            let mut save = false;
-            match action {
-                Action::Select(i) if sound => {
-                    let device = s.view.setup.devices.get(i).ok_or(())?;
-                    s.prefs.input = input_for(device).ok_or(())?;
-                    s.prefs.noise_floor_db = None;
-                    s.view.setup.signal_ms = 0;
-                    s.view.setup.measuring_ms = None;
-                }
-                Action::Noise if sound && s.view.setup.measuring_ms.is_none() => {
-                    s.view.setup.measuring_ms = Some(0)
-                }
-                Action::AcceptInput
-                    if sound
-                        && s.view.setup.signal_ms >= 3000
-                        && s.view.setup.measuring_ms.is_none() =>
-                {
-                    s.prefs.confirmed = false;
-                    save = true;
-                }
-                Action::Cap(v) if bright && (10..=100).contains(&v) => s.prefs.cap = v,
-                Action::Low(v) if bright => s.prefs.low = v,
-                Action::Ahead(v) if v <= 500 => {
-                    s.prefs.ahead_ms = v;
-                    save = true
-                }
-                Action::Confirm
-                    if bright
-                        && !s.prefs.blackout
-                        && s.view.play.as_ref().is_some_and(|v| v.streaming) =>
-                {
-                    s.prefs.confirmed = true;
-                    save = true;
-                }
-                _ => return Err(()),
-            }
-            if save {
-                drop(s);
-                if stage.persist().is_err() {
-                    stage.inner.lock().unwrap().prefs.confirmed = false;
+            let save = {
+                let mut s = stage.inner.lock().unwrap();
+                if s.invalid {
                     return Err(());
                 }
-                let mut s = stage.inner.lock().unwrap();
-                if matches!(action, Action::Confirm) && s.view.screen == "setup-bright" {
-                    s.view.screen = "play";
-                }
-                if matches!(action, Action::AcceptInput) {
-                    s.view.screen = if s.prefs.ready() {
-                        "setup-bright"
-                    } else {
-                        "legacy"
-                    };
-                    let start = s.prefs.ready();
-                    drop(s);
-                    if start {
-                        stage.start();
+                let sound = matches!(s.view.screen, "setup-sound" | "setup-nosound");
+                let bright = s.view.screen == "setup-bright";
+                let mut save = false;
+                match action {
+                    Action::Select(i) if sound => {
+                        let device = s.view.setup.devices.get(i).ok_or(())?;
+                        let label = device.label.clone();
+                        s.prefs.input = input_for(device).ok_or(())?;
+                        s.prefs.setup.input_label = label;
+                        s.prefs.setup.audio = false;
+                        s.prefs.setup.native = true;
+                        s.prefs.noise_floor_db = None;
+                        s.view.setup.signal_ms = 0;
+                        s.view.setup.measuring_ms = None;
                     }
+                    Action::Noise
+                        if sound
+                            && s.view.setup.measuring_ms.is_none()
+                            && s.view
+                                .setup
+                                .devices
+                                .iter()
+                                .any(|d| input_for(d).as_ref() == Some(&s.prefs.input)) =>
+                    {
+                        s.view.setup.measuring_ms = Some(0)
+                    }
+                    Action::AcceptInput
+                        if sound
+                            && stage.clock.now_ms().saturating_sub(s.last_meter) <= 250
+                            && s.view.setup.signal_ms >= 3000
+                            && s.view.setup.measuring_ms.is_none() =>
+                    {
+                        s.prefs.setup.audio = true;
+                        s.prefs.setup.native = true;
+                        #[cfg(feature = "isolated-desktop")]
+                        if super::fixture::enabled() {
+                            s.prefs.input = Input::Synthetic {
+                                fixture: "click".into(),
+                            };
+                        }
+                        save = true;
+                    }
+                    Action::Cap(v) if bright && (10..=100).contains(&v) => s.prefs.cap = v,
+                    Action::Low(v) if bright => {
+                        s.prefs.low = v;
+                        if v {
+                            s.prefs.setup.strobe_allowed = false;
+                        }
+                    }
+                    Action::Ahead(v) if v <= 500 => {
+                        s.prefs.ahead_ms = v;
+                        save = true
+                    }
+                    Action::Confirm
+                        if bright
+                            && s.prefs.ready()
+                            && s.shown_cap == Some(s.prefs.cap)
+                            && !s.prefs.blackout
+                            && s.view.play.as_ref().is_some_and(|v| v.streaming) =>
+                    {
+                        s.prefs.confirmed = true;
+                        save = true;
+                    }
+                    _ => return Err(()),
+                }
+                save
+            };
+            if save {
+                let _ = stage.persist();
+                if matches!(action, Action::Confirm) {
+                    stage.stop().await;
+                }
+                if matches!(action, Action::AcceptInput)
+                    || (matches!(action, Action::Confirm) && stage.view().restored)
+                {
+                    stage.continue_setup();
                 }
             }
         }
@@ -324,5 +461,85 @@ fn selected_meter_is_the_captured_channel_pair() {
                 channels: Some([indices[0], *indices.last().unwrap()])
             }
         );
+    }
+}
+
+impl State {
+    pub(super) fn observe(
+        &mut self,
+        now: u64,
+        meters: Vec<f32>,
+        fresh: impl FnOnce(usize) -> bool,
+        noise: &mut Vec<f32>,
+    ) {
+        let selected = self
+            .view
+            .setup
+            .devices
+            .iter()
+            .position(|d| input_for(d).as_ref() == Some(&self.prefs.input));
+        let mut db = selected
+            .and_then(|k| meters.get(k))
+            .copied()
+            .unwrap_or(-150.);
+        let fresh = selected.is_some_and(fresh) && now.saturating_sub(self.last_meter) <= 250;
+        if !fresh {
+            db = -120.;
+        }
+        let dt = now.saturating_sub(self.last_meter).min(100);
+        self.last_meter = now;
+        self.view.screen = if meters.iter().any(|db| *db > -60.) {
+            "setup-sound"
+        } else {
+            "setup-nosound"
+        };
+
+        let setup = &mut self.view.setup;
+        setup.meters = meters;
+        setup.signal_ms = if db > -60. { setup.signal_ms + dt } else { 0 };
+        if let Some(t) = setup.measuring_ms {
+            if t == 0 {
+                noise.clear();
+            }
+            if db < -120. || !fresh {
+                setup.measuring_ms = None;
+                noise.clear();
+            } else {
+                noise.push(db);
+                setup.measuring_ms = Some(t + dt);
+                if t + dt >= 5000 {
+                    noise.sort_by(f32::total_cmp);
+                    setup.measuring_ms = None;
+                    self.prefs.noise_floor_db = Some(noise[noise.len() / 2]);
+                    noise.clear();
+                }
+            }
+        } else {
+            noise.clear()
+        }
+    }
+
+    pub(super) fn next_lamp(&mut self) -> bool {
+        self.frame.cancel();
+        self.emitting = None;
+        self.view.setup.identifying = self
+            .view
+            .setup
+            .lamps
+            .iter()
+            .find(|l| {
+                !self.prefs.setup.positions.contains_key(&l.id)
+                    && !self.prefs.setup.omitted.contains(&l.id)
+            })
+            .map(|l| l.id.clone());
+        let done = self.view.setup.identifying.is_none() && !self.prefs.setup.positions.is_empty();
+        if done {
+            if let Some(c) = &self.active {
+                c.cancel();
+            }
+        }
+        self.prefs.setup.lamps = done;
+        self.view.screen = if done { "ending" } else { "setup-lamps" };
+        done
     }
 }
