@@ -16,6 +16,11 @@ impl Stage {
         let c = Cancellation::default();
         s.active = Some(c.clone());
         s.view.restored = false;
+        s.view.blackout_at_start = s.prefs.blackout;
+        s.view.failed_lamps.clear();
+        s.trouble.waiting = None;
+        s.trouble.excluded = 0;
+        s.trouble.bridge = None;
         s.view.play = None;
         s.view.screen = if s.prefs.confirmed {
             "play"
@@ -24,18 +29,27 @@ impl Stage {
         };
         let stage = self.clone();
         let p = s.prefs.clone();
-        tauri::async_runtime::spawn(async move {
+        let _task = tauri::async_runtime::spawn(async move {
             stage.perform(p, c).await;
             let pending = stage.hue.pending();
             stage.session.release_performance(pending.clone());
             let mut s = stage.inner.lock().unwrap();
             s.view.restored = matches!(pending, Ok(None));
             s.view.screen = "ended";
-            s.view.pending = pending.ok().flatten().map_or(0, |r| r.pending.len());
+            s.view.failed_lamps = pending.ok().flatten().map_or_else(Vec::new, |r| r.pending);
+            s.view.pending = s.view.failed_lamps.len();
+            s.trouble.lost = false;
+            s.trouble.model = false;
+            s.trouble.waiting = None;
+            s.trouble.excluded = 0;
             s.trouble.bridge =
                 (!s.view.restored).then_some("戻せなかった灯があります。次回も復元を試みます");
             s.active = None;
         });
+        #[cfg(test)]
+        {
+            s.task = Some(_task);
+        }
         true
     }
     pub(super) fn op(&self, c: &Cancellation, ms: u64) -> Operation {
@@ -127,10 +141,15 @@ impl Stage {
     ) -> bool {
         let start = self.clock.now_ms();
         let mut n = 0;
+        let mut busy = false;
         while !c.is_cancelled() {
             {
                 let mut s = self.inner.lock().unwrap();
-                s.trouble.bridge = Some("照明に届きません。つなぎ直しています");
+                s.trouble.bridge = Some(if busy {
+                    "ほかのアプリが配信中です。空くのを待っています"
+                } else {
+                    "照明に届きません。つなぎ直しています"
+                });
                 if let Some(v) = &mut s.view.play {
                     v.streaming = false;
                     v.reconnect_ms = Some(self.clock.now_ms() - start);
@@ -141,6 +160,7 @@ impl Stage {
             if c.is_cancelled() {
                 return false;
             }
+            busy = false;
             match sink.recover(target, &self.op(c, 10000)).await {
                 Ok(OutputRecovery::SameTarget) => {
                     self.inner.lock().unwrap().trouble.bridge = None;
@@ -148,8 +168,7 @@ impl Stage {
                 }
                 Ok(OutputRecovery::TargetChanged) => return false,
                 Ok(OutputRecovery::Occupied) => {
-                    self.inner.lock().unwrap().trouble.bridge =
-                        Some("ほかのアプリが配信中です。空くのを待っています");
+                    busy = true;
                 }
                 _ => {}
             }

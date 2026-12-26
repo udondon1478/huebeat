@@ -479,6 +479,26 @@ pub(crate) fn resource_id(id: &str) -> Result<&str> {
 }
 
 impl HueClient {
+    /// Validate the channel map again at checkpoint time. Lamps excluded from
+    /// this performance already have a durable snapshot from an earlier lease.
+    pub async fn snapshot_selected(
+        &self,
+        area: &str,
+        selected: &[(String, Vec<u8>)],
+    ) -> Result<Vec<LampSnapshot>> {
+        let participants = self.participants(area).await?;
+        selected
+            .iter()
+            .map(|(id, channels)| {
+                let (lamp, value) = participants.get(id).ok_or_else(malformed_membership)?;
+                if &lamp.channels != channels {
+                    return Err(malformed_membership());
+                }
+                snapshot_light(id.clone(), value)
+            })
+            .collect()
+    }
+
     async fn area(&self, id: &str) -> Result<Option<Value>> {
         resource_id(id)?;
         let body = self.get("resource/entertainment_configuration").await?;

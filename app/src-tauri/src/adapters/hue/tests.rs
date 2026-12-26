@@ -22,13 +22,16 @@ const AREA: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 
 impl Fixture {
     async fn performance(&self) -> Arc<crate::stage::Stage> {
+        self.with_signal("pulse").await
+    }
+    async fn with_signal(&self, signal: &str) -> Arc<crate::stage::Stage> {
         let mut old = crate::settings::defaults().settings;
         old.target = Some(Target::Hue {
             bridge_id: self.register_legacy().await,
             area_id: AREA.into(),
         });
         old.input = Input::Synthetic {
-            fixture: "click".into(),
+            fixture: signal.into(),
         };
         let model = std::env::var_os("HUEBEAT_MODEL")
             .map(PathBuf::from)

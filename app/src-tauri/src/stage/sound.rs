@@ -2,6 +2,18 @@ use super::*;
 use crate::session::{input::Capture, input_selection};
 use core_types::{AudioRead, BeatGrid, BeatSource, Heard};
 use listen::{Final0, Listener, Neural};
+// A gap needs a fresh tracker, not another 80 MB model load. Only the
+// background inference threads ever wait for this mutex.
+#[derive(Clone)]
+struct SharedModel(Arc<Mutex<Final0>>);
+impl listen::Model for SharedModel {
+    fn predict(&mut self, mel: &[f32]) -> Result<listen::Output, listen::Error> {
+        self.0
+            .lock()
+            .map_err(|_| "inference worker stopped")?
+            .predict(mel)
+    }
+}
 struct Beats(Option<Neural>);
 impl BeatSource for Beats {
     fn push(&mut self, x: &[f32], t: f64) {
@@ -29,6 +41,13 @@ pub fn start(stage: &Stage, input: Input) -> tokio::sync::watch::Receiver<(Heard
     let model = stage.model.clone();
     let (tx, rx) = tokio::sync::watch::channel((quiet(clock.now_ms()), false, false));
     std::thread::spawn(move || {
+        let model = if model.is_absolute() && model.join("onnxruntime.dll").is_file() {
+            Final0::load(&model)
+                .ok()
+                .map(|m| SharedModel(Arc::new(Mutex::new(m))))
+        } else {
+            None
+        };
         let selection = input_selection(input);
         while !tx.is_closed() {
             let source = crate::adapters::audio::source(
@@ -36,6 +55,13 @@ pub fn start(stage: &Stage, input: Input) -> tokio::sync::watch::Receiver<(Heard
                 &selection,
                 &crate::settings::defaults().settings.analyzer,
             );
+            #[cfg(test)]
+            let source: Box<dyn core_types::AudioSource> =
+                if matches!(selection, core_types::InputSelection::Synthetic { .. }) {
+                    Box::<super::signals::Signal>::default()
+                } else {
+                    source
+                };
             let (mut capture, opened) = Capture::launch(source, selection.clone(), clock.clone());
             if !matches!(opened.blocking_recv(), Ok(Ok(()))) {
                 tx.send_replace((quiet(clock.now_ms()), true, false));
@@ -50,11 +76,7 @@ pub fn start(stage: &Stage, input: Input) -> tokio::sync::watch::Receiver<(Heard
                 match capture.read(now) {
                     AudioRead::Block(b) => {
                         if next != Some((b.first_sample, b.sample_rate, b.channels)) {
-                            let neural = if model.join("onnxruntime.dll").is_file() {
-                                Final0::load(&model).ok().and_then(|m| Neural::live(m).ok())
-                            } else {
-                                None
-                            };
+                            let neural = model.clone().and_then(|m| Neural::live(m).ok());
                             missing = neural.is_none();
                             listener = Listener::new(
                                 b.sample_rate,

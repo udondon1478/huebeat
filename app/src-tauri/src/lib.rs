@@ -67,14 +67,22 @@ pub fn run() {
             if let Some(fault) = store.load_fault() {
                 session.report_fault(fault);
             }
-            let keyboard = store.state().settings.keyboard;
+            let old = store.state().settings;
+            #[cfg(feature = "isolated-desktop")]
+            let old = if stage::fixture::enabled() {
+                tauri::async_runtime::block_on(stage::fixture::connect(&hue))
+                    .map_err(|_| std::io::Error::other("Loopback fixture unavailable"))?
+            } else {
+                old
+            };
+            let keyboard = old.keyboard.clone();
             let stage = stage::Stage::new(
                 clock,
                 hue.clone(),
                 config_dir,
                 app.path().resource_dir()?.join("listen-model"),
                 session.clone(),
-                &store.state().settings,
+                &old,
             );
             app.manage(platform::Controls::new(session.clone(), stage.clone()));
             app.manage(stage.clone());

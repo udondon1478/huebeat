@@ -142,7 +142,15 @@ impl HueSink {
             lease,
             lamps: lamps.clone(),
         });
-        let transition = ConfirmTransition::new(&connected.clip, &connected.owner);
+        let mut transition = ConfirmTransition::new(&connected.clip, &connected.owner);
+        if self.stage {
+            transition.selected = Some(
+                selected
+                    .iter()
+                    .map(|lamp| (lamp.id.clone(), lamp.channels.clone()))
+                    .collect(),
+            );
+        }
         connected
             .lease
             .start_preserving_pending(&transition, |journal| {

@@ -1,6 +1,121 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_after_crash_and_input_reopen() {
+    let f = Fixture::new().await;
+    let stage = f.with_signal("unplug").await;
+    f.frame_after(0, Some(false)).await;
+    wait(|| stage.view().play.filter(|p| p.signal)).await;
+    println!("input signal");
+    wait(|| stage.view().trouble.filter(|s| s.contains("外れています"))).await;
+    println!("input lost");
+    wait(|| stage.view().play.filter(|p| p.signal)).await;
+    println!("input recovered");
+    stage.black(true);
+    let target = stage.view().setup.target;
+    let before = f.service.read_journal().unwrap().unwrap();
+    assert_eq!(before.pending.len(), 3);
+    stage.crash();
+    wait(|| f.service.lease_lock().ok()).await;
+    println!("crash released lock");
+    assert_eq!(f.clip.stops.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        f.service.read_journal().unwrap().unwrap().pending,
+        before.pending
+    );
+    let mut old = crate::settings::defaults().settings;
+    old.target = target;
+    let next = crate::stage::Stage::new(
+        f.clock.clone(),
+        f.service.clone(),
+        f.dir.clone(),
+        PathBuf::new(),
+        f.session(),
+        &old,
+    );
+    assert!(next.view().blackout);
+    assert!(next.start());
+    wait(|| next.view().play.filter(|p| p.streaming)).await;
+    assert!(dark(&f.frame_after(f.clock.now_ms() + 1, None).await.1));
+    assert_eq!(f.clip.restored.lock().unwrap().len(), 3);
+    next.stop().await;
+    assert!(next.view().restored);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "five minutes of silence"]
+async fn silent_then_signal() {
+    let f = Fixture::new().await;
+    let stage = f.with_signal("silence").await;
+    let (first, _) = f.frame_after(0, Some(false)).await;
+    assert!(first < 10000);
+    sleep(Duration::from_secs(299)).await;
+    assert_eq!(stage.view().play.unwrap().flow, "待つ");
+    let active = wait(|| {
+        stage
+            .view()
+            .play
+            .filter(|p| p.signal && !matches!(p.flow, "待つ" | "しずか"))
+    })
+    .await;
+    println!("first={first} active={} flow={}", active.at_ms, active.flow);
+    assert!(active.at_ms - first <= 304000);
+    stage.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "real time low signal"]
+async fn weak_signal() {
+    let f = Fixture::new().await;
+    let stage = f.with_signal("weak").await;
+    f.frame_after(0, Some(false)).await;
+    wait(|| stage.view().play.filter(|p| p.signal && p.flow == "待つ")).await;
+    let waiting = f.clock.now_ms();
+    sleep(Duration::from_secs(29)).await;
+    println!(
+        "before 30s: {:?} {:?}",
+        stage.view().trouble,
+        stage.view().play.map(|v| (v.signal, v.flow))
+    );
+    assert_ne!(stage.view().trouble, Some("音が小さすぎます"));
+    let start = f.clock.now_ms();
+    wait(|| stage.view().trouble.filter(|s| *s == "音が小さすぎます")).await;
+    println!(
+        "weak signal warning after {} ms",
+        f.clock.now_ms() - waiting
+    );
+    assert!(f.clock.now_ms() - waiting >= 29950);
+    assert!(f.clock.now_ms() - start < 6000);
+    stage.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn corrupt_journal_never_starts() {
+    let f = Fixture::new().await;
+    let mut old = crate::settings::defaults().settings;
+    old.target = Some(Target::Hue {
+        bridge_id: f.register_legacy().await,
+        area_id: AREA.into(),
+    });
+    old.input = Input::Synthetic {
+        fixture: "click".into(),
+    };
+    fs::write(f.service.journal_path(), b"{").unwrap();
+    let stage = crate::stage::Stage::new(
+        f.clock.clone(),
+        f.service.clone(),
+        f.dir.clone(),
+        PathBuf::new(),
+        f.session(),
+        &old,
+    );
+    assert!(!stage.start());
+    assert!(stage.view().trouble.unwrap().contains("復元記録"));
+    assert_eq!(f.clip.starts.load(Ordering::Relaxed), 0);
+    assert_eq!(fs::read(f.service.journal_path()).unwrap(), b"{");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stop_restore_exclude_rejoin_and_preserve_blackout() {
     let f = Fixture::new().await;
     let stage = f.performance().await;

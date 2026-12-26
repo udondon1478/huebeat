@@ -9,9 +9,17 @@ pub struct AppView {
     pub pending: usize,
     pub restored: bool,
     pub blackout: bool,
+    pub failed_lamps: Vec<RestorePendingItem>,
+    pub blackout_at_start: bool,
+    pub shortcut_enabled: bool,
 }
 #[derive(Default, Clone, Serialize)]
 pub struct SetupView {
+    pub complete: [bool; 4],
+    pub discoveries: Vec<Discovery>,
+    pub selected_bridge: Option<Bridge>,
+    pub trust: Option<Trust>,
+    pub problem: Option<BridgeProblem>,
     pub devices: Vec<Device>,
     pub meters: Vec<f32>,
     pub input: Option<Input>,
@@ -33,8 +41,37 @@ pub struct SetupView {
     pub confirmed: bool,
     pub strobe_allowed: bool,
 }
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+pub enum BridgeProblem {
+    Unreachable,
+    ButtonNotPressed,
+    KeyRejected,
+    CertificateChanged,
+    Unsupported(u16),
+    NoArea,
+    AreaGone,
+    LampUnmapped,
+    AreaBusy,
+    StreamFailed(String),
+}
+#[derive(Clone, Serialize)]
+pub struct SentLight {
+    pub at_ms: u64,
+    pub rgb: Vec<[f64; 3]>,
+}
 #[derive(Default, Clone, Serialize)]
 pub struct PlayView {
+    pub history: Vec<SentLight>,
+    pub night: Vec<SentLight>,
+    pub hand: bool,
+    pub strobe_held: bool,
+    pub strobe_cooldown_ms: u64,
+    pub connected_since_ms: Option<u64>,
+    pub started_ms: u64,
+    pub confidence: f32,
+    pub anchor_ms: Option<f64>,
     pub flow: &'static str,
     pub look: String,
     pub palette: String,

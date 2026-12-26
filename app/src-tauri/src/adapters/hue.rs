@@ -28,6 +28,7 @@ pub use sink::HueSink;
 mod tests;
 
 struct ConfirmTransition<'a> {
+    selected: Option<Vec<(String, Vec<u8>)>>,
     client: &'a HueClient,
     owner: &'a str,
     pending: Mutex<Option<(bool, tokio::time::Instant)>>,
@@ -36,6 +37,7 @@ struct ConfirmTransition<'a> {
 impl<'a> ConfirmTransition<'a> {
     fn new(client: &'a HueClient, owner: &'a str) -> Self {
         Self {
+            selected: None,
             client,
             owner,
             pending: Mutex::new(None),
@@ -92,6 +94,9 @@ impl ClipControl for ConfirmTransition<'_> {
     }
 
     async fn snapshot(&self, area: &str) -> hue_client::Result<Vec<hue_client::LampSnapshot>> {
+        if let Some(lamps) = &self.selected {
+            return self.client.snapshot_selected(area, lamps).await;
+        }
         self.client.snapshot(area).await
     }
 

@@ -4,6 +4,10 @@ use audio_capture::{monitor_all, DeviceKind as Kind};
 impl Stage {
     pub fn monitor(self: &Arc<Self>) {
         let stage = self.clone();
+        #[cfg(feature = "isolated-desktop")]
+        if super::fixture::enabled() {
+            return super::fixture::meters(stage);
+        }
         std::thread::spawn(move || {
             let probes = monitor_all().unwrap_or_default();
             let devices = probes
@@ -177,19 +181,24 @@ pub async fn stage_action(
                     s.prefs.ahead_ms = v;
                     save = true
                 }
-                Action::Confirm if bright && s.view.play.as_ref().is_some_and(|v| v.streaming) => {
+                Action::Confirm
+                    if bright
+                        && !s.prefs.blackout
+                        && s.view.play.as_ref().is_some_and(|v| v.streaming) =>
+                {
                     s.prefs.confirmed = true;
                     save = true;
                 }
                 _ => return Err(()),
             }
             if save {
-                s.trouble.save_failed = s.prefs.save(&stage.dir).is_err();
-                if s.trouble.save_failed {
-                    s.prefs.confirmed = false;
+                drop(s);
+                if stage.persist().is_err() {
+                    stage.inner.lock().unwrap().prefs.confirmed = false;
                     return Err(());
                 }
-                if matches!(action, Action::Confirm) {
+                let mut s = stage.inner.lock().unwrap();
+                if matches!(action, Action::Confirm) && s.view.screen == "setup-bright" {
                     s.view.screen = "play";
                 }
                 if matches!(action, Action::AcceptInput) {

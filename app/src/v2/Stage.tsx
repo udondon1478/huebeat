@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { App } from '../App'
-import type { Area, BridgeStatus, Device, Input, Lamp, LampFrame, RGB, Target } from '../ipc/types'
+import type { Area, Bridge, BridgeStatus, Device, Discovery, Input, Lamp, LampFrame, RGB, Target, Trust, Restore } from '../ipc/types'
 import { Room } from './trial/Room'
 import './stage.css'
 
 export type SetupView = {
+  complete: [boolean,boolean,boolean,boolean], discoveries: Discovery[], selected_bridge: Bridge | null, trust: Trust | null,
+  problem: 'unreachable'|'button_not_pressed'|'key_rejected'|'certificate_changed'|{unsupported:number}|'no_area'|'area_gone'|'lamp_unmapped'|'area_busy'|{stream_failed:string}|null,
   devices: Device[], meters: number[], input: Input | null, signal_ms: number,
   noise_floor_db: number | null, measuring_ms: number | null, bridges: BridgeStatus[],
   pairing_seconds: number, paired: boolean, areas: Area[], target: Target | null,
@@ -13,12 +15,16 @@ export type SetupView = {
   cap: number, low: boolean, ahead_ms: number, confirmed: boolean, strobe_allowed: boolean
 }
 export type PlayView = {
+  history: {at_ms:number,rgb:RGB[]}[], night: {at_ms:number,rgb:RGB[]}[], hand:boolean,
+  strobe_held:boolean, strobe_cooldown_ms:number, connected_since_ms:number|null,
+  started_ms:number, confidence:number, anchor_ms:number|null,
   flow: string, look: string, palette: string, w: number, beat: number | null,
   downbeat: number | null, period_ms: number | null, remaining_s: number, keep: boolean,
   strength: number, master: number, sent: RGB[], ahead: RGB[][], at_ms: number,
   reconnect_ms: number | null, signal: boolean, held: boolean, streaming: boolean
 }
 export type AppView = {
+  failed_lamps: Restore['pending'], blackout_at_start:boolean, shortcut_enabled:boolean,
   revision: number, screen: string, setup: SetupView, play: PlayView | null,
   trouble: string | null, blackout: boolean, pending: number, restored: boolean
 }

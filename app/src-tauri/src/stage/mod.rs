@@ -11,10 +11,14 @@ use std::{
     time::Duration,
 };
 use tokio::time;
+#[cfg(feature = "isolated-desktop")]
+pub mod fixture;
 mod lifecycle;
 mod resume;
 mod run;
 pub mod setup;
+#[cfg(test)]
+mod signals;
 mod sound;
 mod trouble;
 mod view;
@@ -29,9 +33,12 @@ pub struct Stage {
     model: PathBuf,
     pub session: Session,
     inner: Mutex<State>,
+    writer: Mutex<()>,
     wake: tokio::sync::Notify,
 }
 struct State {
+    #[cfg(test)]
+    task: Option<tauri::async_runtime::JoinHandle<()>>,
     prefs: Preferences,
     view: AppView,
     trouble: Trouble,
@@ -42,8 +49,18 @@ struct State {
 }
 impl Stage {
     #[cfg(test)]
+    pub fn crash(&self) {
+        self.inner.lock().unwrap().task.take().unwrap().abort();
+    }
+    #[cfg(test)]
     pub fn confirm_fixture(&self) {
         let mut s = self.inner.lock().unwrap();
+        if matches!(&s.prefs.input,Input::Synthetic{fixture} if fixture=="weak") {
+            // A steady -49 dBFS signal just above a measured -52 dBFS floor.
+            // Low stimulation guarantees that a spurious grid cannot open the gate.
+            s.prefs.noise_floor_db = Some(-52.);
+            s.prefs.low = true;
+        }
         s.prefs.confirmed = true;
         s.prefs.save(&self.dir).unwrap();
     }
@@ -56,7 +73,8 @@ impl Stage {
         old: &PublicSettings,
     ) -> Arc<Self> {
         let loaded = Preferences::load(&dir, old);
-        let invalid = loaded.is_err();
+        let corrupt = hue.pending().is_err();
+        let invalid = loaded.is_err() || corrupt;
         let prefs = loaded.unwrap_or_else(|_| Preferences {
             input: old.input.clone(),
             target: None,
@@ -83,12 +101,20 @@ impl Stage {
             model,
             session,
             inner: Mutex::new(State {
+                #[cfg(test)]
+                task: None,
                 prefs,
                 view: AppView {
                     screen,
+                    shortcut_enabled: old
+                        .keyboard
+                        .iter()
+                        .any(|b| b.scope == KeyboardBindingScope::Global),
                     ..Default::default()
                 },
                 trouble: Trouble {
+                    bridge: corrupt
+                        .then_some("復元記録を読めません。従来の準備で記録を確認してください"),
                     save_failed: invalid,
                     ..Default::default()
                 },
@@ -98,6 +124,7 @@ impl Stage {
                 invalid,
             }),
             wake: Default::default(),
+            writer: Mutex::new(()),
         })
     }
     pub fn view(&self) -> AppView {
@@ -119,6 +146,12 @@ impl Stage {
         v.setup.low = p.low;
         v.setup.ahead_ms = p.ahead_ms;
         v.setup.confirmed = p.confirmed;
+        v.setup.complete = [
+            p.ready(),
+            matches!(p.target, Some(Target::Hue { .. })),
+            !v.setup.lamps.is_empty(),
+            p.confirmed,
+        ];
         v.setup.noise_floor_db = p.noise_floor_db;
         v.trouble = s.trouble.choose(self.clock.now_ms(), p.blackout);
         v
@@ -135,10 +168,23 @@ impl Stage {
             s.frame.cancel();
             self.wake.notify_one();
         }
-        if s.prefs.save(&self.dir).is_err() {
+        drop(s);
+        let _ = self.persist();
+    }
+    // Serialize disk writes, but never hold the performance lock over fsync.
+    fn persist(&self) -> Result<(), ()> {
+        let _write = self.writer.lock().unwrap();
+        let prefs = self.inner.lock().unwrap().prefs.clone();
+        let failed = prefs.save(&self.dir).is_err();
+        let mut s = self.inner.lock().unwrap();
+        s.trouble.save_failed = failed;
+        if failed {
             s.prefs.blackout = true;
-            s.trouble.save_failed = true;
+            s.frame.cancel();
+            self.wake.notify_one();
+            return Err(());
         }
+        Ok(())
     }
     pub fn active(&self) -> bool {
         self.inner.lock().unwrap().active.is_some()
