@@ -1,5 +1,6 @@
 use core_types::{FrameGovernor, FrameMode, LightChannel, LightFrame, SafetyPolicy};
-use effects::OutputGovernor;
+mod reference;
+use reference::OutputGovernor;
 use guard::{Desk, Guard, Light, Policy};
 use serde::Deserialize;
 
@@ -481,85 +482,6 @@ fn jittered_sends_and_blackout() {
         }
     }
 }
-#[test]
-fn legacy_scene_flash_budgets() {
-    use core_types::{Color, OutputLamp, Palette};
-    use effects::{scene_score, Scene};
-    let lamps: Vec<_> = (0..4)
-        .map(|i| OutputLamp {
-            id: i.to_string(),
-            name: i.to_string(),
-            archetype: None,
-            channels: vec![i],
-            position: Some([i as f32 / 2. - 1., 0., 0.]),
-        })
-        .collect();
-    for scene in Scene::ALL {
-        let mut changes = 0;
-        let mut total = 0;
-        let mut longest = 0;
-        let (mut original_changes, mut original_longest) = (0, 0);
-
-        for bpm in [120., 128., 150., 174.] {
-            let palette = Palette {
-                name: "test".into(),
-                colors: vec![
-                    Color::new(255, 0, 51),
-                    Color::new(41, 41, 255),
-                    Color::new(255, 102, 0),
-                    Color::new(224, 224, 255),
-                ],
-            };
-            let frames = scene_score(&lamps, scene, palette, bpm, &SafetyPolicy::default());
-            let mut original_hold = 0;
-            for pair in frames.windows(2) {
-                if pair[0] == pair[1] {
-                    original_hold += 20;
-                    original_longest = original_longest.max(original_hold);
-                } else {
-                    original_changes += 1;
-                    original_hold = 0;
-                }
-            }
-            let mut rig = Rig::new(4);
-            let frames: Vec<_> = frames
-                .iter()
-                .enumerate()
-                .map(|(i, frame)| {
-                    let t = i as u64 * 20;
-                    rig.send(
-                        t,
-                        t,
-                        frame
-                            .channels
-                            .iter()
-                            .map(|ch| ch.rgb.map(f64::from))
-                            .collect(),
-                        full(),
-                    );
-                    rig.previous.clone()
-                })
-                .collect();
-            let mut held = 0;
-            for w in frames.windows(2) {
-                total += 1;
-                if w[0] != w[1] {
-                    changes += 1;
-                    held = 0;
-                } else {
-                    held += 20;
-                    longest = longest.max(held);
-                }
-            }
-        }
-        // scene_score is already governed by v1. Check its original motion
-        // threshold and measure the cost of a second, stricter pass separately.
-        assert!(original_longest <= 160 && original_changes * 100 >= 85 * total);
-        let motion_ok = longest <= 160 && changes * 100 >= 85 * total;
-        println!("{scene:?} changes={changes}/{total} longest={longest} motion_ok={motion_ok}");
-    }
-}
-
 #[test]
 fn area_red_and_continuous_dim() {
     for mode in 0..3 {

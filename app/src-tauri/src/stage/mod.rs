@@ -1,7 +1,6 @@
 use crate::{
     adapters::hue::{HueSink, Service},
     ipc::types::*,
-    session::Session,
 };
 use core_types::{Cancellation, Clock, LightSink, Operation, OutputTarget};
 use serde::{Deserialize, Serialize};
@@ -37,7 +36,6 @@ pub struct Stage {
     hue: Arc<Service>,
     pub dir: PathBuf,
     model: PathBuf,
-    pub session: Session,
     inner: Mutex<State>,
     capture_slots: Arc<tokio::sync::Semaphore>,
     archive: Mutex<desk::Archive>,
@@ -96,7 +94,6 @@ impl Stage {
         hue: Arc<Service>,
         dir: PathBuf,
         model: PathBuf,
-        session: Session,
         old: &PublicSettings,
     ) -> Arc<Self> {
         let loaded = Preferences::load(&dir, old);
@@ -137,7 +134,6 @@ impl Stage {
             hue,
             dir,
             model,
-            session,
             inner: Mutex::new(State {
                 task: None,
                 generation: 0,
@@ -152,7 +148,7 @@ impl Stage {
                 },
                 trouble: Trouble {
                     bridge: corrupt
-                        .then_some("復元記録を読めません。従来の準備で記録を確認してください"),
+                        .then_some("復元記録を読めません。保存先を確認してください"),
                     save_failed: damaged,
                     ..Default::default()
                 },
@@ -174,18 +170,13 @@ impl Stage {
             writer: Mutex::new(()),
         })
     }
-    pub fn shortcut_registered(&self, enabled: bool) {
-        self.inner.lock().unwrap().view.shortcut_enabled = enabled;
+    pub fn shortcut_registered(&self, enabled: bool, conflict: bool) {
+        let mut s = self.inner.lock().unwrap();
+        s.view.shortcut_enabled = enabled;
+        s.trouble.shortcut = conflict;
     }
     pub fn view(&self) -> AppView {
-        let conflict = self
-            .session
-            .snapshot()
-            .faults
-            .iter()
-            .any(|f| f.code == FaultCode::ShortcutConflict);
         let mut s = self.inner.lock().unwrap();
-        s.trouble.shortcut = conflict;
         s.view.revision += 1;
         let mut v = s.view.clone();
         let p = &s.prefs;

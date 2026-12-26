@@ -1,7 +1,4 @@
-use crate::{
-    ipc::types::*,
-    session::{fault, Session},
-};
+use crate::ipc::types::*;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc::{self, Sender},
@@ -22,18 +19,13 @@ pub struct Controls(Sender<Command>);
 
 enum Command {
     Shortcut(Result<Option<(u32, u32)>, ()>),
-    Streaming(bool),
 }
 
 impl Controls {
-    pub fn new(session: Session, stage: std::sync::Arc<crate::stage::Stage>) -> Self {
+    pub fn new(stage: std::sync::Arc<crate::stage::Stage>) -> Self {
         let (send, receive) = mpsc::channel();
-        std::thread::spawn(move || run(session, receive, stage));
+        std::thread::spawn(move || run(receive, stage));
         Self(send)
-    }
-
-    pub fn streaming(&self, streaming: bool) {
-        let _ = self.0.send(Command::Streaming(streaming));
     }
 }
 
@@ -88,20 +80,8 @@ fn parse_chord(chord: &str) -> Result<(u32, u32), ()> {
     Ok((modifiers, key))
 }
 
-fn shortcut_failure(session: &Session) {
-    session.report_fault(fault(
-        FaultCode::ShortcutConflict,
-        FaultSource::Control,
-        "The global blackout shortcut could not be registered",
-    ));
-}
-
 #[cfg(windows)]
-fn run(
-    session: Session,
-    receive: mpsc::Receiver<Command>,
-    stage: std::sync::Arc<crate::stage::Stage>,
-) {
+fn run(receive: mpsc::Receiver<Command>, stage: std::sync::Arc<crate::stage::Stage>) {
     use std::time::Duration;
     use windows::Win32::{
         Foundation::HANDLE,
@@ -152,7 +132,6 @@ fn run(
     }
     let mut registered = None;
     let mut streaming = false;
-    let mut legacy = false;
     loop {
         match receive.recv_timeout(Duration::from_millis(2)) {
             Ok(Command::Shortcut(Ok(chord))) => {
@@ -171,29 +150,21 @@ fn run(
                         };
                         if result.is_ok() {
                             registered = chord;
-                            session.clear_fault(FaultCode::ShortcutConflict);
-                        } else {
-                            shortcut_failure(&session);
                         }
                     }
                 }
-                stage.shortcut_registered(registered == Some((6, 66)));
-                if chord.is_none() {
-                    session.clear_fault(FaultCode::ShortcutConflict);
-                }
+                stage.shortcut_registered(registered == Some((6, 66)), registered != chord);
             }
             Ok(Command::Shortcut(Err(()))) => {
-                stage.shortcut_registered(false);
+                stage.shortcut_registered(false, true);
                 if registered.take().is_some() {
                     let _ = unsafe { UnregisterHotKey(None, 1) };
                 }
-                shortcut_failure(&session);
             }
-            Ok(Command::Streaming(next)) => legacy = next,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        let next = legacy || stage.active();
+        let next = stage.active();
         if next != streaming {
             let flags = if next {
                 ES_CONTINUOUS | ES_SYSTEM_REQUIRED
@@ -207,14 +178,7 @@ fn run(
         while unsafe { PeekMessageW(&mut message, None, WM_HOTKEY, WM_HOTKEY, PM_REMOVE) }.as_bool()
         {
             if registered.is_some() {
-                if stage.active() {
-                    stage.black(true);
-                    continue;
-                }
-                let _ = session.blackout(BlackoutArgs {
-                    enabled: true,
-                    session_id: None,
-                });
+                stage.black(true);
             }
         }
     }
@@ -230,14 +194,10 @@ fn run(
 }
 
 #[cfg(not(windows))]
-fn run(
-    session: Session,
-    receive: mpsc::Receiver<Command>,
-    _stage: std::sync::Arc<crate::stage::Stage>,
-) {
+fn run(receive: mpsc::Receiver<Command>, _stage: std::sync::Arc<crate::stage::Stage>) {
     for command in receive {
         if let Command::Shortcut(Err(()) | Ok(Some(_))) = command {
-            shortcut_failure(&session);
+            _stage.shortcut_registered(false, true);
         }
     }
 }

@@ -1,0 +1,46 @@
+@font-face {
+  font-family: LINE Seed JP;
+  src: url('./assets/fonts/LINESeedJP-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: LINE Seed JP;
+  src: url('./assets/fonts/LINESeedJP-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-display: swap;
+}
+:root {
+  font-family: LINE Seed JP, "Yu Gothic UI", sans-serif;
+  color: #eae9e6;
+  background: #171717;
+  color-scheme: dark;
+  --panel: #202020;
+  --key: #2c2c2c;
+  --key-hover: #363636;
+  --edge: #7c7c7c;
+  --muted: #c0bfbd;
+  --active: #515151;
+  --gap: 8px;
+  font-synthesis: none;
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 0; }
+button, input, select { font: inherit; color: inherit; }
+button, select, input:not([type=checkbox], [type=range]) {
+  min-height: 48px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--key);
+  padding: 6px 12px;
+}
+button { cursor: pointer; font-weight: 700; }
+button:hover:not(:disabled) { background: var(--key-hover); }
+button[aria-pressed=true], .on { background: var(--active); border-color: #b5b5b5; }
+button[aria-pressed=true]:hover:not(:disabled) { background: #595959; }
+button:disabled { cursor: default; color: var(--muted); border-color: #555; background: #222; }
+:focus-visible { outline: 3px solid #efece5; outline-offset: 2px; }
+kbd { font: inherit; font-weight: 400; color: #dedddb; white-space: nowrap; }
+h1, h2, h3, p, ul { margin: 0; }
+h1, h2, h3 { line-height: 1.2; }
+small { font-size: .85em; }

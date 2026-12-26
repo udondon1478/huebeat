@@ -2,7 +2,6 @@ import { shortcut as playKey } from './play/keys'
 import { Play } from './play/Play'
 import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import { App } from '../App'
 import type { Area, Bridge, BridgeStatus, Device, Discovery, Input, Lamp, RGB, Target, Trust, Restore } from '../ipc/types'
 import './stage.css'
 import { Setup } from './setup/Setup'
@@ -32,7 +31,7 @@ export type AppView = {
   trouble: string | null, blackout: boolean, pending: number, restored: boolean
 }
 export type Action = 'find'|'areas'|'lamps'|'dark'|'retry_lamp'|'done'|'restore'|'close'|{pair:string}|{registered:string}|{migrate_bridge:string}|{area:number}|{omit:string}|{place:{id:string,x:number}}|{allow_strobe:boolean}|
- 'enable_shortcut' | 'sound' | 'bright' | 'noise' | 'accept_input' | 'confirm' | 'black' | 'end' | 'start' | 'legacy' | 'records' |
+ 'enable_shortcut' | 'sound' | 'bright' | 'noise' | 'accept_input' | 'confirm' | 'black' | 'end' | 'start' | 'records' |
  {select: number} | {low: boolean} | {cap: number} | {ahead: number}
 
 export function Stage(){
@@ -42,9 +41,7 @@ export function Stage(){
   const send=(action:Action)=>void invoke<AppView>('stage_action',{action}).then(v=>{accept(v);setError(false)},()=>setError(true))
   const [preparing,setPreparing]=useState(false)
   useEffect(()=>{if(view?.screen!=='play'||view.blackout)setPreparing(false)},[view?.screen,view?.blackout])
-  const legacy=view?.screen==='legacy'
   useEffect(()=>{
-    if(legacy)return
     let closed=false
     const poll=async()=>{
       let delay=33
@@ -62,8 +59,7 @@ export function Stage(){
     }
     window.addEventListener('keydown',key)
     return ()=>{closed=true;window.removeEventListener('keydown',key)}
-  },[legacy])
-  if(legacy)return <App initialPage="setup"/>
+  },[])
   if(!view)return <main className="stage">{error?'画面を開けませんでした':'前回の用意を確認しています'}</main>
   const shortcut=view.shortcut_enabled?'Ctrl+Shift+B　消灯に使えます':'Ctrl+Shift+B　使えません'
   const end=<button onClick={()=>send('end')}>終える</button>

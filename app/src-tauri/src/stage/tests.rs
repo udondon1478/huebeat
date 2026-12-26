@@ -22,7 +22,7 @@ fn registration_selection_and_safety_migrate_once() {
         bridge_id: "test".into(),
         area_id: "area".into(),
     });
-    old.output.brightness_limit = crate::session::number(0.3);
+    old.output.brightness_limit = crate::adapters::number(0.3);
     old.output.low_stimulation = true;
     let mut p = Preferences::load(&dir, &old).unwrap();
     assert!(p.ready() && !p.confirmed && p.low);
@@ -60,7 +60,6 @@ fn forced_blackout_cannot_release_even_after_debounce() {
             service.clone(),
             dir.clone(),
             PathBuf::new(),
-            Session::new(clock.clone(), |_| {}),
             &old,
         )
     };
@@ -120,7 +119,6 @@ fn corrupt_preferences_and_failed_release_stay_black_until_saved() {
             Arc::new(Service::new(dir.clone(), clock.clone())),
             dir.clone(),
             PathBuf::new(),
-            Session::new(clock.clone(), |_| {}),
             &crate::settings::defaults().settings,
         )
     };
@@ -185,7 +183,6 @@ fn a_removed_or_stale_input_must_qualify_again() {
         Arc::new(Service::new(dir.clone(), clock.clone())),
         dir,
         PathBuf::new(),
-        Session::new(clock, |_| {}),
         &old,
     );
     let row = |id: &str| Device {
@@ -237,7 +234,6 @@ fn incomplete_steps_never_reserve_a_performance() {
         Arc::new(Service::new(dir.clone(), clock.clone())),
         dir,
         PathBuf::new(),
-        Session::new(clock, |_| {}),
         &crate::settings::defaults().settings,
     );
     for missing in 0..4 {

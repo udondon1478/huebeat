@@ -1,3 +1,4 @@
+//! Independent pre-v2 safety oracle for the Guard regression matrix.
 use core_types::{
     FrameGovernor, FrameMode, GovernedFrame, LightFrame, LinearRgb, MonotonicMs, SafetyPolicy,
 };
@@ -117,26 +118,6 @@ pub struct OutputGovernor {
 }
 
 impl OutputGovernor {
-    /// A completed cycle cannot expire until a full second after submission.
-    /// Only the newest edge can belong to this frame. Using the completion
-    /// time is conservative even if the sink blocked after sending.
-    pub fn confirm_submission(&mut self, sent_ms: u64) {
-        let sent_ms = sent_ms.max(self.now);
-        for history in self.lamps.values_mut().chain([&mut self.area]) {
-            for cycles in [&mut history.general, &mut history.red]
-                .into_iter()
-                .chain(&mut history.components)
-            {
-                if let Some(last) = cycles.completed.back_mut() {
-                    if *last == self.now {
-                        *last = sent_ms;
-                    }
-                }
-            }
-        }
-        self.now = sent_ms;
-    }
-
     fn limits(policy: &SafetyPolicy) -> [usize; 2] {
         [
             policy.general_flashes_per_second,
@@ -245,12 +226,4 @@ impl FrameGovernor for OutputGovernor {
     fn reset(&mut self) {
         *self = Self::default();
     }
-}
-
-/// Minimum time between the starts of accepted pulses. The first three
-/// equally spaced starts at 174 BPM fit inside any one-second window.
-pub(crate) fn spacing_ms(policy: &SafetyPolicy) -> Option<f32> {
-    let [general, red] = OutputGovernor::limits(policy);
-    let budget = general.min(red);
-    (budget > 0).then(|| 1000.0 / budget as f32)
 }

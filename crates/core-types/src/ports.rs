@@ -1,4 +1,4 @@
-//! Runtime contracts shared by the audio, effects, session and output crates.
+//! Runtime contracts shared by the audio, performance and output crates.
 use std::{
     future::Future,
     pin::Pin,
@@ -8,7 +8,7 @@ use std::{
     },
 };
 
-use crate::{BandBeatEvent, Color, LegacyLightFrame};
+use crate::Color;
 
 pub type MonotonicMs = u64;
 pub type LinearRgb = [f32; 3];
@@ -99,16 +99,6 @@ pub fn linear_to_srgb8(rgb: LinearRgb) -> Color {
     Color::new(encode(rgb[0]), encode(rgb[1]), encode(rgb[2]))
 }
 
-pub fn legacy_preview(frame: &LightFrame) -> LegacyLightFrame {
-    LegacyLightFrame {
-        channels: frame
-            .channels
-            .iter()
-            .map(|channel| (channel.channel_id, linear_to_srgb8(channel.rgb)))
-            .collect(),
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputSelection {
     Synthetic {
@@ -182,60 +172,6 @@ pub trait AudioSource: Send {
     fn read(&mut self, now_ms: MonotonicMs) -> Result<AudioRead, PortError>;
     fn close(&mut self) -> Result<(), PortError>;
     fn selected_device_id(&self) -> Option<String> {
-        None
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GridSource {
-    Audio,
-    Manual,
-    External,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GridSync {
-    Locked,
-    Holding,
-    Free,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Grid {
-    pub source: GridSource,
-    pub sync: GridSync,
-    pub bpm: Option<f32>,
-    pub confidence: f32,
-    pub next_beat_ms: Option<MonotonicMs>,
-    pub next_bar_ms: Option<MonotonicMs>,
-    /// One-based beat within a known four-beat bar.
-    pub beat_in_bar: Option<u8>,
-    pub phase: Option<f32>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum BeatControl {
-    Tap,
-    MarkDownbeat,
-    Override(Option<f32>),
-    Scale(f32),
-    Nudge(i32),
-    LatencyOffset(i32),
-    Reset,
-}
-
-pub struct BeatUpdate {
-    pub grid: Grid,
-    pub beats: Vec<MonotonicMs>,
-    pub downbeats: Vec<MonotonicMs>,
-    pub band_hits: Vec<BandBeatEvent>,
-}
-
-pub trait BeatClock: Send {
-    fn feed(&mut self, input: AudioRead, now_ms: MonotonicMs) -> BeatUpdate;
-    fn control(&mut self, command: BeatControl, now_ms: MonotonicMs) -> Result<(), PortError>;
-    fn snapshot(&self, now_ms: MonotonicMs) -> Grid;
-    fn analysis_frame(&self) -> Option<&crate::AnalysisFrame> {
         None
     }
 }

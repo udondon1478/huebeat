@@ -1,5 +1,5 @@
 use super::*;
-use crate::session::{input::Capture, input_selection};
+use crate::adapters::{input::Capture, input_selection};
 use core_types::{AudioRead, BeatGrid, BeatSource, Heard};
 use listen::{Final0, Listener, Neural};
 // A gap needs a fresh tracker, not another 80 MB model load. Only the
@@ -60,11 +60,7 @@ pub fn start(stage: &Stage, input: Input) -> tokio::sync::watch::Receiver<(Heard
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             };
-            let source = crate::adapters::audio::source(
-                clock.clone(),
-                &selection,
-                &crate::settings::defaults().settings.analyzer,
-            );
+            let source = crate::adapters::audio::source(clock.clone(), &selection);
             #[cfg(any(test, feature = "isolated-desktop"))]
             let source: Box<dyn core_types::AudioSource> =
                 if matches!(selection, core_types::InputSelection::Synthetic { .. }) {

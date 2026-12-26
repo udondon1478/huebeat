@@ -11,7 +11,6 @@ use tokio::{sync::watch, task::JoinHandle, time};
 use super::*;
 
 pub struct HueSink {
-    stage: bool,
     pub excluded: usize,
     service: Arc<Service>,
     bridge_id: Id,
@@ -33,14 +32,8 @@ struct Connection {
 }
 
 impl HueSink {
-    pub fn performance(mut self) -> Self {
-        self.stage = true;
-        self
-    }
-
     pub fn new(service: Arc<Service>, bridge_id: Id, area_id: Id) -> Self {
         Self {
-            stage: false,
             excluded: 0,
             service,
             bridge_id,
@@ -80,9 +73,6 @@ impl HueSink {
             )));
         }
         let previous = self.service.read_journal().map_err(port_fault)?;
-        if previous.is_some() && !self.stage {
-            return Err(port_error("Previous restoration is unresolved"));
-        }
         match diag::timed("area_status", clip.status(&self.area_id))
             .await
             .map_err(|error| port_fault(wire_error(error)))?
@@ -135,13 +125,13 @@ impl HueSink {
             AreaLease::new(self.area_id.clone(), owner.clone())
                 .map_err(|_| port_error("Invalid output lease"))?
         };
-        if self.stage && selected.is_empty() && self.excluded > 0 {
+        if selected.is_empty() && self.excluded > 0 {
             return Err(port_fault(failure(
                 FaultCode::RestorePending,
                 "すべての灯が復元待ちです",
             )));
         }
-        if self.stage && (selected.is_empty() || selected.len() > 10) {
+        if selected.is_empty() || selected.len() > 10 {
             return Err(port_error("No usable performance area"));
         }
         let connected = self.connected.insert(Connection {
@@ -153,14 +143,12 @@ impl HueSink {
             lamps: lamps.clone(),
         });
         let mut transition = ConfirmTransition::new(&connected.clip, &connected.owner);
-        if self.stage {
-            transition.selected = Some(
-                selected
-                    .iter()
-                    .map(|lamp| (lamp.id.clone(), lamp.channels.clone()))
-                    .collect(),
-            );
-        }
+        transition.selected = Some(
+            selected
+                .iter()
+                .map(|lamp| (lamp.id.clone(), lamp.channels.clone()))
+                .collect(),
+        );
         connected
             .lease
             .start_preserving_pending(&transition, |journal| {
@@ -259,18 +247,7 @@ impl HueSink {
         let Some(connection) = &mut self.connected else {
             return Ok(OutputRecovery::Waiting);
         };
-        // Preserve the legacy session's TargetChanged contract. The stage
-        // also needs to report why it is waiting, without trusting a new peer.
-        let changed = |code| {
-            if self.stage {
-                Err(port_fault(failure(
-                    code,
-                    "Cannot verify previous stream target",
-                )))
-            } else {
-                Ok(OutputRecovery::TargetChanged)
-            }
-        };
+        let changed = |code| Err(port_fault(failure(code, "Cannot verify previous stream target")));
         let approved = connection.entry.trust().map_err(port_fault)?;
         if self
             .service

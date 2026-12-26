@@ -88,7 +88,7 @@ impl Stage {
         c: &Cancellation,
         input: Input,
     ) {
-        let places = crate::session::trial::places(lamps);
+        let places = crate::adapters::places(lamps);
         let seed = seed();
         let mut out = (!self.inner.lock().unwrap().preview)
             .then(|| record(&self.dir, seed).ok())
@@ -232,11 +232,12 @@ impl Stage {
             let flashing = ticket.strobe;
             let packet = frame(lamps, ticket.out());
             let status = sink.health(&op).await;
-            if !black
-                && (self.clock.now_ms().saturating_sub(now) > 20
-                    || crate::platform::suspend_state().0
-                    || op.cancellation.is_cancelled())
-            {
+            if discard(
+                black,
+                self.clock.now_ms().saturating_sub(now),
+                crate::platform::suspend_state().0,
+                op.cancellation.is_cancelled(),
+            ) {
                 continue;
             }
             if !black && matches!(status, Ok(SinkHealth::Ready)) && !sink.can_submit(now) {
@@ -386,5 +387,18 @@ impl Stage {
                 }
             }
         }
+    }
+}
+
+fn discard(black: bool, age: u64, suspended: bool, cancelled: bool) -> bool {
+    !black && (age > 20 || suspended || cancelled)
+}
+
+#[test]
+fn stale_candidate_is_discarded_but_black_is_sent() {
+    assert!(!discard(false, 20, false, false));
+    for (age, suspended, cancelled) in [(21, false, false), (0, true, false), (0, false, true)] {
+        assert!(discard(false, age, suspended, cancelled));
+        assert!(!discard(true, age, suspended, cancelled));
     }
 }

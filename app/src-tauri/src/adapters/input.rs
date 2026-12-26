@@ -2,7 +2,6 @@ use std::{sync::Arc, thread, time::Duration};
 
 use core_types::{
     AudioRead, AudioSource, Cancellation, Clock, InputSelection, Operation, PortError,
-    PortErrorKind,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -14,14 +13,6 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
-    pub(crate) fn launch(
-        source: Box<dyn AudioSource>,
-        selection: InputSelection,
-        clock: Arc<dyn Clock>,
-    ) -> (Self, oneshot::Receiver<Result<(), PortError>>) {
-        Self::launch_guarded(source, selection, clock, None)
-    }
-
     pub(crate) fn launch_guarded(
         mut source: Box<dyn AudioSource>,
         mut selection: InputSelection,
@@ -112,14 +103,6 @@ impl Capture {
             };
         }
         self.reads.try_recv().unwrap_or(AudioRead::Pending)
-    }
-
-    pub(super) fn unavailable() -> PortError {
-        PortError {
-            kind: PortErrorKind::InputLost,
-            message: "The audio endpoint is unavailable".into(),
-            retryable: true,
-        }
     }
 }
 

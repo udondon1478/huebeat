@@ -41,7 +41,7 @@ export function Finish({view,send}:{view:AppView,send:(a:Action)=>void}){
   const done=<button onClick={()=>send('done')}>今日は準備からやり直す</button>
   const close=<button onClick={()=>send('close')}>閉じる</button>
   return <main lang="ja" className="stage finish">
-    {screen==='error'?<><h1>復元記録を読めません</h1><button onClick={()=>send('legacy')}>従来の準備で記録を確認する</button></>:resume?<><h1>前回の用意で始めます</h1>
+    {screen==='error'?<><h1>復元記録を読めません</h1><p>記録を保護するため開始できません。アプリを閉じて保存先を確認してください。</p></>:resume?<><h1>前回の用意で始めます</h1>
     <dl className="facts"><dt>音</dt><dd>{input(s)}</dd><dt>照明</dt><dd>ブリッジにつないでいます</dd><dt>灯</dt><dd>つながったら確かめます</dd></dl>
     {view.trouble?<p className="warning">{view.trouble}</p>:<p>押すものはありません。つながると、部屋の明かりは小さな灯に変わり、音が来たら光り始めます。終えると、いまの明かりに戻ります。</p>}
     <div className="options">{done}</div></>:failed?<><h1>{names?names+' だけ元に戻せていません':'復元記録を確認できません'}</h1>

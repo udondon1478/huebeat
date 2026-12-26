@@ -23,7 +23,6 @@ async fn installed_registration_survives_stage_five_upgrade() {
         Arc::new(service),
         f.dir.clone(),
         PathBuf::new(),
-        f.session(),
         &old,
     );
     let v = stage.view();
@@ -122,7 +121,6 @@ async fn restart_after_crash_and_input_reopen() {
         f.service.clone(),
         f.dir.clone(),
         PathBuf::new(),
-        f.session(),
         &old,
     );
     assert!(next.view().blackout);
@@ -198,7 +196,6 @@ async fn corrupt_journal_never_starts() {
         f.service.clone(),
         f.dir.clone(),
         PathBuf::new(),
-        f.session(),
         &old,
     );
     assert!(!stage.start());
@@ -522,4 +519,38 @@ async fn review_verify_before_resuming() {
     assert!(stage.view().play.unwrap().streaming);
     stage.stop().await;
     assert!(stage.view().restored);
+}
+
+#[tokio::test]
+async fn initial_server_error_restores_after_continuous_inactivity() {
+    let fixture = Fixture::new().await;
+    fixture.clip.next_start_status.store(502, Ordering::Relaxed);
+    let stage = fixture.performance().await;
+    wait(|| (fixture.clip.restored.lock().unwrap().len() == 3).then_some(())).await;
+    stage.stop().await;
+    assert!(stage.view().restored);
+    assert!(fixture.service.pending().unwrap().is_none());
+    assert_eq!(fixture.clip.starts.load(Ordering::Relaxed), 0);
+    assert_eq!(fixture.clip.stops.load(Ordering::Relaxed), 0);
+    assert_eq!(fixture.clip.restored.lock().unwrap().len(), 3);
+    assert!(stage.start());
+    fixture.frame_after(0, Some(false)).await;
+    stage.stop().await;
+}
+
+#[tokio::test]
+async fn late_initial_start_is_stopped_before_restoration() {
+    let fixture = Fixture::new().await;
+    fixture
+        .clip
+        .initial_start_delay_ms
+        .store(2_600, Ordering::Relaxed);
+    let stage = fixture.performance().await;
+    wait(|| (fixture.clip.restored.lock().unwrap().len() == 3).then_some(())).await;
+    stage.stop().await;
+    assert!(stage.view().restored);
+    assert!(fixture.service.pending().unwrap().is_none());
+    assert_eq!(fixture.clip.starts.load(Ordering::Relaxed), 1);
+    assert_eq!(fixture.clip.stops.load(Ordering::Relaxed), 1);
+    assert_eq!(fixture.clip.restored.lock().unwrap().len(), 3);
 }

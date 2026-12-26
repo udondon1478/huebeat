@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import type { Lamp, LampFrame, RGB } from '../../ipc/types'
 import type { AppView, SetupView, PlayView, Action } from '../Stage'
-import { Room } from '../trial/Room'
+import { Room } from './Room'
 import { Bridge } from './Bridge'
 import { Finish, label, input } from './Finish'
 import './setup.css'
@@ -28,7 +28,6 @@ export function Setup({view,send,error}:{view:AppView,send:(a:Action)=>void,erro
   const end=<button onClick={()=>send('end')}>終える</button>
   const warning=view.trouble || (error?'操作を反映できませんでした':null)
   const trouble=warning && <p className="warning" role="status">{warning}</p>
-  const old=<button onClick={()=>send('legacy')}>従来の準備・光り方を試す</button>
   if(!screen.startsWith('setup-'))return <Finish view={view} send={send}/>
   const sound=silent||screen==='setup-sound', done=screen==='setup-done', identify=screen==='setup-lamps'||screen==='setup-dark'
   const step=done?-1:sound?0:bright?3:identify||['setup-areas','setup-noarea'].includes(screen)?2:1
@@ -41,7 +40,7 @@ export function Setup({view,send,error}:{view:AppView,send:(a:Action)=>void,erro
   return <main lang="ja" className="stage setupStage">
     <nav><h2>はじめの準備</h2><ul>{['音','ブリッジ','灯','明るさ'].map((v,i)=><li key={v} className={i===step?'on':''}><button disabled={!done&&!s.complete[i]&&i>=step} onClick={()=>send(actions[i])}>{i+1}　{v}</button><small>{i===step?'いまここ':s.complete[i]?'済み':'まだ'}</small></li>)}</ul>
     <p>4つとも済むと演奏を<br/>始められます。<br/>途中で閉じても、済んだ所<br/>から続けられます。</p>
-    {bright&&(view.shortcut_enabled?<span className="shortcut">{shortcut}</span>:<button onClick={()=>send('enable_shortcut')}>{shortcut}<br/>消灯キーを有効にする</button>)}{(identify||bright||view.blackout)&&black}{(identify||bright)&&end}{(sound||bright)&&old}</nav>
+    {bright&&(view.shortcut_enabled?<span className="shortcut">{shortcut}</span>:<button onClick={()=>send('enable_shortcut')}>{shortcut}<br/>消灯キーを有効にする</button>)}{(identify||bright||view.blackout)&&black}{(identify||bright)&&end}</nav>
     <section>{trouble}
     {done?<><h1>準備ができました</h1><p>音も灯も、実際に確かめ終えています。曲をかければ光り始めます。</p>
       <div className="body"><dl className="facts"><dt>音</dt><dd>{input(s)}</dd><dt>照明</dt><dd>{lamps.length}灯 リボン{strips}、電球{lamps.length-strips}</dd>

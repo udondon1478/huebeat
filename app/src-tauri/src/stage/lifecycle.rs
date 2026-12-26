@@ -19,7 +19,7 @@ impl Stage {
             || !matches!(s.prefs.target, Some(Target::Hue { .. }))
             || (preview != Some(true) && !s.prefs.ready())
             || (preview.is_none() && !s.prefs.confirmed)
-            || !self.session.reserve_performance()
+            || s.view.screen == "ending"
         {
             return false;
         }
@@ -71,7 +71,6 @@ impl Stage {
                 }
             }
             let pending = stage.hue.pending();
-            stage.session.release_performance(pending.clone());
             let mut s = stage.inner.lock().unwrap();
             s.view.ended_at = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -129,8 +128,7 @@ impl Stage {
             if c.is_cancelled() {
                 break;
             }
-            let mut sink =
-                HueSink::new(self.hue.clone(), bridge_id.clone(), area_id.clone()).performance();
+            let mut sink = HueSink::new(self.hue.clone(), bridge_id.clone(), area_id.clone());
             let result = sink.prepare(&target, &self.op(&c, 10000)).await;
             let started = result.is_ok();
             match result {
@@ -154,7 +152,7 @@ impl Stage {
                         s.trouble.bridge = None;
                         s.trouble.excluded = sink.excluded;
                         s.view.setup.lamps =
-                            crate::session::wire_area(&target, lamps.clone()).lamps;
+                            crate::adapters::wire_area(&target, lamps.clone()).lamps;
                     }
                     if identifying {
                         let mut s = self.inner.lock().unwrap();

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ipc::types::*,
-    session::{fault, number},
+    adapters::{fault, number},
     settings::write_atomic,
 };
 
@@ -149,7 +149,6 @@ struct Known {
     entries: BTreeMap<Id, Entry>,
     probes: BTreeMap<Id, Probe>,
     checked: BTreeMap<Id, BridgeStatus>,
-    areas: BTreeMap<Id, Vec<Area>>,
     next_probe: u64,
 }
 
@@ -167,13 +166,6 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn accepts_fixture_input(&self) -> bool {
-        #[cfg(test)]
-        if self.fixture_keys.is_some() {
-            return true;
-        }
-        false
-    }
     pub fn new(dir: PathBuf, clock: Arc<dyn Clock>) -> Self {
         let entries = read_json(&dir.join("bridges-v1.json"));
         let registry_writable = entries.is_ok();
@@ -542,10 +534,10 @@ impl Service {
                 checked_at_ms: Some(self.clock.now_ms().into()),
             },
         );
-        known.areas.remove(&id);
         Ok(bridge)
     }
 
+    #[cfg(test)]
     pub async fn forget(&self, id: &str) -> Result<(), Fault> {
         let _guard = self.mutations.lock().await;
         self.require_writable()?;
@@ -579,7 +571,6 @@ impl Service {
         save_json(&self.registry_path(), &entries).map_err(|_| save_fault())?;
         known.entries = entries;
         known.checked.remove(id);
-        known.areas.remove(id);
         self.vault()?.remove(id).map_err(|_| credential_fault())
     }
 
@@ -694,29 +685,10 @@ impl Service {
                 lamps,
             });
         }
-        self.known
-            .lock()
-            .unwrap()
-            .areas
-            .insert(id.to_owned(), areas.clone());
         if any && areas.is_empty() {
             return Err(failure(FaultCode::AreaMissing, "No mapped lamps"));
         }
         Ok(areas)
-    }
-
-    pub fn cached_area(&self, target: &Target) -> Option<Area> {
-        let Target::Hue { bridge_id, area_id } = target else {
-            return None;
-        };
-        self.known
-            .lock()
-            .unwrap()
-            .areas
-            .get(bridge_id)?
-            .iter()
-            .find(|area| &area.id == area_id)
-            .cloned()
     }
 
     fn legacy(
@@ -790,6 +762,7 @@ impl Service {
         }))
     }
 
+    #[cfg(test)]
     pub fn repair_registry(&self) -> Result<(), Fault> {
         let _mutation = self
             .mutations
@@ -804,27 +777,6 @@ impl Service {
                 .store(true, std::sync::atomic::Ordering::Release);
         }
         Ok(())
-    }
-
-    pub fn repair_journal(&self) -> Result<(), Fault> {
-        let _lock = self.lease_lock()?;
-        if self.read_journal().is_err() {
-            crate::settings::archive_corrupt(&self.journal_path()).map_err(|_| save_fault())?;
-        }
-        Ok(())
-    }
-
-    pub fn dismiss(&self, restore: &Restore) -> Result<(), Fault> {
-        let _lock = self.lease_lock()?;
-        if self.read_journal()?.is_some_and(|job| {
-            job.bridge_id != restore.target.bridge_id || job.area_id != restore.target.area_id
-        }) {
-            return Err(failure(
-                FaultCode::RestorePending,
-                "The journal belongs to another area",
-            ));
-        }
-        self.save_journal(None).map_err(wire_error)
     }
 
     fn save_journal(&self, value: Option<Journal>) -> hue_client::Result<()> {

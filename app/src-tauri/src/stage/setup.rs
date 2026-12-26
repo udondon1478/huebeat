@@ -140,7 +140,6 @@ pub enum Action {
     Black,
     End,
     Start,
-    Legacy,
     Records,
     EnableShortcut,
 }
@@ -166,10 +165,7 @@ pub async fn stage_action(
         Action::Restore => {
             {
                 let mut s = stage.inner.lock().unwrap();
-                if s.active.is_some()
-                    || s.view.screen != "endfail"
-                    || !stage.session.reserve_performance()
-                {
+                if s.active.is_some() || s.view.screen != "endfail" {
                     return Err(());
                 }
                 s.page("ending");
@@ -181,7 +177,6 @@ pub async fn stage_action(
                     .await;
             }
             let pending = stage.hue.pending();
-            stage.session.release_performance(pending.clone());
             let mut s = stage.inner.lock().unwrap();
             s.view.restored = matches!(pending, Ok(None));
             s.view.failed_lamps = pending.ok().flatten().map_or_else(Vec::new, |r| r.pending);
@@ -302,19 +297,7 @@ pub async fn stage_action(
                     chord: "Ctrl+Shift+B".into(),
                     action: ShortcutAction::Action(ShortcutActionAction::Blackout),
                 });
-                let patch = serde_json::from_value(serde_json::json!({"keyboard":&keyboard}))
-                    .map_err(|_| ())?;
-                stage
-                    .session
-                    .update_settings(
-                        &mut store,
-                        UpdateSettingsArgs {
-                            expected_rev: state.revision,
-                            patch,
-                            persist: true,
-                        },
-                    )
-                    .map_err(|_| ())?;
+                store.save_keyboard(&keyboard).map_err(|_| ())?;
             }
             crate::platform::update_hotkey(&app, &keyboard);
         }
@@ -327,24 +310,6 @@ pub async fn stage_action(
                 .arg(dir)
                 .spawn()
                 .map_err(|_| ())?;
-        }
-        Action::Legacy => {
-            stage.stop().await;
-            if stage.active() {
-                return Err(());
-            }
-            if stage.view().blackout {
-                let _ = stage.session.blackout(BlackoutArgs {
-                    enabled: true,
-                    session_id: None,
-                });
-            }
-            {
-                let mut s = stage.inner.lock().unwrap();
-                s.page("legacy");
-                s.view.setup.signal_ms = 0;
-                s.view.play = None;
-            }
         }
         Action::Start => {
             if !matches!(stage.view().screen, "ended" | "setup-done") || !stage.start() {
@@ -457,7 +422,7 @@ fn selected_meter_is_the_captured_channel_pair() {
                 .collect(),
         };
         assert_eq!(
-            crate::session::input_selection(input_for(&d).unwrap()),
+            crate::adapters::input_selection(input_for(&d).unwrap()),
             core_types::InputSelection::Line {
                 device_id: Some("test".into()),
                 channels: Some([indices[0], *indices.last().unwrap()])
