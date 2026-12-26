@@ -744,6 +744,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "conductor"
+version = "0.1.0"
+dependencies = [
+ "core-types",
+]
+
+[[package]]
 name = "const-oid"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1934,6 +1941,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "guard"
+version = "0.1.0"
+dependencies = [
+ "core-types",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2571,6 +2585,13 @@ name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
+
+[[package]]
+name = "listen"
+version = "0.1.0"
+dependencies = [
+ "core-types",
+]
 
 [[package]]
 name = "litemap"
@@ -3789,6 +3810,13 @@ name = "regex-syntax"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+
+[[package]]
+name = "rehearse"
+version = "0.1.0"
+dependencies = [
+ "core-types",
+]
 
 [[package]]
 name = "reqwest"

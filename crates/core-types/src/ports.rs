@@ -13,6 +13,57 @@ use crate::{BandBeatEvent, Color, LegacyLightFrame};
 pub type MonotonicMs = u64;
 pub type LinearRgb = [f32; 3];
 
+/// Audio snapshot for the performance thread, updated every 20 ms.
+/// Low, mid, high and overall loudness are in dBFS.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Heard {
+    /// Time of the represented audio on the session's monotonic clock, in ms.
+    pub at_ms: MonotonicMs,
+    pub low: f32,
+    pub mid: f32,
+    pub high: f32,
+    pub loud: f32,
+    pub signal: bool,
+    /// None when the beat is unknown.
+    pub grid: Option<BeatGrid>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BeatGrid {
+    /// Milliseconds per beat.
+    pub period_ms: f64,
+    /// Beat time on the Heard clock, refreshed each estimate to stay within 2 s of use.
+    pub anchor_ms: f64,
+    /// Anchor's beat index in the bar (0..=3), or None if unknown.
+    pub downbeat: Option<u8>,
+    /// Estimate confidence in 0..=1.
+    pub confidence: f32,
+}
+
+pub trait BeatSource: Send {
+    /// Mono audio at 22,050 Hz, timestamped at its first sample in ms on the Heard clock.
+    fn push(&mut self, mono_22050: &[f32], first_sample_ms: f64);
+    /// Latest estimate, or None when the beat is unknown.
+    fn latest(&self) -> Option<BeatGrid>;
+}
+
+/// Physical lamp identifier shared with LightChannel::lamp_id.
+pub type LampId = String;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LampKind {
+    Ribbon,
+    Bulb,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LampPlace {
+    pub lamp: LampId,
+    pub kind: LampKind,
+    /// Horizontal position from left (-1) to right (+1).
+    pub x: f32,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LightFrame {
     pub channels: Vec<LightChannel>,
