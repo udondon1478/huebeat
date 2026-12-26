@@ -162,6 +162,8 @@ pub struct Service {
     fixture_keys: Option<Arc<std::sync::Mutex<credentials::MemoryCredentials>>>,
     #[cfg(test)]
     fixture_discovery: Option<Vec<Discovery>>,
+    #[cfg(test)]
+    fixture_endpoint: Option<SocketAddr>,
     dtls_port: u16,
 }
 
@@ -183,6 +185,8 @@ impl Service {
                 .then(|| Arc::new(Mutex::new(credentials::MemoryCredentials::default()))),
             #[cfg(test)]
             fixture_discovery: None,
+            #[cfg(test)]
+            fixture_endpoint: None,
             dtls_port: hue_stream::unverified::PORT,
         }
     }
@@ -288,6 +292,11 @@ impl Service {
         let ip = ip
             .parse::<IpAddr>()
             .map_err(|_| failure(FaultCode::InvalidArgument, "Enter a bridge IP address"))?;
+        #[cfg(test)]
+        if let Some(endpoint) = self.fixture_endpoint {
+            assert!(ip.is_loopback() && endpoint.ip() == ip);
+            return self.probe_endpoint(endpoint).await;
+        }
         self.probe_endpoint(SocketAddr::new(ip, 443)).await
     }
 

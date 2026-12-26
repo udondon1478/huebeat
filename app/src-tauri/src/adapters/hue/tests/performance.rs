@@ -1,6 +1,44 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn toml_setup_with_valid_or_revoked_key() {
+    for revoked in [false, true] {
+        let f = Fixture::new().await;
+        let mut config = crate::config::AppConfig::default();
+        config.bridge = Some(hue_client::PairedBridge {
+            ip: f.endpoint.ip().to_string(),
+            app_key: if revoked { "revoked-key" } else { APP_KEY }.into(),
+            client_key: CLIENT_KEY.into(),
+        });
+        fs::write(
+            crate::config::config_path(&f.dir),
+            toml::to_string(&config).unwrap(),
+        )
+        .unwrap();
+        let stage = crate::stage::Stage::new(
+            f.clock.clone(),
+            f.service.clone(),
+            f.dir.clone(),
+            PathBuf::new(),
+            &crate::settings::defaults().settings,
+        );
+        timeout(Duration::from_secs(5), stage.exercise_toml_setup(revoked))
+            .await
+            .unwrap();
+        let selected = stage.view().setup.selected_bridge.unwrap();
+        if !revoked {
+            assert_eq!(selected.id, format!("hue-{BRIDGE_ID}"));
+        }
+        assert_eq!(f.service.list().unwrap()[0].bridge.id, selected.id);
+        assert_eq!(
+            f.service.check(&selected.id).await.unwrap().health,
+            BridgeHealth::Reachable
+        );
+        assert!(f.service.registry_path().exists());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn installed_registration_survives_stage_five_upgrade() {
     let f = Fixture::new().await;
     let id = f.register_legacy().await;

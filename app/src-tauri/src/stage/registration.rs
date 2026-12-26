@@ -134,7 +134,7 @@ impl Stage {
         }
     }
     pub(super) fn pair(self: &Arc<Self>, ip: String) -> Result<(), ()> {
-        let epoch = {
+        let (epoch, replace) = {
             let mut s = self.inner.lock().unwrap();
             if !matches!(s.view.screen, "setup-find" | "setup-timeout")
                 || !s.view.setup.discoveries.iter().any(|d| d.ip == ip)
@@ -144,7 +144,16 @@ impl Stage {
             s.page("setup-press");
             s.view.setup.pairing_seconds = 180;
             s.view.setup.paired = false;
-            s.epoch
+            // The user chose the discovered "register again" row. The
+            // service still verifies the probe, ID and physical button.
+            let replace = s
+                .view
+                .setup
+                .bridges
+                .iter()
+                .find(|b| b.health == BridgeHealth::Legacy && b.bridge.ip == ip)
+                .map(|b| b.bridge.id.clone());
+            (s.epoch, replace)
         };
         let stage = self.clone();
         tauri::async_runtime::spawn(async move {
@@ -176,7 +185,11 @@ impl Stage {
                 let trust = approved.as_ref().unwrap();
                 match stage
                     .hue
-                    .pair(&trust.probe_id, &trust.fingerprint_sha256, None)
+                    .pair(
+                        &trust.probe_id,
+                        &trust.fingerprint_sha256,
+                        replace.as_deref(),
+                    )
                     .await
                 {
                     Ok(b) => {

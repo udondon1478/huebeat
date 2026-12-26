@@ -2,6 +2,38 @@ use super::*;
 use core_types::sim::ManualClock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+impl Stage {
+    pub(crate) async fn exercise_toml_setup(self: &Arc<Self>, revoked: bool) {
+        self.find();
+        while self.view().setup.searching {
+            time::sleep(Duration::from_millis(10)).await;
+        }
+        let b = self.view().setup.bridges[0].bridge.clone();
+        self.registered(b.id.clone()).unwrap();
+        while self.view().setup.searching {
+            time::sleep(Duration::from_millis(10)).await;
+        }
+        let trust = self.view().setup.trust.unwrap();
+        assert!(self.migrate_bridge("wrong".into()).await.is_err());
+        assert!(self.view().setup.selected_bridge.is_none());
+        self.registered(b.id.clone()).unwrap();
+        while self.view().setup.searching {
+            time::sleep(Duration::from_millis(10)).await;
+        }
+        self.migrate_bridge(trust.fingerprint_sha256).await.unwrap();
+        if revoked {
+            assert!(self.view().setup.selected_bridge.is_none());
+            self.pair(b.ip).unwrap();
+            while self.view().screen == "setup-press" {
+                time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        if revoked {
+            assert_eq!(self.view().setup.selected_bridge.unwrap().id, b.id);
+        }
+    }
+}
+
 fn location() -> PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);
     std::env::temp_dir().join(format!(

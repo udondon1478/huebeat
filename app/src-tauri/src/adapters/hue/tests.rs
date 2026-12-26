@@ -390,6 +390,7 @@ impl Fixture {
         let (dtls_port, stream) = dtls_fixture(clock.clone(), frames.clone(), clip.clone()).await;
         let mut service = Service::new(dir.clone(), clock.clone());
         service.dtls_port = dtls_port;
+        service.fixture_endpoint = Some(endpoint);
         service.fixture_keys = Some(Arc::new(Mutex::new(
             credentials::MemoryCredentials::default(),
         )));
