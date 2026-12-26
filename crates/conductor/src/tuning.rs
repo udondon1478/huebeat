@@ -17,20 +17,15 @@ mod rest {
     pub(super) const TINT: f64 = 0.5;
 }
 mod tide {
-    pub(super) const SWELL: f64 = 0.35;
-    pub(super) const WAVE: f64 = 0.65;
-    pub(super) const PERIOD: f64 = 6.5;
+    pub(super) const PERIOD: f64 = 13.0;
+    pub(super) const MOVE: f64 = 0.4;
+    pub(super) const HIGH: f64 = 0.12;
+    pub(super) const STEPS: f64 = 4.0;
+    pub(super) const OVERLAP: f64 = 1.5;
     pub(super) const BASE: f64 = 0.2;
-    pub(super) const DEPTH: f64 = 0.75;
-    pub(super) const KEY: f64 = 0.15;
-    pub(super) const TINT: f64 = 0.3;
-    pub(super) const BULB: f64 = 0.9;
-    pub(super) const DIP: f64 = 0.68;
-    pub(super) const EVEN: f64 = 0.7;
-    pub(super) const ODD: f64 = 0.3;
-    pub(super) const BULB_KEY: f64 = 0.55;
-    pub(super) const BULB_TINT: f64 = 0.4;
-    pub(super) const COLOR_PERIOD: f64 = 9.0;
+    pub(super) const DEPTH: f64 = 0.8;
+    pub(super) const KEY: f64 = 0.1;
+    pub(super) const TINT: f64 = 0.38;
 }
 mod pass {
     pub(super) const RIBBON: f64 = 0.4;
@@ -106,7 +101,7 @@ impl LookId {
         match self {
             Drift => 0.76,
             Rest => 1.0,
-            Tide => 0.95,
+            Tide => 0.88,
             Pass => 1.17,
             Swap => 0.9,
             Heart => 1.05,
@@ -129,7 +124,7 @@ impl LookId {
         }
     }
 }
-const HEAT: [f64; 2] = [0.24, 0.66];
+const HEAT: [f64; 2] = [0.3, 0.78];
 /// 流れと力強くは HEAT で決めるので None。
 fn level(k: Kind) -> Option<f64> {
     match k {
