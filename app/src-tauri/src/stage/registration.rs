@@ -68,6 +68,7 @@ impl State {
         self.epoch += 1;
         self.view.screen = screen;
         self.view.setup.problem = None;
+        self.view.setup.trust = None;
         self.view.setup.searching = false;
         self.trouble.bridge = None;
         self.trouble.lost = false;
@@ -195,18 +196,66 @@ impl Stage {
             if s.view.screen != "setup-find" {
                 return Err(());
             }
-            let b = s
+            let saved = s
                 .view
                 .setup
                 .bridges
                 .iter()
                 .find(|v| v.bridge.id == id)
-                .ok_or(())?
-                .bridge
-                .clone();
+                .ok_or(())?;
+            let b = saved.bridge.clone();
+            if saved.health == BridgeHealth::Legacy {
+                let epoch = s.page("setup-find");
+                s.view.setup.searching = true;
+                let stage = self.clone();
+                tauri::async_runtime::spawn(async move {
+                    let result = stage.hue.probe(&b.ip).await;
+                    let mut s = stage.inner.lock().unwrap();
+                    if s.epoch == epoch {
+                        s.view.setup.searching = false;
+                        match result {
+                            Ok(trust) => s.view.setup.trust = Some(trust),
+                            Err(e) => s.view.setup.problem = Some(problem(e)),
+                        }
+                    }
+                });
+                return Ok(());
+            }
             select_bridge(&mut s, b);
         }
         let _ = self.persist();
+        self.areas(false);
+        Ok(())
+    }
+    pub(super) async fn migrate_bridge(self: &Arc<Self>, fingerprint: String) -> Result<(), ()> {
+        let (id, trust, epoch) = {
+            let mut s = self.inner.lock().unwrap();
+            let trust = s.view.setup.trust.take().ok_or(())?;
+            if s.view.screen != "setup-find" || trust.fingerprint_sha256 != fingerprint {
+                return Err(());
+            }
+            let id = s.view.setup.bridges.iter()
+                .find(|b| b.health == BridgeHealth::Legacy && b.bridge.ip == trust.ip)
+                .ok_or(())?.bridge.id.clone();
+            s.view.setup.searching = true;
+            (id, trust, s.epoch)
+        };
+        let result = self.hue.confirm(&id, &trust.probe_id, &fingerprint).await;
+        {
+            let mut s = self.inner.lock().unwrap();
+            if s.epoch != epoch {
+                return Err(());
+            }
+            s.view.setup.searching = false;
+            match result {
+                Ok(b) => select_bridge(&mut s, b),
+                Err(e) => {
+                    s.view.setup.problem = Some(problem(e));
+                    return Ok(());
+                }
+            }
+        }
+        self.persist().map_err(|_| ())?;
         self.areas(false);
         Ok(())
     }

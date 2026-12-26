@@ -116,6 +116,7 @@ pub enum Action {
     Find,
     Pair(String),
     Registered(String),
+    MigrateBridge(String),
     Areas,
     Lamps,
     Area(usize),
@@ -215,6 +216,7 @@ pub async fn stage_action(
         }
         Action::Pair(ip) => stage.pair(ip)?,
         Action::Registered(id) => stage.registered(id)?,
+        Action::MigrateBridge(fingerprint) => stage.migrate_bridge(fingerprint).await?,
         Action::Areas
             if matches!(
                 stage.view().screen,

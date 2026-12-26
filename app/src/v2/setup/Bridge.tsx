@@ -31,6 +31,15 @@ export function Bridge({s,screen,send}:{s:SetupView,screen:string,send:(a:Action
   const chosen=rows.find(r=>r.key===selected)??rows[0]
   const message=s.problem&&reason(s.problem)
   const again=()=>send(find?'find':'areas')
+  if(find&&s.trust){
+    const {ip,fingerprint_sha256}=s.trust
+    return <>
+      <h1>以前の登録を引き継ぎますか</h1>
+      <p>接続先と証明書を確認してください。確認できないときは戻ってください。</p>
+      <div className="body"><p>{ip}</p><p style={{overflowWrap:'anywhere'}}>SHA-256　{fingerprint_sha256}</p></div>
+      <footer><button onClick={again}>戻る</button><button className="go" onClick={()=>send({migrate_bridge:fingerprint_sha256})}>確認して引き継ぐ</button></footer>
+    </>
+  }
   if(press||ok||screen==='setup-timeout')return <>
     <h1 className={press?'instruction':''} aria-live="assertive">{press?<>ブリッジの丸いボタンを<br/>押してください</>:ok?'ボタンが押されました':'ボタンが押されないまま3分たちました'}</h1>
     <p>{press?'画面のボタンではありません。照明のブリッジ(四角い箱)の真ん中にあるボタンを、1回押します。':ok?'ブリッジへの登録が終わりました。このまま灯の確認へ進みます。':'ブリッジはまだ登録できていません。本体のそばへ行ってから、もう一度待たせてください。'}</p>

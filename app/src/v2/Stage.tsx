@@ -31,7 +31,7 @@ export type AppView = {
   revision: number, screen: string, setup: SetupView, play: PlayView | null,
   trouble: string | null, blackout: boolean, pending: number, restored: boolean
 }
-export type Action = 'find'|'areas'|'lamps'|'dark'|'retry_lamp'|'done'|'restore'|'close'|{pair:string}|{registered:string}|{area:number}|{omit:string}|{place:{id:string,x:number}}|{allow_strobe:boolean}|
+export type Action = 'find'|'areas'|'lamps'|'dark'|'retry_lamp'|'done'|'restore'|'close'|{pair:string}|{registered:string}|{migrate_bridge:string}|{area:number}|{omit:string}|{place:{id:string,x:number}}|{allow_strobe:boolean}|
  'enable_shortcut' | 'sound' | 'bright' | 'noise' | 'accept_input' | 'confirm' | 'black' | 'end' | 'start' | 'legacy' | 'records' |
  {select: number} | {low: boolean} | {cap: number} | {ahead: number}
 
