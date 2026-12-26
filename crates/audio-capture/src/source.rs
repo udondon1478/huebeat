@@ -28,9 +28,17 @@ pub struct InputMeter {
 }
 
 impl InputMeter {
-    fn measure(samples: &[f32], dropped_blocks: u64) -> Self {
-        let peak = samples.iter().fold(0.0_f32, |p, x| p.max(x.abs()));
-        let power = samples.iter().map(|x| x * x).sum::<f32>() / samples.len().max(1) as f32;
+    pub(super) fn measure(samples: &[f32], dropped_blocks: u64) -> Self {
+        Self::from_samples(samples.iter().copied(), dropped_blocks)
+    }
+    pub(super) fn from_samples(samples: impl Iterator<Item = f32>, dropped_blocks: u64) -> Self {
+        let (mut peak, mut power, mut n) = (0_f32, 0., 0_u32);
+        for x in samples {
+            peak = peak.max(x.abs());
+            power += x * x;
+            n += 1;
+        }
+        power /= n.max(1) as f32;
         Self {
             rms_dbfs: 10.0 * power.max(1e-12).log10(),
             peak_dbfs: 20.0 * peak.max(1e-6).log10(),

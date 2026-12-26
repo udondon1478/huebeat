@@ -3,7 +3,9 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample};
 use serde::Serialize;
 
+mod probe;
 mod source;
+pub use probe::{monitor_all, OpenReason, Probe};
 pub use source::{diagnostics, CpalAudioSource, InputMeter};
 
 #[derive(Debug, thiserror::Error)]
@@ -16,6 +18,8 @@ pub enum CaptureError {
     InvalidChannels(u16),
     #[error("cpal error: {0}")]
     Cpal(String),
+    #[error("capture open {0:?}: {1}")]
+    Open(OpenReason, String),
 }
 
 pub type Result<T> = std::result::Result<T, CaptureError>;
@@ -84,7 +88,7 @@ fn endpoints(host: &cpal::Host, kind: DeviceKind) -> Result<impl Iterator<Item =
         DeviceKind::Loopback => host.output_devices(),
         DeviceKind::Input => host.input_devices(),
     }
-    .map_err(|e| CaptureError::Cpal(e.to_string()))
+    .map_err(probe::classify)
 }
 
 fn resolve(
@@ -125,7 +129,7 @@ fn resolve(
             device
         }
     };
-    let id = device.id().map_err(|e| CaptureError::Cpal(e.to_string()))?;
+    let id = device.id().map_err(probe::classify)?;
     Ok((device, id))
 }
 
@@ -134,7 +138,7 @@ fn configuration(device: &cpal::Device, kind: DeviceKind) -> Result<cpal::Suppor
         DeviceKind::Loopback => device.default_output_config(),
         DeviceKind::Input => device.default_input_config(),
     }
-    .map_err(|_| CaptureError::NoConfig(device.to_string()))
+    .map_err(probe::classify)
 }
 
 fn selected_channels(channels: u16, pair: Option<[u16; 2]>) -> Result<Vec<usize>> {
@@ -207,15 +211,14 @@ fn build_stream(
         cpal::SampleFormat::I64 => build!(i64),
         cpal::SampleFormat::U64 => build!(u64),
         _ => {
-            return Err(CaptureError::Cpal(format!(
-                "unsupported sample format {format:?}"
-            )))
+            return Err(CaptureError::Open(
+                OpenReason::Format,
+                format!("unsupported sample format {format:?}"),
+            ))
         }
     }
-    .map_err(|e| CaptureError::Cpal(e.to_string()))?;
-    stream
-        .play()
-        .map_err(|e| CaptureError::Cpal(e.to_string()))?;
+    .map_err(probe::classify)?;
+    stream.play().map_err(probe::classify)?;
     Ok(CaptureHandle {
         _stream: stream,
         sample_rate,
