@@ -15,7 +15,7 @@ fn new() -> Conductor {
             x,
         })
         .collect::<Vec<_>>();
-    Conductor::new(&places, 7)
+    Conductor::new(&places, 7, None)
 }
 fn check(values: impl IntoIterator<Item = f64>, expected: &[&str], at: u64) {
     let values: Vec<_> = values.into_iter().collect();

@@ -299,7 +299,7 @@ impl AuditionRenderer {
             );
         }
         if self.playing.as_ref().map(|s| s.0) != Some(p.revision) {
-            let mut c = Conductor::new(&places(lamps), 7);
+            let mut c = Conductor::new(&places(lamps), 7, None);
             let (look, level) = match p.step {
                 0..=8 => (p.step, 0.56),
                 10 => (0, 0.07),

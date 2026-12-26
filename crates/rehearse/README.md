@@ -32,3 +32,26 @@ cargo test -p guard -p rehearse -- --include-ignored
 ```
 
 最後のコマンドは Node.js がある環境で、10分の演出を全コマ再計算して Rust と照合します。
+
+## 聞いた音から5構成を再生する
+
+`listen::wav_csv` の2ファイルをそのまま使えます。次の例では操作なし、種7、先出し0ms、明るさと上限100%、20msごとに即送信成功として処理します。出力先の親フォルダーを先に用意してください。
+
+```sh
+cargo run -j 6 --release -p rehearse --example conduct -- heard.csv grids.csv preview
+cargo run -j 6 --release -p rehearse --example conduct -- heard.csv grids.csv calm-preview calm
+```
+
+4灯の帯が `preview.png`、数表が `preview-{1,2,4,8,b3}.tsv` です。b3 は電球だけ3灯です。最後に `minus6@1200020` などを足すと、その時刻の入力から復帰を測ります。音量変更自体は入力側で用意します。正解がない列の拍の誤り率は NA です。
+
+## 演出の調整
+
+`design/v2/prototype/conductor.js` 内の `T` が9種の振り付けの値、`LOOKS` が対象の流れと拍の要否、`PALETTES` が配色です。配色の順は Rust の PaletteId と同じに保ちます。値の変更後に次の1コマンドで Rust の定数、契約、試し画面用の写しをまとめて作り直します。式の変更は両言語で行います。
+
+```sh
+node design/v2/contract/make_contract.js
+```
+
+`--check` を付けると書き込まずに照合します。差分を確認し、変更理由と行数を記録してから `cargo test -j 6 -p conductor -p rehearse -p guard` を実行します。
+
+実行時は `Conductor::new(&lamps, seed, noise_floor_db)` に測定値を dBFS で渡します。未測定なら None です。おだやか出力では操作の前に `set_low_stimulation(true)` を呼び、入力の grid を None にして、Guard の Policy.low_stimulation も有効にします。通常の拍の見失いではこの設定を変えません。試し画面は専用のインスタンスで実行します。

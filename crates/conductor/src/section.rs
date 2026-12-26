@@ -65,7 +65,7 @@ impl Gate {
             if self.loud_for > if beat || slow > -45. { 0.3 } else { 6. } {
                 self.idle = false
             }
-        } else if self.calm > if f.signal { 10. } else { 3. } {
+        } else if self.calm > if f.signal { 8. } else { 3. } {
             self.idle = true
         }
         if self.idle {
@@ -126,9 +126,10 @@ pub struct Section {
     thin_for: f64,
 }
 impl Section {
-    pub fn new() -> Self {
+    pub fn new(noise_floor_db: Option<f32>) -> Self {
         Self {
             gate: Gate {
+                noise: noise_floor_db.map(f64::from),
                 calm: 9.,
                 idle: true,
                 ..Default::default()

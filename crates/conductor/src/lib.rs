@@ -42,87 +42,7 @@ struct Palette {
     mood: [f64; 2],
     colors: [(f64, f64); 3],
 }
-const PALETTES: [Palette; 12] = [
-    Palette {
-        id: PaletteId::Embers,
-        mood: [0.4, 0.7],
-        colors: [(28., 0.24), (58., 0.19), (350., 0.2)],
-    },
-    Palette {
-        id: PaletteId::Dusk,
-        mood: [0.6, 0.4],
-        colors: [(318., 0.2), (38., 0.2), (80., 0.15)],
-    },
-    Palette {
-        id: PaletteId::Deepsea,
-        mood: [0.2, 0.3],
-        colors: [(258., 0.22), (212., 0.14), (62., 0.17)],
-    },
-    Palette {
-        id: PaletteId::Wisteria,
-        mood: [0.5, 0.3],
-        colors: [(298., 0.19), (338., 0.17), (85., 0.14)],
-    },
-    Palette {
-        id: PaletteId::Moss,
-        mood: [0.4, 0.2],
-        colors: [(158., 0.13), (84., 0.15), (40., 0.19)],
-    },
-    Palette {
-        id: PaletteId::Ice,
-        mood: [0.8, 0.5],
-        colors: [(236., 0.15), (205., 0.06), (352., 0.19)],
-    },
-    Palette {
-        id: PaletteId::Garnet,
-        mood: [0.1, 0.9],
-        colors: [(14., 0.24), (32., 0.22), (215., 0.13)],
-    },
-    Palette {
-        id: PaletteId::Amber,
-        mood: [0.7, 0.3],
-        colors: [(48., 0.19), (76., 0.15), (250., 0.18)],
-    },
-    Palette {
-        id: PaletteId::Mist,
-        mood: [0.2, 0.1],
-        colors: [(268., 0.1), (292., 0.13), (55., 0.16)],
-    },
-    Palette {
-        id: PaletteId::Neon,
-        mood: [0.5, 0.9],
-        colors: [(345., 0.24), (268., 0.23), (190., 0.13)],
-    },
-    Palette {
-        id: PaletteId::Citrus,
-        mood: [0.9, 0.7],
-        colors: [(55., 0.19), (98., 0.17), (345., 0.21)],
-    },
-    Palette {
-        id: PaletteId::Candle,
-        mood: [0.5, 0.0],
-        colors: [(52., 0.13), (72., 0.1), (28., 0.2)],
-    },
-];
-const ORDER: [LookId; 9] = [Drift, Rest, Tide, Pass, Swap, Heart, Call, Full, Rise];
-impl LookId {
-    pub fn uses_beat(self) -> bool {
-        matches!(self, Pass | Swap | Heart | Call | Full)
-    }
-    fn fits(self, k: Kind) -> bool {
-        match self {
-            Drift => matches!(k, Idle | Quiet | Break | Groove),
-            Rest => matches!(k, Quiet | Break),
-            Tide => matches!(k, Groove | Break | Drive),
-            Pass => matches!(k, Groove | Drive),
-            Swap => matches!(k, Groove | Break | Drive),
-            Heart => matches!(k, Drive | Groove | Peak),
-            Call => matches!(k, Drive | Peak),
-            Full => matches!(k, Peak),
-            Rise => matches!(k, Build),
-        }
-    }
-}
+include!("tuning.rs");
 pub type Light = Vec<[f64; 3]>;
 
 pub fn audition_heard(at_ms: u64) -> Heard {
@@ -256,69 +176,99 @@ impl Lamp {
         let accent = s.accent && i == s.pick % n;
         match look {
             Drift => [
-                0.45 + 0.55 * noise(t / 7., all * 1.3),
-                noise(t / 11. + 4., all * 0.9),
+                drift::BASE + drift::DEPTH * noise(t / drift::PERIOD, all * drift::SPREAD),
+                noise(
+                    t / drift::COLOR_PERIOD + drift::OFFSET,
+                    all * drift::COLOR_SPREAD,
+                ),
                 0.,
             ],
             Rest => {
-                let u = smooth(1.1 - distance(t / 9. % total, all, total));
-                [0.10 + 0.9 * u, 0.35 + 0.5 * u, 0.]
+                let u = smooth(rest::WIDTH - distance(t / rest::PERIOD % total, all, total));
+                [rest::BASE + rest::DEPTH * u, rest::KEY + rest::TINT * u, 0.]
             }
             Tide => {
-                let u = 0.35 * swell + 0.65 * wave(t / 6.5);
+                let u = tide::SWELL * swell + tide::WAVE * wave(t / tide::PERIOD);
                 if strip {
-                    [0.20 + 0.75 * u, 0.15 + 0.3 * u, 0.]
+                    [tide::BASE + tide::DEPTH * u, tide::KEY + tide::TINT * u, 0.]
                 } else {
                     [
-                        0.90 - 0.68 * u * (0.7 + 0.3 * (i % 2.)),
-                        0.55 + 0.4 * noise(t / 9., i),
+                        tide::BULB - tide::DIP * u * (tide::EVEN + tide::ODD * (i % 2.)),
+                        tide::BULB_KEY + tide::BULB_TINT * noise(t / tide::COLOR_PERIOD, i),
                         0.,
                     ]
                 }
             }
-            Pass if strip => [0.40 + 0.12 * wave(k / 8.), 0.1, 0.],
+            Pass if strip => [
+                pass::RIBBON + pass::DEPTH * wave(k / pass::PERIOD),
+                pass::KEY,
+                0.,
+            ],
             Pass => {
                 let n = n.max(2.);
-                let u = k / 2.;
-                let p = (u.floor() + smooth((u.fract() - 0.7) / 0.3)).rem_euclid(n);
+                let u = k / pass::BEATS;
+                let p = (u.floor() + smooth((u.fract() - pass::FADE) / (1. - pass::FADE)))
+                    .rem_euclid(n);
                 let d = distance(p, i, n);
                 [
-                    0.22 + 0.78 * smooth(1. - d),
-                    0.6 + 0.4 * (1. - d),
-                    if self.n > 2. && accent { 0.85 } else { 0. },
+                    pass::BASE + pass::PEAK * smooth(1. - d),
+                    (pass::BULB_KEY + pass::TINT * (1. - d)).clamp(0., 1.),
+                    if self.n > 2. && accent {
+                        pass::ACCENT
+                    } else {
+                        0.
+                    },
                 ]
             }
             Swap => {
-                let u = k / 8.;
-                let a = wave((u.floor() + smooth((u.fract() - 0.82) / 0.18) + all % 2.) / 2.);
-                [0.30 + 0.56 * a + 0.10 * hit(k / 2., 2.), a, 0.]
+                let u = k / swap::BEATS;
+                let a = wave(
+                    (u.floor() + smooth((u.fract() - swap::FADE) / (1. - swap::FADE)) + all % 2.)
+                        / 2.,
+                );
+                [
+                    swap::BASE + swap::DEPTH * a + swap::PULSE * hit(k / swap::PERIOD, swap::DECAY),
+                    a,
+                    0.,
+                ]
             }
-            Heart if strip || none && i == 0. => [0.16 + 0.84 * hit(k, 3.2), 0.25, 0.],
+            Heart if strip || none && i == 0. => [
+                heart::BASE + heart::DEPTH * hit(k, heart::DECAY),
+                heart::KEY,
+                0.,
+            ],
             Heart => [
-                0.46 + 0.15 * wave(k / 16. + i / n),
-                0.85,
-                if accent { 0.9 } else { 0. },
+                heart::BULB + heart::WAVE * wave(k / heart::PERIOD + i / n),
+                heart::BULB_KEY,
+                if accent { heart::ACCENT } else { 0. },
             ],
             Call => {
-                let on = (strip || none && i % 2. == 0.) == ((k / 4.).fract() < 0.5);
+                let on = (strip || none && i % 2. == 0.) == ((k / call::BEATS).fract() < 0.5);
                 [
-                    0.26 + if on { 0.5 * hit(k, 2.) + 0.2 } else { 0. },
-                    if strip { 0.1 } else { 0.9 },
+                    call::BASE
+                        + if on {
+                            call::DEPTH * hit(k, call::DECAY) + call::ANSWER
+                        } else {
+                            0.
+                        },
+                    if strip { call::KEY } else { call::BULB_KEY },
                     0.,
                 ]
             }
             Full => [
-                0.28 + 0.72 * hit(k, 3.),
-                if strip { 0.3 } else { 0.75 },
-                if !strip && n > 1. && i == (k / 4.).floor() % n {
-                    0.95
+                full::BASE + full::DEPTH * hit(k, full::DECAY),
+                if strip { full::KEY } else { full::BULB_KEY },
+                if !strip && n > 1. && i == (k / full::BEATS).floor() % n {
+                    full::ACCENT
                 } else {
                     0.
                 },
             ],
             Rise => [
-                0.30 + 0.35 * s.sec.tension + 0.12 * noise(t / 3., all * 2.),
-                mix(0.2, 0.95, s.sec.tension),
+                rise::BASE
+                    + rise::SLOPE * s.sec.tension
+                    + rise::DEPTH * noise(t / rise::PERIOD, all * rise::SPREAD),
+                mix(rise::KEY, rise::TINT, s.sec.tension),
                 0.,
             ],
         }
@@ -380,6 +330,7 @@ pub struct Conductor {
     bias: f64,
     keep: bool,
     manual_until: f64,
+    low_stimulation: bool,
     fixed: Option<f64>,
     accent: bool,
     pick: f64,
@@ -388,7 +339,7 @@ pub struct Conductor {
     snap: Option<Light>,
 }
 impl Conductor {
-    pub fn new(places: &[LampPlace], seed: u64) -> Self {
+    pub fn new(places: &[LampPlace], seed: u64, noise_floor_db: Option<f32>) -> Self {
         let mut order: Vec<_> = (0..places.len()).collect();
         order.sort_by(|&a, &b| places[a].x.total_cmp(&places[b].x));
         let none = places.iter().all(|p| p.kind == LampKind::Bulb);
@@ -425,7 +376,7 @@ impl Conductor {
                 half: 1.,
             },
 
-            sec: Section::new(),
+            sec: Section::new(noise_floor_db),
             grid: None,
             last: None,
             last_bar: None,
@@ -457,6 +408,7 @@ impl Conductor {
             bias: 1.,
             keep: false,
             manual_until: -1.,
+            low_stimulation: false,
             fixed: None,
             accent: false,
             pick: 0.,
@@ -501,7 +453,11 @@ impl Conductor {
     fn choose(&mut self, kind: Kind, dur: f64) {
         let mut best = (f64::INFINITY, self.look);
         for id in ORDER {
-            if !id.fits(kind) || (id.uses_beat() && self.w <= 0.35 && kind != Peak) {
+            if self.low_stimulation && id.uses_beat() {
+                continue;
+            }
+            let calm_peak = self.low_stimulation && kind == Peak && id == Tide;
+            if !calm_peak && !id.fits(kind) || (id.uses_beat() && self.w <= 0.35 && kind != Peak) {
                 continue;
             }
             let recent = self
@@ -537,16 +493,45 @@ impl Conductor {
         self.duration = dur;
     }
     pub fn audition(&mut self, look: LookId, level: f64, palette: PaletteId) {
+        let look = if self.low_stimulation && look.uses_beat() {
+            Drift
+        } else {
+            look
+        };
         self.keep = true;
         self.look = look;
         self.prev = look;
         self.x = 1.;
-        self.w = 1.;
+        self.w = if self.low_stimulation { 0. } else { 1. };
         self.fixed = Some(level);
         self.level = level;
         self.pal = palette;
         self.from = palette;
         self.pal_t = 1.;
+    }
+    /// Set before processing hands or frames. A missing grid alone means lost beat,
+    /// which still permits free-running peak choreography.
+    pub fn set_low_stimulation(&mut self, on: bool) {
+        if on == self.low_stimulation {
+            return;
+        }
+        self.low_stimulation = on;
+        if on {
+            self.grid = None;
+            self.last_bar = None;
+            self.w = 0.;
+            if self.look.uses_beat() {
+                self.look = if matches!(self.sec.kind, Peak | Drive) {
+                    Tide
+                } else {
+                    Drift
+                };
+                self.look_at = self.t;
+            }
+            self.prev = self.look;
+            self.snap = None;
+            self.x = 1.;
+        }
     }
     pub fn hand(&mut self, h: Hand) {
         match h {
@@ -557,7 +542,12 @@ impl Conductor {
                 self.choose(self.sec.kind, 1.2);
                 self.choose_palette(2.5)
             }
-            Hand::Strength(v) => self.bias = v as f64,
+            Hand::Strength(v) => {
+                if v.is_finite() {
+                    self.bias = f64::from(v).max(0.)
+                }
+            }
+            Hand::Look(id) if self.low_stimulation && id.uses_beat() => {}
             Hand::Look(id) => {
                 self.manual_until = self.t + 120.;
                 self.enter(id, 0.4);
@@ -588,6 +578,9 @@ impl Conductor {
         }
     }
     pub fn ahead(&self, heard: &Heard, seconds: f32) -> Vec<Light> {
+        if !seconds.is_finite() || seconds <= 0. {
+            return Vec::new();
+        }
         let mut c = self.clone();
         let mut f = *heard;
         let lead = self
@@ -603,6 +596,10 @@ impl Conductor {
             .collect()
     }
     pub fn step(&mut self, f: &Heard, output_at_ms: u64) -> Light {
+        let f = &Heard {
+            grid: if self.low_stimulation { None } else { f.grid },
+            ..*f
+        };
         let dt = self.last.replace(f.at_ms).map_or(0.02, |at| {
             f.at_ms.saturating_sub(at).min(100) as f64 / 1000.
         });
@@ -614,7 +611,12 @@ impl Conductor {
         let trust = smooth((f.grid.map_or(0., |g| g.confidence as f64) - 0.72) / 0.18);
         self.w = ema(self.w, trust, dt, if trust > self.w { 1.6 } else { 0.5 });
         self.free += dt / 2.6;
-        let s = ((self.sec.low - (self.sec.low_hi - 16.)) / 16.).clamp(0., 1.);
+        let low_hi = if self.fixed.is_some() {
+            -16.
+        } else {
+            self.sec.low_hi
+        };
+        let s = ((self.sec.low - (low_hi - 16.)) / 16.).clamp(0., 1.);
         self.swell = ema(self.swell, s, dt, if s > self.swell { 0.8 } else { 2. });
         // Both phases are sampled before this frame's automatic transitions.
         let (prev_off, off) = (self.prev_off, self.off);
@@ -705,7 +707,17 @@ impl Conductor {
             .unwrap_or_else(|| ema(self.level, target, dt, tau));
         self.x = (self.x + dt / self.duration).min(1.);
         self.pal_t = (self.pal_t + dt / self.pal_dur).min(1.);
-        self.render(dt, prev_off, off)
+        self.render(dt, prev_off, off);
+        // Lift only the entire-room minimum, preserving hue and lamp ratios.
+        if f.signal && self.fixed.is_none() && self.bias > 0. {
+            let max = self.out.iter().flatten().copied().fold(0., f64::max);
+            if max > 0. && max < 0.021 {
+                for v in self.out.iter_mut().flatten() {
+                    *v *= 0.021 / max;
+                }
+            }
+        }
+        self.out.clone()
     }
     fn values(&self, l: &Lamp, id: LookId, offset: f64) -> [f64; 3] {
         if !id.uses_beat() {
@@ -719,7 +731,7 @@ impl Conductor {
         q[0] = 0.5 + (q[0] - 0.5) * 0.55;
         std::array::from_fn(|j| mix(q[j], b[j], self.w))
     }
-    fn render(&mut self, dt: f64, prev_off: f64, off: f64) -> Light {
+    fn render(&mut self, dt: f64, prev_off: f64, off: f64) {
         let x = smooth(self.x);
         let pt = smooth(self.pal_t);
         let cols: [[f64; 3]; 3] = std::array::from_fn(|i| {
@@ -744,7 +756,6 @@ impl Conductor {
                 *out = ema(*out, lin, dt, if lin > *out { 0.035 } else { 0.07 })
             }
         }
-        self.out.clone()
     }
 }
 #[cfg(test)]

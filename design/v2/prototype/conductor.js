@@ -42,7 +42,7 @@ class Section {
     const faint = !f.signal || (!beat && raw < floor) || (!beat && (this.music !== null ? this.rawSlow < this.music - 30 : this.rawSlow < -45 && this.rawVar < 3))
     this.calm = faint ? this.calm + dt : 0; this.loudFor = faint ? 0 : (this.loudFor ?? 0) + dt
     if (this.idle) { if (this.loudFor > (beat || this.rawSlow > -45 ? .3 : 6)) this.idle = false } // 小さい音だけなら、動きのある音が6秒続くまで曲とみなさない
-     else if (this.calm > (f.signal ? 10 : 3)) this.idle = true
+     else if (this.calm > (f.signal ? 8 : 3)) this.idle = true
     if (this.idle) return { ...f, signal: false }
     if (!faint) this.music = ema(this.music ?? raw, Math.max(raw, this.rawSlow), dt, this.rawSlow > (this.music ?? raw) ? 5 : 120)
     f = { ...f, signal: true, loud: f.signal ? f.loud : Math.max(f.loud, this.rawSlow - 12) }
@@ -119,16 +119,28 @@ class BeatClock {
 const wave = x => .5 - .5 * Math.cos(2 * Math.PI * x), hit = (k, d) => { const p = k - Math.floor(k); return p < .12 ? Math.sin(p / .12 * Math.PI / 2) : Math.exp(-(p - .12) * d) * clamp((1 - p) * 8) }
 const noise = (x, y) => .5 + .25 * (Math.sin(x * 1.7 + y * 2.3) + Math.sin(x * .73 - y * 3.1 + 1.9))
 // 灯: {strip, i(同じ種類の中の順), n(同じ種類の数), all(全体の順), N}。戻り値 [強さ0..1, 地→主 0..1, 差し色 0..1]
+// Edit the look parameters here, then run node design/v2/contract/make_contract.js.
+const T = {
+  drift: { base: 0.45, depth: 0.55, period: 7, spread: 1.3, colorPeriod: 11, offset: 4, colorSpread: 0.9 },
+  rest: { period: 9, width: 1.1, base: 0.1, depth: 0.9, key: 0.35, tint: 0.5 },
+  tide: { swell: 0.35, wave: 0.65, period: 6.5, base: 0.2, depth: 0.75, key: 0.15, tint: 0.3, bulb: 0.9, dip: 0.68, even: 0.7, odd: 0.3, bulbKey: 0.55, bulbTint: 0.4, colorPeriod: 9 },
+  pass: { ribbon: 0.4, depth: 0.12, period: 8, key: 0.1, beats: 2, fade: 0.7, base: 0.22, peak: 0.78, bulbKey: 0.6, tint: 0.4, accent: 0.85 },
+  swap: { beats: 8, fade: 0.82, base: 0.3, depth: 0.56, pulse: 0.1, period: 2, decay: 2 },
+  heart: { base: 0.16, depth: 0.84, decay: 3.2, key: 0.25, bulb: 0.46, wave: 0.15, period: 16, bulbKey: 0.85, accent: 0.9 },
+  call: { beats: 4, decay: 2, base: 0.26, depth: 0.5, answer: 0.2, key: 0.1, bulbKey: 0.9 },
+  full: { decay: 3, beats: 4, base: 0.28, depth: 0.72, key: 0.3, bulbKey: 0.75, accent: 0.95 },
+  rise: { base: 0.3, slope: 0.35, depth: 0.12, period: 3, spread: 2, key: 0.2, tint: 0.95 },
+}
 const LOOKS = {
-  drift: { name: '漂う', in: ['idle', 'quiet', 'break', 'groove'], beat: 0, f: (L, k, s) => [.45 + .55 * noise(s.t / 7, L.all * 1.3), noise(s.t / 11 + 4, L.all * .9), 0] },
-  rest: { name: '余白', in: ['quiet', 'break'], beat: 0, f: (L, k, s) => { const p = s.t / 9 % L.N, d = Math.min(Math.abs(p - L.all), L.N - Math.abs(p - L.all)); return [.10 + .9 * smooth(1.1 - d, 0, 1), .35 + .5 * smooth(1.1 - d, 0, 1), 0] } },
-  tide: { name: '満ち引き', in: ['groove', 'break', 'drive'], beat: 0, f: (L, k, s) => { const u = .35 * s.swell + .65 * wave(s.t / 6.5); return L.strip ? [.20 + .75 * u, .15 + .3 * u, 0] : [.90 - .68 * u * (.7 + .3 * (L.i % 2)), .55 + .4 * noise(s.t / 9, L.i), 0] } },
-  pass: { name: '受け渡し', in: ['groove', 'drive'], beat: 1, f: (L, k, s) => { if (L.strip) return [.40 + .12 * wave(k / 8), .1, 0]; const n = Math.max(2, L.n), u = k / 2, p = ((Math.floor(u) + smooth(u % 1, .7, 1)) % n + n) % n, d = Math.min(Math.abs(p - L.i), n - Math.abs(p - L.i)); return [.22 + .78 * smooth(1 - d, 0, 1), .6 + .4 * (1 - d), L.n > 2 && L.i === s.pick % L.n && s.accent ? .85 : 0] } },
-  swap: { name: '入れ替え', in: ['groove', 'break', 'drive'], beat: 1, f: (L, k, s) => { const u = k / 8, side = (Math.floor(u) + smooth(u % 1, .82, 1)); const a = .5 - .5 * Math.cos(Math.PI * (side + (L.all % 2))); return [.30 + .56 * a + .10 * hit(k / 2, 2), a, 0] } },
-  heart: { name: '鼓動', in: ['drive', 'groove', 'peak'], beat: 1, f: (L, k, s) => L.strip || (L.none && L.i === 0) ? [.16 + .84 * hit(k, 3.2), .25, 0] : [.46 + .15 * wave(k / 16 + L.i / L.n), .85, L.i === s.pick % L.n && s.accent ? .9 : 0] },
-  call: { name: '掛け合い', in: ['drive', 'peak'], beat: 1, f: (L, k, s) => { const u = (k / 4) % 1, on = L.strip || (L.none && L.i % 2 === 0) ? u < .5 : u >= .5, v = on ? hit(k, 2) : 0; return [.26 + .5 * v + (on ? .2 : 0), L.strip ? .1 : .9, 0] } },
-  full: { name: '全景', in: ['peak'], beat: 1, f: (L, k, s) => { const h = hit(k, 3), a = Math.floor(k / 4) % Math.max(1, L.n); return [.28 + .72 * h, L.strip ? .3 : .75, !L.strip && L.n > 1 && L.i === a ? .95 : 0] } },
-  rise: { name: 'せり上がり', in: ['build'], beat: 0, f: (L, k, s) => [.30 + .35 * s.tension + .12 * noise(s.t / 3, L.all * 2), mix(.2, .95, s.tension), 0] },
+  drift: { name: '漂う', in: ['idle', 'quiet', 'break', 'groove'], beat: 0, f: (L, k, s) => [T.drift.base + T.drift.depth * noise(s.t / T.drift.period, L.all * T.drift.spread), noise(s.t / T.drift.colorPeriod + T.drift.offset, L.all * T.drift.colorSpread), 0] },
+  rest: { name: '余白', in: ['quiet', 'break'], beat: 0, f: (L, k, s) => { const p = s.t / T.rest.period % L.N, d = Math.min(Math.abs(p - L.all), L.N - Math.abs(p - L.all)); return [T.rest.base + T.rest.depth * smooth(T.rest.width - d, 0, 1), T.rest.key + T.rest.tint * smooth(T.rest.width - d, 0, 1), 0] } },
+  tide: { name: '満ち引き', in: ['groove', 'break', 'drive'], beat: 0, f: (L, k, s) => { const u = T.tide.swell * s.swell + T.tide.wave * wave(s.t / T.tide.period); return L.strip ? [T.tide.base + T.tide.depth * u, T.tide.key + T.tide.tint * u, 0] : [T.tide.bulb - T.tide.dip * u * (T.tide.even + T.tide.odd * (L.i % 2)), T.tide.bulbKey + T.tide.bulbTint * noise(s.t / T.tide.colorPeriod, L.i), 0] } },
+  pass: { name: '受け渡し', in: ['groove', 'drive'], beat: 1, f: (L, k, s) => { if (L.strip) return [T.pass.ribbon + T.pass.depth * wave(k / T.pass.period), T.pass.key, 0]; const n = Math.max(2, L.n), u = k / T.pass.beats, p = ((Math.floor(u) + smooth(u % 1, T.pass.fade, 1)) % n + n) % n, d = Math.min(Math.abs(p - L.i), n - Math.abs(p - L.i)); return [T.pass.base + T.pass.peak * smooth(1 - d, 0, 1), clamp(T.pass.bulbKey + T.pass.tint * (1 - d)), L.n > 2 && L.i === s.pick % L.n && s.accent ? T.pass.accent : 0] } },
+  swap: { name: '入れ替え', in: ['groove', 'break', 'drive'], beat: 1, f: (L, k, s) => { const u = k / T.swap.beats, side = (Math.floor(u) + smooth(u % 1, T.swap.fade, 1)); const a = .5 - .5 * Math.cos(Math.PI * (side + (L.all % 2))); return [T.swap.base + T.swap.depth * a + T.swap.pulse * hit(k / T.swap.period, T.swap.decay), a, 0] } },
+  heart: { name: '鼓動', in: ['drive', 'groove', 'peak'], beat: 1, f: (L, k, s) => L.strip || (L.none && L.i === 0) ? [T.heart.base + T.heart.depth * hit(k, T.heart.decay), T.heart.key, 0] : [T.heart.bulb + T.heart.wave * wave(k / T.heart.period + L.i / L.n), T.heart.bulbKey, L.i === s.pick % L.n && s.accent ? T.heart.accent : 0] },
+  call: { name: '掛け合い', in: ['drive', 'peak'], beat: 1, f: (L, k, s) => { const u = (k / T.call.beats) % 1, on = L.strip || (L.none && L.i % 2 === 0) ? u < .5 : u >= .5, v = on ? hit(k, T.call.decay) : 0; return [T.call.base + T.call.depth * v + (on ? T.call.answer : 0), L.strip ? T.call.key : T.call.bulbKey, 0] } },
+  full: { name: '全景', in: ['peak'], beat: 1, f: (L, k, s) => { const h = hit(k, T.full.decay), a = Math.floor(k / T.full.beats) % Math.max(1, L.n); return [T.full.base + T.full.depth * h, L.strip ? T.full.key : T.full.bulbKey, !L.strip && L.n > 1 && L.i === a ? T.full.accent : 0] } },
+  rise: { name: 'せり上がり', in: ['build'], beat: 0, f: (L, k, s) => [T.rise.base + T.rise.slope * s.tension + T.rise.depth * noise(s.t / T.rise.period, L.all * T.rise.spread), mix(T.rise.key, T.rise.tint, s.tension), 0] },
 }
 const LEVEL = { idle: .07, quiet: .11, break: .17, build: .26, groove: .38, drive: .56, peak: 1 }
 
@@ -188,6 +200,10 @@ class Conductor {
       const y = clamp(this.level * v[0]), warm = smooth(.05 - y, 0, .05) * .5, w0 = tint([60, .12])
       const lin = c.map((x, j) => mix(x, w0[j], warm) * y), o = this.out[i]
       return this.out[i] = o.map((p, j) => ema(p, lin[j], dt, lin[j] > p ? .035 : .07)) }); this.val = val // 灯具より速い変化を作らない
+    if (f.signal && this.fixed === undefined && this.bias > 0) {
+      const max = Math.max(...this.out.flat())
+      if (max > 0 && max < .021) for (const rgb of this.out) for (let j = 0; j < 3; j++) rgb[j] *= .021 / max
+    }
     return this.frame }
 }
 
@@ -199,6 +215,6 @@ class Flash { constructor() { this.lo = this.hi = 0; this.dir = 0; this.edge = f
     else { this.lo = Math.min(this.lo, v); this.hi = Math.max(this.hi, v) } return this.done.length } }
 // 旧い評価用の入力(連続した拍番号)を契約の形に直す
 function heard(f) { const g = f.grid; return { at_ms: f.t * 1000, low: f.low, mid: f.mid, high: f.high, loud: f.loud, signal: f.signal, grid: g && g.conf > 0 && g.bpm > 0 ? { period_ms: 60000 / g.bpm, anchor_ms: f.t * 1000 - (g.beat - Math.floor(g.beat)) * 60000 / g.bpm, downbeat: g.bar == null ? null : ((Math.floor(g.beat) % 4) + 4) % 4, confidence: g.conf } : null } }
-root.Huebeat = { heard, BeatClock, Conductor, Section, Flash, LOOKS, PALETTES, LEVEL, tint, clamp, mix, smooth }
+root.Huebeat = { heard, BeatClock, Conductor, Section, Flash, T, LOOKS, PALETTES, LEVEL, tint, clamp, mix, smooth }
 if (typeof module !== 'undefined') module.exports = root.Huebeat
 })(typeof globalThis !== 'undefined' ? globalThis : this)

@@ -3,7 +3,25 @@
 // 期待値は、書き出した入力ファイルを読み直して計算する。移植側も同じファイルだけで同じ答えになる。
 const fs = require('fs'), path = require('path'), H = require('../prototype/conductor.js'), { Guard, Desk } = require('../prototype/guard.js')
 const CHECK = process.argv.includes('--check'); let bad = 0
-const put = (name, text) => { const p = path.join(__dirname, name); if (CHECK) { const same = fs.existsSync(p) && fs.readFileSync(p, 'utf8') === text; if (!same) bad++; console.log(same ? '同じ ' : '違う ', name) } else { fs.writeFileSync(p, text); console.log(name, (text.length / 1024).toFixed(0) + 'KB') } return text }
+const put = (name, text) => {
+  const p = path.join(__dirname, name)
+  if (CHECK) {
+    let actual = fs.existsSync(p) && fs.readFileSync(p, 'utf8')
+    // The app fixtures and generated Rust live outside the LF-only contract directory.
+    if (actual && name.startsWith('../')) actual = actual.replace(/\r\n/g, '\n')
+    const same = actual === text
+    if (!same) bad++
+    console.log(same ? '同じ ' : '違う ', name)
+  } else {
+    fs.writeFileSync(p, text)
+    console.log(name, (text.length / 1024).toFixed(0) + 'KB')
+  }
+  if (name === 'audition-heard.csv' || name === 'expected-audition.csv') {
+    put('../../../crates/conductor/' + name, text)
+  }
+  return text
+}
+put('../../../crates/conductor/src/tuning.rs', require('./tuning.js')(H))
 const csv = (head, rows) => head + '\n' + rows.map(r => r.join(',')).join('\n') + '\n'
 const read = text => { const [h, ...r] = text.trim().split('\n').map(l => l.split(',')); return r.map(x => Object.fromEntries(h.map((k, i) => [k, x[i] === '' ? null : isNaN(x[i]) ? x[i] : +x[i]]))) }
 const LAMPS = [{ x: 0, strip: true }, { x: -.8 }, { x: .2 }, { x: .8 }]
