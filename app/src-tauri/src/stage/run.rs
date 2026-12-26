@@ -18,6 +18,16 @@ fn seed() -> u64 {
     );
     NEXT.fetch_add(1, Ordering::Relaxed) % 2147483646 + 1
 }
+#[test]
+fn seeds_and_recovery_master() {
+    let seeds: std::collections::HashSet<_> = (0..1000).map(|_| seed()).collect();
+    assert_eq!(seeds.len(), 1000);
+    assert!(seeds.iter().all(|s| (1..=2147483646).contains(s)));
+    for (time, value) in [(500, 0.), (2000, 0.5), (3500, 1.), (4000, 1.)] {
+        assert_eq!(master(time, Some(500), false), value);
+        assert_eq!(master(time, Some(500), true), 0.);
+    }
+}
 fn frame(lamps: &[OutputLamp], rgb: &guard::Light) -> LightFrame {
     LightFrame {
         channels: lamps

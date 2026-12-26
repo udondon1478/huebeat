@@ -33,7 +33,7 @@ impl Preferences {
             p.confirmed = false;
             p.cap = 100;
         }
-        if p.cap > 100 || p.ahead_ms > 500 {
+        if !(10..=100).contains(&p.cap) || p.ahead_ms > 500 {
             return Err(std::io::ErrorKind::InvalidData.into());
         }
         Ok(p)

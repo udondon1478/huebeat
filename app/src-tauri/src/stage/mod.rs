@@ -20,6 +20,8 @@ pub mod setup;
 #[cfg(test)]
 mod signals;
 mod sound;
+#[cfg(test)]
+mod tests;
 mod trouble;
 mod view;
 use resume::Preferences;

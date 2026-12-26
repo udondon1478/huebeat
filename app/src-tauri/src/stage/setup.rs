@@ -92,6 +92,7 @@ impl Stage {
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     Sound,
+    Bright,
     Select(usize),
     Noise,
     AcceptInput,
@@ -116,6 +117,18 @@ pub async fn stage_action(
 ) -> Result<AppView, ()> {
     match action {
         Action::End => stage.stop().await,
+        Action::Bright => {
+            {
+                let mut s = stage.inner.lock().unwrap();
+                if s.active.is_some() || s.invalid || s.view.screen != "ended" {
+                    return Err(());
+                }
+                s.prefs.confirmed = false;
+            }
+            if !stage.start() {
+                return Err(());
+            }
+        }
         Action::Black => stage.black(false),
         Action::Records => {
             let dir = stage.dir.join("performances");
@@ -129,6 +142,12 @@ pub async fn stage_action(
         Action::Legacy | Action::Sound => {
             stage.stop().await;
             let sound = matches!(action, Action::Sound);
+            if !sound && stage.view().blackout {
+                let _ = stage.session.blackout(BlackoutArgs {
+                    enabled: true,
+                    session_id: None,
+                });
+            }
             {
                 let mut s = stage.inner.lock().unwrap();
                 s.view.screen = if sound { "setup-sound" } else { "legacy" };
@@ -140,7 +159,7 @@ pub async fn stage_action(
             }
         }
         Action::Start => {
-            if !stage.start() {
+            if stage.view().screen != "ended" || !stage.start() {
                 return Err(());
             }
         }
@@ -170,8 +189,14 @@ pub async fn stage_action(
                     s.view.setup.signal_ms = 0;
                     s.view.setup.measuring_ms = None;
                 }
-                Action::Noise if sound => s.view.setup.measuring_ms = Some(0),
-                Action::AcceptInput if sound && s.view.setup.signal_ms >= 3000 => {
+                Action::Noise if sound && s.view.setup.measuring_ms.is_none() => {
+                    s.view.setup.measuring_ms = Some(0)
+                }
+                Action::AcceptInput
+                    if sound
+                        && s.view.setup.signal_ms >= 3000
+                        && s.view.setup.measuring_ms.is_none() =>
+                {
                     s.prefs.confirmed = false;
                     save = true;
                 }

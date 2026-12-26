@@ -15,7 +15,10 @@
 .setupStage nav { display:flex; flex-direction:column; background:#303133; padding:28px 0 20px }
 .setupStage nav h2 {font-size:18px;padding:0 28px 22px}
 .setupStage nav ul {padding:0}
-.setupStage nav li {list-style:none;display:flex;align-items:baseline;justify-content:space-between;padding:13px 28px;font-size:18px}
+.setupStage nav li {list-style:none;display:flex;align-items:baseline;justify-content:space-between;padding:13px 28px;font-size:18px;line-height:1.55}
+.setupStage nav li:not(.on) {color:var(--sub)}
+.setupStage .row[aria-pressed=true] {font-weight:400}
+.setupStage .row[aria-pressed=true] .meter i {background:#8f918f}
 .setupStage nav li small {font-size:14px}
 .setupStage nav p {margin-top:auto;padding:0 28px 12px;font-size:14px;line-height:1.65;color:var(--sub)}
 .setupStage nav button {margin:5px 18px;padding:8px;font-size:16px}

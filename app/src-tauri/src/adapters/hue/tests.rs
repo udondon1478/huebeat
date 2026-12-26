@@ -1845,6 +1845,18 @@ async fn dtls_fixture(
                         break;
                     }
                     if size >= 52 {
+                        if fixture.desktop.load(Ordering::Relaxed)
+                            && std::env::var_os("HUEBEAT_WIRE_TRACE").is_some()
+                        {
+                            println!(
+                                "wire {} {}",
+                                std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .unwrap()
+                                    .as_millis(),
+                                dark(&packet[..size])
+                            );
+                        }
                         let mut frames = frames.lock().unwrap();
                         if frames.len() == 512 {
                             frames.pop_front();

@@ -152,6 +152,7 @@ fn run(
     }
     let mut registered = None;
     let mut streaming = false;
+    let mut legacy = false;
     loop {
         match receive.recv_timeout(Duration::from_millis(2)) {
             Ok(Command::Shortcut(Ok(chord))) => {
@@ -186,19 +187,19 @@ fn run(
                 }
                 shortcut_failure(&session);
             }
-            Ok(Command::Streaming(next)) => {
-                if next != streaming {
-                    let flags = if next {
-                        ES_CONTINUOUS | ES_SYSTEM_REQUIRED
-                    } else {
-                        ES_CONTINUOUS
-                    };
-                    unsafe { SetThreadExecutionState(flags) };
-                    streaming = next;
-                }
-            }
+            Ok(Command::Streaming(next)) => legacy = next,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        let next = legacy || stage.active();
+        if next != streaming {
+            let flags = if next {
+                ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+            } else {
+                ES_CONTINUOUS
+            };
+            unsafe { SetThreadExecutionState(flags) };
+            streaming = next;
         }
         let mut message = MSG::default();
         while unsafe { PeekMessageW(&mut message, None, WM_HOTKEY, WM_HOTKEY, PM_REMOVE) }.as_bool()
