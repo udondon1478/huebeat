@@ -456,8 +456,61 @@ async fn review_dead_task() {
     let r = timeout(Duration::from_secs(20), stage.stop()).await;
     let v = stage.view();
     assert!(r.is_ok() && !stage.active() && v.restored);
+    assert!(v.trouble.unwrap().contains("中断"));
     assert!(stage.start());
     stage.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forced_blackout_latches_during_identification_brightness_and_play() {
+    for identify in [Some(true), Some(false), None] {
+        let f = Fixture::new().await;
+        let stage = f.performance().await;
+        f.frame_after(0, Some(false)).await;
+        if let Some(id) = identify {
+            stage.stop().await;
+            assert!(stage.fixture_preview(id));
+            wait(|| stage.view().setup.lit.then_some(())).await;
+        }
+        stage.black(true);
+        stage.black(true);
+        let since = f.clock.now_ms() + 1;
+        f.frame_after(since, Some(true)).await;
+        sleep(Duration::from_millis(450)).await;
+        assert!(stage.view().blackout);
+        assert!(f
+            .frames
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(t, _)| *t >= since)
+            .all(|(_, p)| dark(p)));
+        stage.stop().await;
+        assert!(stage.view().restored);
+        assert_eq!(stage.view().preview, identify.is_some());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_saved_lamps_play_and_missing_positions_are_reported() {
+    let f = Fixture::new().await;
+    let stage = f.performance().await;
+    f.frame_after(0, Some(false)).await;
+    stage.stop().await;
+    stage.fixture_positions(&LAMPS[..2]);
+    assert!(stage.start());
+    let p = wait(|| stage.view().play.filter(|p| p.streaming)).await;
+    assert_eq!(p.sent.len(), 2);
+    assert_eq!(stage.view().unplaced, 1);
+    assert!(stage.view().trouble.unwrap().contains("配置"));
+    stage.stop().await;
+    stage.fixture_positions(&["another"]);
+    assert!(stage.start());
+    wait(|| (!stage.active()).then_some(())).await;
+    let v = stage.view();
+    assert!(v.restored && v.play.is_none());
+    assert_eq!(v.unplaced, 3);
+    assert!(v.trouble.unwrap().contains("配置"));
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn review_black_during_fade_and_restore() {

@@ -131,7 +131,14 @@ impl HueSink {
                 "すべての灯が復元待ちです",
             )));
         }
-        if selected.is_empty() || selected.len() > 10 {
+        if selected.len() > 10 {
+            return Err(PortError {
+                kind: core_types::PortErrorKind::TooManyLamps,
+                message: "At most ten lamps are supported".into(),
+                retryable: false,
+            });
+        }
+        if selected.is_empty() {
             return Err(port_error("No usable performance area"));
         }
         let connected = self.connected.insert(Connection {

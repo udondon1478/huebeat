@@ -113,7 +113,9 @@ impl Stage {
         let mut preview = conductor.clone();
         let mut guard = Guard::new(lamps.len());
         let sound = (!self.inner.lock().unwrap().preview).then(|| sound::start(self, input));
-        let mut osc = sound.as_ref().and(self.osc_target.as_deref())
+        let mut osc = sound
+            .as_ref()
+            .and(self.osc_target.as_deref())
             .map(crate::adapters::osc::Output::new);
         let mut due = self.clock.now_ms();
         let mut resumed = false;
@@ -173,7 +175,8 @@ impl Stage {
             let (mut h, lost, missing) = sound
                 .as_ref()
                 .map_or((sound::quiet(now), false, false), |rx| *rx.borrow());
-            if now.saturating_sub(h.at_ms) > 150 || lost {
+            let audio_stopped = sound.as_ref().is_some_and(sound::stopped);
+            if audio_stopped || now.saturating_sub(h.at_ms) > 150 || lost {
                 h = sound::quiet(now)
             }
             if p.low {
@@ -339,6 +342,7 @@ impl Stage {
                 s.trouble.record = !previewing && out.is_none();
                 s.trouble.model = !previewing && missing;
                 s.trouble.lost = !previewing && lost;
+                s.trouble.audio_stopped = audio_stopped;
                 if h.signal && v.kind == Kind::Idle {
                     s.trouble.waiting.get_or_insert(now);
                 } else {

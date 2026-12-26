@@ -2,8 +2,10 @@
 pub struct Trouble {
     pub bridge: Option<&'static str>,
     pub lost: bool,
+    pub audio_stopped: bool,
     pub waiting: Option<u64>,
     pub excluded: usize,
+    pub unplaced: usize,
     pub save_failed: bool,
     pub shortcut: bool,
     pub model: bool,
@@ -16,6 +18,8 @@ impl Trouble {
                 Some("設定を保存できません。保存先を確認してください")
             } else if black {
                 Some("消灯中")
+            } else if self.audio_stopped {
+                Some("音の処理が止まりました。演奏を始め直してください")
             } else if self.lost {
                 Some("音の入力が外れています")
             } else if self.shortcut {
@@ -27,6 +31,8 @@ impl Trouble {
                 Some("音が小さすぎます")
             } else if self.excluded > 0 {
                 Some("元に戻せなかった灯を外して演奏しています")
+            } else if self.unplaced > 0 {
+                Some("配置がない灯を外しました。準備で灯を確認してください")
             } else if self.model {
                 Some("拍を読み取れません。流れで光らせています")
             } else if self.record {

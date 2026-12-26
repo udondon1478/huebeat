@@ -36,6 +36,23 @@ pub fn quiet(now: u64) -> Heard {
         grid: None,
     }
 }
+pub fn stopped(rx: &tokio::sync::watch::Receiver<(Heard, bool, bool)>) -> bool {
+    rx.has_changed().is_err()
+}
+
+#[test]
+fn worker_exit_is_distinct_from_silence() {
+    let (tx, rx) = tokio::sync::watch::channel((quiet(0), false, false));
+    assert!(!stopped(&rx));
+    drop(tx);
+    assert!(stopped(&rx));
+    let t = Trouble {
+        audio_stopped: stopped(&rx),
+        ..Default::default()
+    };
+    assert!(t.choose(0, false).unwrap().contains("音の処理"));
+}
+
 pub fn start(stage: &Stage, input: Input) -> tokio::sync::watch::Receiver<(Heard, bool, bool)> {
     let clock = stage.clock.clone();
     let slots = stage.capture_slots.clone();

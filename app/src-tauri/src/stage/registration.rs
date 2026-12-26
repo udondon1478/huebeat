@@ -99,7 +99,14 @@ impl Stage {
             s.page("setup-find");
             s.view.setup.searching = true;
             s.view.setup.discoveries.clear();
-            s.view.setup.bridges = self.hue.list().unwrap_or_default();
+            s.view.setup.bridges = match self.hue.list() {
+                Ok(bridges) => bridges,
+                Err(_) => {
+                    s.view.setup.searching = false;
+                    s.trouble.bridge = Some("登録を読めません。保存先を確認してください");
+                    return;
+                }
+            };
             s.epoch
         };
         let stage = self.clone();
@@ -142,10 +149,7 @@ impl Stage {
         let stage = self.clone();
         tauri::async_runtime::spawn(async move {
             let start = time::Instant::now();
-            let trust = match stage.hue.probe(&ip).await {
-                Ok(v) => v,
-                Err(e) => return stage.fail(epoch, problem(e)),
-            };
+            let mut approved = None;
             let mut tick = time::interval(Duration::from_secs(1));
             tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
             loop {
@@ -162,6 +166,14 @@ impl Stage {
                         return;
                     }
                 }
+                if approved.is_none() {
+                    match stage.hue.probe(&ip).await {
+                        Ok(trust) => approved = Some(trust),
+                        Err(e) if transient(&e) => continue,
+                        Err(e) => return stage.fail(epoch, problem(e)),
+                    }
+                }
+                let trust = approved.as_ref().unwrap();
                 match stage
                     .hue
                     .pair(&trust.probe_id, &trust.fingerprint_sha256, None)
@@ -184,6 +196,7 @@ impl Stage {
                         return;
                     }
                     Err(e) if e.code == FaultCode::LinkButton => {}
+                    Err(e) if transient(&e) => {}
                     Err(e) => return stage.fail(epoch, problem(e)),
                 }
             }
@@ -234,9 +247,16 @@ impl Stage {
             if s.view.screen != "setup-find" || trust.fingerprint_sha256 != fingerprint {
                 return Err(());
             }
-            let id = s.view.setup.bridges.iter()
+            let id = s
+                .view
+                .setup
+                .bridges
+                .iter()
                 .find(|b| b.health == BridgeHealth::Legacy && b.bridge.ip == trust.ip)
-                .ok_or(())?.bridge.id.clone();
+                .ok_or(())?
+                .bridge
+                .id
+                .clone();
             s.view.setup.searching = true;
             (id, trust, s.epoch)
         };
@@ -375,6 +395,11 @@ impl Stage {
         Ok(())
     }
 }
+fn transient(e: &Fault) -> bool {
+    e.code == FaultCode::BridgeUnavailable
+        && matches!(problem(e.clone()), Problem::Timeout | Problem::Unreachable)
+}
+
 fn select_bridge(s: &mut State, b: Bridge) {
     if s.prefs.setup.bridge.as_ref() != Some(&b.id) {
         s.prefs.confirmed = false;

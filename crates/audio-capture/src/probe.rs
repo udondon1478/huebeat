@@ -56,6 +56,27 @@ impl Probe {
     }
 }
 pub fn monitor_all() -> Result<Vec<Probe>> {
+    monitor(None)
+}
+
+impl Probe {
+    /// Retry only this device, leaving healthy streams and their meters intact.
+    pub fn retry(&mut self) {
+        if self.read().is_ok() || self.device.id.is_empty() {
+            return;
+        }
+        if let Ok(mut reopened) = monitor(Some(&self.device.id)) {
+            if let Some(p) = reopened
+                .pop()
+                .filter(|p| p.device.channels == self.device.channels)
+            {
+                *self = p;
+            }
+        }
+    }
+}
+
+fn monitor(only: Option<&str>) -> Result<Vec<Probe>> {
     let host = cpal::default_host();
     let mut probes = Vec::new();
     for kind in [DeviceKind::Loopback, DeviceKind::Input] {
@@ -69,6 +90,9 @@ pub fn monitor_all() -> Result<Vec<Probe>> {
                 is_default: id.is_some() && id == default,
                 channels: 0,
             };
+            if only.is_some_and(|id| id != info.id) {
+                continue;
+            }
             let reading = Arc::new(Mutex::new(Err(OpenReason::Missing)));
             let updated = Arc::new(Mutex::new(None));
             let callback = updated.clone();

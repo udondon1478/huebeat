@@ -7,6 +7,7 @@ import './stage.css'
 import { Setup } from './setup/Setup'
 
 export type SetupView = {
+  inherited:boolean[],
   lit:boolean, searching:boolean, input_label:string,
   complete: [boolean,boolean,boolean,boolean], discoveries: Discovery[], selected_bridge: Bridge | null, trust: Trust | null,
   problem: 'timeout'|'identity'|'save_failed'|'unreachable'|'button_not_pressed'|'key_rejected'|'certificate_changed'|{unsupported:number}|'no_area'|'area_gone'|'lamp_unmapped'|'area_busy'|{stream_failed:string}|null,
@@ -26,6 +27,7 @@ export type PlayView = {
   reconnect_ms: number | null, signal: boolean, held: boolean, streaming: boolean
 }
 export type AppView = {
+  preview:boolean, unplaced:number,
   ended_at:number, failed_lamps: Restore['pending'], blackout_at_start:boolean, shortcut_enabled:boolean,
   revision: number, screen: string, setup: SetupView, play: PlayView | null,
   trouble: string | null, blackout: boolean, pending: number, restored: boolean
@@ -63,7 +65,7 @@ export function Stage(){
   if(!view)return <main className="stage">{error?'画面を開けませんでした':'前回の用意を確認しています'}</main>
   const shortcut=view.shortcut_enabled?'Ctrl+Shift+B　消灯に使えます':'Ctrl+Shift+B　使えません'
   const end=<button onClick={()=>send('end')}>終える</button>
-  const warning=view.trouble || (error?'操作を反映できませんでした':null)
+  const warning=warningText(view,error)
   if(view.screen==='play')return <>
     <Play {...{view,end,warning,shortcut}} toggle={()=>send('black')} setup={()=>setPreparing(true)}/>
     {preparing&&<dialog className="prepareConfirm" ref={el=>{if(el&&!el.open)el.showModal()}} onCancel={()=>setPreparing(false)}>
@@ -74,4 +76,9 @@ export function Stage(){
     </dialog>}
   </>
   return <Setup view={view} send={send} error={error}/>
+}
+
+export function warningText(view:AppView,error:boolean){
+  if(view.trouble?.startsWith('配置がない灯'))return `配置がない灯を${view.unplaced}灯外しました。準備で灯を確認してください`
+  return view.trouble || (error?'操作を反映できませんでした':null)
 }

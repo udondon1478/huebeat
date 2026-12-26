@@ -1,6 +1,8 @@
 use super::*;
 #[derive(Default, Clone, Serialize)]
 pub struct AppView {
+    pub preview: bool,
+    pub unplaced: usize,
     pub ended_at: u64,
     pub revision: u64,
     pub screen: &'static str,
@@ -16,6 +18,7 @@ pub struct AppView {
 }
 #[derive(Default, Clone, Serialize)]
 pub struct SetupView {
+    pub inherited: [bool; 4],
     pub lit: bool,
     pub input_label: String,
     pub searching: bool,

@@ -10,9 +10,9 @@ use std::{
     time::Duration,
 };
 use tokio::time;
+pub mod desk;
 #[cfg(feature = "isolated-desktop")]
 pub mod fixture;
-pub mod desk;
 mod forecast;
 mod lifecycle;
 mod registration;
@@ -44,6 +44,7 @@ pub struct Stage {
     wake: tokio::sync::Notify,
 }
 struct State {
+    closing: bool,
     task: Option<tokio::task::AbortHandle>,
     generation: u64,
     #[cfg(test)]
@@ -64,6 +65,13 @@ struct State {
     releasing: bool,
 }
 impl Stage {
+    pub fn begin_close(&self) -> bool {
+        let mut s = self.inner.lock().unwrap();
+        s.closing = true;
+        s.epoch += 1;
+        s.active.is_some()
+    }
+
     pub fn release_strobe(&self) {
         self.inner.lock().unwrap().desk.release(self.clock.now_ms());
     }
@@ -101,7 +109,7 @@ impl Stage {
         let corrupt = hue.pending().is_err();
         let damaged = loaded.is_err();
         let invalid = corrupt;
-        let prefs = loaded.unwrap_or_else(|_| Preferences {
+        let mut prefs = loaded.unwrap_or_else(|_| Preferences {
             setup: Default::default(),
             input: old.input.clone(),
             target: None,
@@ -112,6 +120,14 @@ impl Stage {
             confirmed: false,
             blackout: true,
         });
+        let bridges = hue.list();
+        let bad_registry = bridges.is_err();
+        if bad_registry {
+            prefs.setup.bridge = None;
+            prefs.setup.checked = false;
+            prefs.setup.lamps = false;
+            prefs.confirmed = false;
+        }
         let screen = if invalid {
             "error"
         } else if prefs.ready() && prefs.confirmed {
@@ -122,8 +138,7 @@ impl Stage {
         let saved_bridge = prefs.setup.bridge.clone();
         let mut initial = view::SetupView::default();
         if let Some(id) = saved_bridge {
-            initial.selected_bridge = hue
-                .list()
+            initial.selected_bridge = bridges
                 .unwrap_or_default()
                 .into_iter()
                 .map(|b| b.bridge)
@@ -137,6 +152,7 @@ impl Stage {
             model,
             osc_target: old.osc.target.clone(),
             inner: Mutex::new(State {
+                closing: false,
                 task: None,
                 generation: 0,
                 #[cfg(test)]
@@ -149,8 +165,11 @@ impl Stage {
                     ..Default::default()
                 },
                 trouble: Trouble {
-                    bridge: corrupt
-                        .then_some("復元記録を読めません。保存先を確認してください"),
+                    bridge: if corrupt {
+                        Some("復元記録を読めません。保存先を確認してください")
+                    } else {
+                        bad_registry.then_some("登録を読めません。保存先を確認してください")
+                    },
                     save_failed: damaged,
                     ..Default::default()
                 },
@@ -199,6 +218,14 @@ impl Stage {
         v.setup.ahead_ms = p.ahead_ms;
         v.setup.confirmed = p.confirmed;
         v.setup.complete = [p.setup.audio, p.setup.checked, p.setup.lamps, p.confirmed];
+        v.setup.inherited = [
+            p.setup.input_label.is_empty(),
+            !p.setup.native,
+            p.setup.positions.is_empty(),
+            !p.setup.native,
+        ];
+        v.unplaced = s.trouble.unplaced;
+        v.preview = s.preview;
         v.setup.input_label = p.setup.input_label.clone();
         v.setup.confirmed_lamps = p.setup.positions.keys().cloned().collect();
         v.setup.omitted = p.setup.omitted.clone();

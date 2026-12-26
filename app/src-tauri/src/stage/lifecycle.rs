@@ -13,6 +13,7 @@ impl Stage {
     fn begin(self: &Arc<Self>, preview: Option<bool>) -> bool {
         let mut s = self.inner.lock().unwrap();
         if s.invalid
+            || s.closing
             || s.active.is_some()
             || !s.prefs.setup.audio
             || !s.prefs.setup.checked
@@ -31,6 +32,7 @@ impl Stage {
         s.view.failed_lamps.clear();
         s.trouble.waiting = None;
         s.trouble.excluded = 0;
+        s.trouble.unplaced = 0;
         s.trouble.bridge = None;
         s.view.play = None;
         s.preview = preview.is_some();
@@ -81,6 +83,7 @@ impl Stage {
             s.view.failed_lamps = pending.ok().flatten().map_or_else(Vec::new, |r| r.pending);
             s.view.pending = s.view.failed_lamps.len();
             s.trouble.lost = false;
+            s.trouble.audio_stopped = false;
             s.trouble.model = false;
             s.trouble.waiting = None;
             s.trouble.excluded = 0;
@@ -134,11 +137,19 @@ impl Stage {
             match result {
                 Ok(mut lamps) => {
                     let identifying = self.inner.lock().unwrap().view.screen == "setup-lamps";
+                    let mut unplaced = 0;
                     if !identifying {
                         lamps.retain(|l| {
-                            !p.setup.omitted.contains(&l.id)
-                                && (p.setup.positions.is_empty()
-                                    || p.setup.positions.contains_key(&l.id))
+                            if p.setup.omitted.contains(&l.id) {
+                                return false;
+                            }
+                            if !p.setup.positions.is_empty()
+                                && !p.setup.positions.contains_key(&l.id)
+                            {
+                                unplaced += 1;
+                                return false;
+                            }
+                            true
                         });
                     }
                     for lamp in &mut lamps {
@@ -151,6 +162,7 @@ impl Stage {
                         let mut s = self.inner.lock().unwrap();
                         s.trouble.bridge = None;
                         s.trouble.excluded = sink.excluded;
+                        s.trouble.unplaced = unplaced;
                         s.view.setup.lamps =
                             crate::adapters::wire_area(&target, lamps.clone()).lamps;
                     }
@@ -165,6 +177,9 @@ impl Stage {
                 }
                 Err(e) => {
                     self.inner.lock().unwrap().trouble.bridge = Some(match e.kind {
+                        PortErrorKind::TooManyLamps => {
+                            "灯は10灯までです。エリアを選び直してください"
+                        }
                         PortErrorKind::AreaBusy => "ほかのアプリが配信中です。空くのを待っています",
                         PortErrorKind::AreaMissing => {
                             "エリアがありません。準備で選び直してください"

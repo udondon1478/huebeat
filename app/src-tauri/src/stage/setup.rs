@@ -30,9 +30,9 @@ impl Stage {
             if stage.inner.lock().unwrap().epoch != epoch {
                 return;
             }
-            let opened = std::time::Instant::now();
+            let mut opened = std::time::Instant::now();
             let mut scan = opened;
-            let probes = monitor_all().unwrap_or_default();
+            let mut probes = monitor_all().unwrap_or_default();
             let mut devices = Vec::new();
             let mut rows = Vec::new();
             for (index, p) in probes.iter().enumerate() {
@@ -81,10 +81,14 @@ impl Stage {
                         .iter()
                         .filter(|p| p.device.channels > 0)
                         .map(|p| (&p.device.id, p.device.channels)))
-                        || probes.iter().any(|p| p.read().is_err())
-                            && opened.elapsed() >= Duration::from_secs(8)
                     {
                         break;
+                    }
+                    if opened.elapsed() >= Duration::from_secs(8) {
+                        for probe in &mut probes {
+                            probe.retry();
+                        }
+                        opened = std::time::Instant::now();
                     }
                     scan = std::time::Instant::now();
                 }

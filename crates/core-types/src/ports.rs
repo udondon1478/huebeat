@@ -151,6 +151,7 @@ pub enum PortErrorKind {
     InputLost,
     AreaBusy,
     AreaMissing,
+    TooManyLamps,
     Authentication,
     TrustRequired,
     TrustChanged,

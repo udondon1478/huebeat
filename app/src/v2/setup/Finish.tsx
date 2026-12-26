@@ -31,7 +31,7 @@ function Summary({view,ending}:{view:AppView,ending:boolean}){
   },[at,lamps])
   return <canvas className="summary" ref={ref} style={{height:ending?110:150}}/>
 }
-export function Finish({view,send}:{view:AppView,send:(a:Action)=>void}){
+export function Finish({view,send,warning}:{view:AppView,send:(a:Action)=>void,warning:string|null}){
   const {screen,setup:s,play:p}=view
   const resume=screen==='resume', ending=screen==='ending', failed=screen==='endfail'
   const elapsed=p?Math.max(0,p.at_ms-p.started_ms):0
@@ -43,13 +43,14 @@ export function Finish({view,send}:{view:AppView,send:(a:Action)=>void}){
   return <main lang="ja" className="stage finish">
     {screen==='error'?<><h1>復元記録を読めません</h1><p>記録を保護するため開始できません。アプリを閉じて保存先を確認してください。</p></>:resume?<><h1>前回の用意で始めます</h1>
     <dl className="facts"><dt>音</dt><dd>{input(s)}</dd><dt>照明</dt><dd>ブリッジにつないでいます</dd><dt>灯</dt><dd>つながったら確かめます</dd></dl>
-    {view.trouble?<p className="warning">{view.trouble}</p>:<p>押すものはありません。つながると、部屋の明かりは小さな灯に変わり、音が来たら光り始めます。終えると、いまの明かりに戻ります。</p>}
+    {warning?<p className="warning">{warning}</p>:<p>押すものはありません。つながると、部屋の明かりは小さな灯に変わり、音が来たら光り始めます。終えると、いまの明かりに戻ります。</p>}
     <div className="options">{done}</div></>:failed?<><h1>{names?names+' だけ元に戻せていません':'復元記録を確認できません'}</h1>
     <p>{rest>0&&`ほかの${rest}灯は戻りました。`}戻す内容は保存してあるので、次に開いた時にも続きから戻せます。</p>
     <div className="options"><button className="go" onClick={()=>send('restore')}>もう一度戻す</button><button onClick={()=>send('close')}>このままにする</button></div></>:<>
     <h1>{ending?'灯を元に戻しています':'灯は元に戻りました'}</h1>
     {ending&&<p>始める前の色と明るさに戻します。終わるまでPCを閉じないでください。</p>}
-    {p&&<><Summary view={view} ending={ending}/>
+    {!ending&&warning&&<p role="status" className="warning">{warning}</p>}
+    {p&&!view.preview&&<><Summary view={view} ending={ending}/>
     <p className="time">今夜の光 {start}から{Math.round(elapsed/60000)}分</p></>}
     {!ending&&<div className="options">{s.complete.every(Boolean)&&<button className="go" onClick={()=>send('start')}>もう一度始める</button>}{close}{done}<button onClick={()=>send('records')}>演奏の記録を開く</button></div>}</>}
   </main>

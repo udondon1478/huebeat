@@ -62,7 +62,7 @@ pub fn run() {
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let stage = window.state::<Arc<stage::Stage>>().inner().clone();
-                if stage.active() {
+                if stage.begin_close() {
                     api.prevent_close();
                     let window = window.clone();
                     tauri::async_runtime::spawn(async move {

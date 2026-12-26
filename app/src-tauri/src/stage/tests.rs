@@ -254,4 +254,54 @@ fn incomplete_steps_never_reserve_a_performance() {
         assert!(!stage.start());
         assert!(!stage.active());
     }
+    stage.inner.lock().unwrap().prefs.confirmed = true;
+    assert!(!stage.begin_close());
+    assert!(!stage.preview(true));
+    assert!(!stage.preview(false));
+    assert!(!stage.start());
+}
+
+#[test]
+fn damaged_registration_returns_to_bridge_setup() {
+    let dir = location();
+    std::fs::create_dir_all(&dir).unwrap();
+    let registry = dir.join("bridges-v1.json");
+    std::fs::write(&registry, b"{broken").unwrap();
+    let mut old = crate::settings::defaults().settings;
+    old.target = Some(Target::Hue {
+        bridge_id: "fixture".into(),
+        area_id: "area".into(),
+    });
+    old.input = Input::Synthetic {
+        fixture: "pulse".into(),
+    };
+    let mut p = Preferences::load(&dir, &old).unwrap();
+    p.confirmed = true;
+    p.save(&dir).unwrap();
+    let clock = Arc::new(ManualClock::default());
+    let stage = Stage::new(
+        clock.clone(),
+        Arc::new(Service::new(dir.clone(), clock)),
+        dir.clone(),
+        PathBuf::new(),
+        &old,
+    );
+    stage.continue_setup();
+    assert!(!stage.start());
+    assert_eq!(stage.view().screen, "setup-find");
+    assert!(stage.view().trouble.unwrap().contains("登録を読めません"));
+    assert_eq!(std::fs::read(registry).unwrap(), b"{broken");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+impl Stage {
+    pub fn fixture_preview(self: &Arc<Self>, identify: bool) -> bool {
+        self.preview(identify)
+    }
+
+    pub fn fixture_positions(&self, ids: &[&str]) {
+        let mut s = self.inner.lock().unwrap();
+        s.prefs.setup.native = true;
+        s.prefs.setup.positions = ids.iter().map(|id| (id.to_string(), 0.)).collect();
+    }
 }

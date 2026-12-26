@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import type { Lamp, LampFrame, RGB } from '../../ipc/types'
 import type { AppView, SetupView, PlayView, Action } from '../Stage'
+import { warningText } from '../Stage'
 import { Room } from './Room'
 import { Bridge } from './Bridge'
 import { Finish, label, input } from './Finish'
@@ -26,9 +27,9 @@ export function Setup({view,send,error}:{view:AppView,send:(a:Action)=>void,erro
   const black=<button className="black" aria-pressed={view.blackout} onClick={()=>send('black')}>{view.blackout?'消灯を解除':'消灯'}　B</button>
   const shortcut=view.shortcut_enabled?'Ctrl+Shift+B　消灯に使えます':'Ctrl+Shift+B　使えません'
   const end=<button onClick={()=>send('end')}>終える</button>
-  const warning=view.trouble || (error?'操作を反映できませんでした':null)
+  const warning=warningText(view,error)
   const trouble=warning && <p className="warning" role="status">{warning}</p>
-  if(!screen.startsWith('setup-'))return <Finish view={view} send={send}/>
+  if(!screen.startsWith('setup-'))return <Finish view={view} send={send} warning={warning}/>
   const sound=silent||screen==='setup-sound', done=screen==='setup-done', identify=screen==='setup-lamps'||screen==='setup-dark'
   const step=done?-1:sound?0:bright?3:identify||['setup-areas','setup-noarea'].includes(screen)?2:1
   const id=s.identifying??''
@@ -38,12 +39,12 @@ export function Setup({view,send,error}:{view:AppView,send:(a:Action)=>void,erro
   const place=(x:number)=>send({place:{id,x:Math.max(-1,Math.min(1,x))}})
   const actions=['sound','find','lamps','bright'] as const
   return <main lang="ja" className="stage setupStage">
-    <nav><h2>はじめの準備</h2><ul>{['音','ブリッジ','灯','明るさ'].map((v,i)=><li key={v} className={i===step?'on':''}><button disabled={!done&&!s.complete[i]&&i>=step} onClick={()=>send(actions[i])}>{i+1}　{v}</button><small>{i===step?'いまここ':s.complete[i]?'済み':'まだ'}</small></li>)}</ul>
+    <nav><h2>はじめの準備</h2><ul>{['音','ブリッジ','灯','明るさ'].map((v,i)=><li key={v} className={i===step?'on':''}><button disabled={!done&&!s.complete[i]&&i>=step} onClick={()=>send(actions[i])}>{i+1}　{v}</button><small>{i===step?'いまここ':s.complete[i]?(s.inherited[i]?'前の設定':'済み'):'まだ'}</small></li>)}</ul>
     <p>4つとも済むと演奏を<br/>始められます。<br/>途中で閉じても、済んだ所<br/>から続けられます。</p>
     {bright&&(view.shortcut_enabled?<span className="shortcut">{shortcut}</span>:<button onClick={()=>send('enable_shortcut')}>{shortcut}<br/>消灯キーを有効にする</button>)}{(identify||bright||view.blackout)&&black}{(identify||bright)&&end}</nav>
     <section>{trouble}
-    {done?<><h1>準備ができました</h1><p>音も灯も、実際に確かめ終えています。曲をかければ光り始めます。</p>
-      <div className="body"><dl className="facts"><dt>音</dt><dd>{input(s)}</dd><dt>照明</dt><dd>{lamps.length}灯 リボン{strips}、電球{lamps.length-strips}</dd>
+    {done?<><h1>{!lamps.length||s.inherited.some(Boolean)?'前の設定を使います':'準備ができました'}</h1><p>変えたい項目は左から選べます。</p>
+      <div className="body"><dl className="facts"><dt>音</dt><dd>{input(s)}</dd><dt>照明</dt><dd>{lamps.length?<>{lamps.length}灯 リボン{strips}、電球{lamps.length-strips}</>:'つながったら確かめます'}</dd>
       <dt>いちばん明るい時</dt><dd>{s.cap}%</dd><dt>点滅</dt><dd>毎秒{s.low?1:3}回まで</dd>
       <dt>ストロボ</dt><dd>{s.strobe_allowed?'許可済み（毎秒4回まで・5秒で停止・10秒休止）':'使わない'}
       {!s.low&&<button className="allow" onClick={()=>send({allow_strobe:!s.strobe_allowed})}>{s.strobe_allowed?'許可を取り消す':'使えるようにする'}</button>}</dd></dl></div>

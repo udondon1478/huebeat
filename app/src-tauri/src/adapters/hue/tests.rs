@@ -364,9 +364,12 @@ impl Drop for Fixture {
             "hue-session.lock",
             "config.toml",
             "settings-v1.json",
+            "performance.json",
+            "blackout.pending",
         ] {
             let _ = fs::remove_file(self.dir.join(name));
         }
+        let _ = fs::remove_dir_all(self.dir.join("performances"));
         let _ = fs::remove_dir(&self.dir);
     }
 }
