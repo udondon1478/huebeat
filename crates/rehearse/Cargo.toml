@@ -8,3 +8,4 @@ license.workspace = true
 core-types = { path = "../core-types" }
 guard = { path = "../guard" }
 png = "0.17.16"
+conductor = { path = "../conductor" }

@@ -1,4 +1,11 @@
-//! Fixed, deterministic audition path from prototype/conductor.js.
+//! Deterministic musical direction. Only the beat clock uses output time.
+mod section;
+pub use section::Kind;
+use section::Section;
+use Kind::*;
+fn ema(y: f64, x: f64, dt: f64, tau: f64) -> f64 {
+    mix(y, x, 1. - (-dt / tau).exp())
+}
 use core_types::{BeatGrid, Heard, LampKind, LampPlace};
 use std::f64::consts::{PI, TAU};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,8 +22,106 @@ pub enum LookId {
 }
 use LookId::*;
 pub const LOOKS: [LookId; 9] = [Drift, Pass, Rest, Heart, Tide, Call, Swap, Full, Rise];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaletteId {
     Embers,
+    Dusk,
+    Deepsea,
+    Wisteria,
+    Moss,
+    Ice,
+    Garnet,
+    Amber,
+    Mist,
+    Neon,
+    Citrus,
+    Candle,
+}
+struct Palette {
+    id: PaletteId,
+    mood: [f64; 2],
+    colors: [(f64, f64); 3],
+}
+const PALETTES: [Palette; 12] = [
+    Palette {
+        id: PaletteId::Embers,
+        mood: [0.4, 0.7],
+        colors: [(28., 0.24), (58., 0.19), (350., 0.2)],
+    },
+    Palette {
+        id: PaletteId::Dusk,
+        mood: [0.6, 0.4],
+        colors: [(318., 0.2), (38., 0.2), (80., 0.15)],
+    },
+    Palette {
+        id: PaletteId::Deepsea,
+        mood: [0.2, 0.3],
+        colors: [(258., 0.22), (212., 0.14), (62., 0.17)],
+    },
+    Palette {
+        id: PaletteId::Wisteria,
+        mood: [0.5, 0.3],
+        colors: [(298., 0.19), (338., 0.17), (85., 0.14)],
+    },
+    Palette {
+        id: PaletteId::Moss,
+        mood: [0.4, 0.2],
+        colors: [(158., 0.13), (84., 0.15), (40., 0.19)],
+    },
+    Palette {
+        id: PaletteId::Ice,
+        mood: [0.8, 0.5],
+        colors: [(236., 0.15), (205., 0.06), (352., 0.19)],
+    },
+    Palette {
+        id: PaletteId::Garnet,
+        mood: [0.1, 0.9],
+        colors: [(14., 0.24), (32., 0.22), (215., 0.13)],
+    },
+    Palette {
+        id: PaletteId::Amber,
+        mood: [0.7, 0.3],
+        colors: [(48., 0.19), (76., 0.15), (250., 0.18)],
+    },
+    Palette {
+        id: PaletteId::Mist,
+        mood: [0.2, 0.1],
+        colors: [(268., 0.1), (292., 0.13), (55., 0.16)],
+    },
+    Palette {
+        id: PaletteId::Neon,
+        mood: [0.5, 0.9],
+        colors: [(345., 0.24), (268., 0.23), (190., 0.13)],
+    },
+    Palette {
+        id: PaletteId::Citrus,
+        mood: [0.9, 0.7],
+        colors: [(55., 0.19), (98., 0.17), (345., 0.21)],
+    },
+    Palette {
+        id: PaletteId::Candle,
+        mood: [0.5, 0.0],
+        colors: [(52., 0.13), (72., 0.1), (28., 0.2)],
+    },
+];
+const ORDER: [LookId; 9] = [Drift, Rest, Tide, Pass, Swap, Heart, Call, Full, Rise];
+impl LookId {
+    pub fn uses_beat(self) -> bool {
+        matches!(self, Pass | Swap | Heart | Call | Full)
+    }
+    fn fits(self, k: Kind) -> bool {
+        match self {
+            Drift => matches!(k, Idle | Quiet | Break | Groove),
+            Rest => matches!(k, Quiet | Break),
+            Tide => matches!(k, Groove | Break | Drive),
+            Pass => matches!(k, Groove | Drive),
+            Swap => matches!(k, Groove | Break | Drive),
+            Heart => matches!(k, Drive | Groove | Peak),
+            Call => matches!(k, Drive | Peak),
+            Full => matches!(k, Peak),
+            Rise => matches!(k, Build),
+        }
+    }
 }
 pub type Light = Vec<[f64; 3]>;
 
@@ -48,7 +153,7 @@ fn wave(x: f64) -> f64 {
     0.5 - 0.5 * (TAU * x).cos()
 }
 fn hit(k: f64, d: f64) -> f64 {
-    let p = k.fract();
+    let p = k - k.floor();
     if p < 0.12 {
         (p / 0.12 * PI / 2.).sin()
     } else {
@@ -76,6 +181,7 @@ fn tint((h, mut c): (f64, f64)) -> [f64; 3] {
         c *= 0.94;
     }
 }
+#[derive(Clone)]
 struct BeatClock {
     at: Option<u64>,
     k: f64,
@@ -106,6 +212,23 @@ impl BeatClock {
         self.k
     }
 }
+impl BeatClock {
+    fn bar(&self, g: Option<BeatGrid>) -> Option<f64> {
+        let g = g?;
+        Some(((self.at? as f64 - g.anchor_ms) / g.period_ms + g.downbeat? as f64).rem_euclid(4.))
+    }
+    fn origin(&self, g: Option<BeatGrid>) -> f64 {
+        let round = |x: f64| (x + 0.5).floor();
+        let Some(bar) = self.bar(g) else {
+            return -round(self.k);
+        };
+        let n = 4. / self.half;
+        let want = bar / self.half;
+        let off = round((want - self.k) * self.half) / self.half;
+        off - n * round((self.k + off - want) / n)
+    }
+}
+#[derive(Clone)]
 struct Lamp {
     strip: bool,
     none: bool,
@@ -119,7 +242,7 @@ fn distance(p: f64, i: f64, n: f64) -> f64 {
     d.min(n - d)
 }
 impl Lamp {
-    fn values(&self, look: LookId, t: f64, k: f64, swell: f64) -> [f64; 3] {
+    fn values(&self, look: LookId, s: &Conductor, k: f64) -> [f64; 3] {
         let Self {
             strip,
             none,
@@ -128,6 +251,9 @@ impl Lamp {
             all,
             total,
         } = *self;
+        let t = s.t;
+        let swell = s.swell;
+        let accent = s.accent && i == s.pick % n;
         match look {
             Drift => [
                 0.45 + 0.55 * noise(t / 7., all * 1.3),
@@ -154,9 +280,13 @@ impl Lamp {
             Pass => {
                 let n = n.max(2.);
                 let u = k / 2.;
-                let p = (u.floor() + smooth((u.fract() - 0.7) / 0.3)) % n;
+                let p = (u.floor() + smooth((u.fract() - 0.7) / 0.3)).rem_euclid(n);
                 let d = distance(p, i, n);
-                [0.22 + 0.78 * smooth(1. - d), 0.6 + 0.4 * (1. - d), 0.]
+                [
+                    0.22 + 0.78 * smooth(1. - d),
+                    0.6 + 0.4 * (1. - d),
+                    if self.n > 2. && accent { 0.85 } else { 0. },
+                ]
             }
             Swap => {
                 let u = k / 8.;
@@ -164,7 +294,11 @@ impl Lamp {
                 [0.30 + 0.56 * a + 0.10 * hit(k / 2., 2.), a, 0.]
             }
             Heart if strip || none && i == 0. => [0.16 + 0.84 * hit(k, 3.2), 0.25, 0.],
-            Heart => [0.46 + 0.15 * wave(k / 16. + i / n), 0.85, 0.],
+            Heart => [
+                0.46 + 0.15 * wave(k / 16. + i / n),
+                0.85,
+                if accent { 0.9 } else { 0. },
+            ],
             Call => {
                 let on = (strip || none && i % 2. == 0.) == ((k / 4.).fract() < 0.5);
                 [
@@ -182,25 +316,79 @@ impl Lamp {
                     0.
                 },
             ],
-            // The fixture keeps bass present throughout. Tension stays zero and auto accents stay off.
-            Rise => [0.30 + 0.12 * noise(t / 3., all * 2.), 0.2, 0.],
+            Rise => [
+                0.30 + 0.35 * s.sec.tension + 0.12 * noise(t / 3., all * 2.),
+                mix(0.2, 0.95, s.sec.tension),
+                0.,
+            ],
         }
     }
 }
+#[derive(Clone, Copy, Debug)]
+pub enum Hand {
+    Keep(bool),
+    Next,
+    Strength(f32),
+    Look(LookId),
+    Palette(PaletteId),
+    Auto,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ConductorView {
+    pub kind: Kind,
+    pub look: LookId,
+    pub palette: PaletteId,
+    pub w: f64,
+    pub k: f64,
+    pub remaining_s: f64,
+    pub keep: bool,
+    pub level: f64,
+}
+#[derive(Clone)]
 pub struct Conductor {
     lamps: Vec<Lamp>,
+    sec: Section,
     clock: BeatClock,
-    look: LookId,
-    level: f64,
-    cols: [[f64; 3]; 4],
+    grid: Option<BeatGrid>,
     last: Option<u64>,
+    last_bar: Option<f64>,
+    seed: u64,
     t: f64,
-    low: f64,
+    free: f64,
+    w: f64,
     swell: f64,
+    wave_at: Option<f64>,
+    lift: f64,
+    bloom: f64,
+    fatigue: f64,
+    look: LookId,
+    prev: LookId,
+    off: f64,
+    prev_off: f64,
+    look_at: f64,
+    dwell: f64,
+    x: f64,
+    duration: f64,
+    look_hist: Vec<LookId>,
+    pal: PaletteId,
+    from: PaletteId,
+    pal_t: f64,
+    pal_dur: f64,
+    pal_at: f64,
+    pal_hist: Vec<PaletteId>,
+    level: f64,
+    bias: f64,
+    keep: bool,
+    manual_until: f64,
+    fixed: Option<f64>,
+    accent: bool,
+    pick: f64,
     out: Light,
+    val: Light,
+    snap: Option<Light>,
 }
 impl Conductor {
-    pub fn new(places: &[LampPlace], _seed: u64) -> Self {
+    pub fn new(places: &[LampPlace], seed: u64) -> Self {
         let mut order: Vec<_> = (0..places.len()).collect();
         order.sort_by(|&a, &b| places[a].x.total_cmp(&places[b].x));
         let none = places.iter().all(|p| p.kind == LampKind::Bulb);
@@ -236,54 +424,328 @@ impl Conductor {
                 p: 500.,
                 half: 1.,
             },
-            look: Drift,
-            level: 0.,
-            cols: [[0.; 3]; 4],
+
+            sec: Section::new(),
+            grid: None,
             last: None,
+            last_bar: None,
+            seed: seed % 2147483647,
             t: 0.,
-            low: -60.,
+            free: 0.,
+            w: 0.,
             swell: 0.,
+            wave_at: None,
+            lift: 0.,
+            bloom: 0.,
+            fatigue: 0.,
+            look: Drift,
+            prev: Drift,
+            off: 0.,
+            prev_off: 0.,
+            look_at: 0.,
+            dwell: 30.,
+            x: 1.,
+            duration: 2.,
+            look_hist: vec![],
+            pal: PaletteId::Candle,
+            from: PaletteId::Candle,
+            pal_t: 1.,
+            pal_dur: 1.,
+            pal_at: 0.,
+            pal_hist: vec![PaletteId::Candle],
+            level: 0.05,
+            bias: 1.,
+            keep: false,
+            manual_until: -1.,
+            fixed: None,
+            accent: false,
+            pick: 0.,
             out: vec![[0.; 3]; places.len()],
+            val: vec![[0.; 3]; places.len()],
+            snap: None,
         }
     }
+    fn rnd(&mut self) -> f64 {
+        self.seed = self.seed * 16807 % 2147483647;
+        self.seed as f64 / 2147483647.
+    }
+    fn palette(&mut self, p: PaletteId, dur: f64) {
+        self.from = self.pal;
+        self.pal = p;
+        self.pal_t = 0.;
+        self.pal_dur = dur;
+        self.pal_at = self.t;
+        if self.pal_hist.len() == 5 {
+            self.pal_hist.remove(0);
+        }
+        self.pal_hist.push(p);
+    }
+    fn choose_palette(&mut self, dur: f64) {
+        let [a, b] = self.sec.mood;
+        let hue = PALETTES[self.pal as usize].colors[0].0;
+        let mut best = (f64::INFINITY, self.pal);
+        for p in &PALETTES {
+            if self.pal_hist.contains(&p.id) {
+                continue;
+            }
+            let similar = ((p.colors[0].0 - hue + 540.) % 360. - 180.).abs() < 40.;
+            let score = (p.mood[0] - a).hypot(p.mood[1] - b)
+                + 0.5 * self.rnd()
+                + if similar { 0.4 } else { 0. };
+            if score < best.0 {
+                best = (score, p.id)
+            }
+        }
+        self.palette(best.1, dur)
+    }
+    fn choose(&mut self, kind: Kind, dur: f64) {
+        let mut best = (f64::INFINITY, self.look);
+        for id in ORDER {
+            if !id.fits(kind) || (id.uses_beat() && self.w <= 0.35 && kind != Peak) {
+                continue;
+            }
+            let recent = self
+                .look_hist
+                .iter()
+                .rposition(|x| *x == id)
+                .map_or(0., |r| 0.5 + r as f64 * 0.4);
+            let score = if id == self.look { 3. } else { 0. }
+                + recent
+                + self.rnd()
+                + if kind == Peak && id != Full { 0.8 } else { 0. };
+            if score < best.0 {
+                best = (score, id)
+            }
+        }
+        self.look_at = self.t;
+        self.dwell = mix(28., 64., self.rnd());
+        if best.1 != self.look {
+            self.enter(best.1, dur);
+            if self.look_hist.len() == 4 {
+                self.look_hist.remove(0);
+            }
+            self.look_hist.push(best.1);
+        }
+    }
+    fn enter(&mut self, id: LookId, dur: f64) {
+        self.snap = (self.x < 1.).then(|| self.val.clone());
+        self.prev = self.look;
+        self.prev_off = self.off;
+        self.look = id;
+        self.off = self.clock.origin(self.grid);
+        self.x = 0.;
+        self.duration = dur;
+    }
     pub fn audition(&mut self, look: LookId, level: f64, palette: PaletteId) {
+        self.keep = true;
         self.look = look;
+        self.prev = look;
+        self.x = 1.;
+        self.w = 1.;
+        self.fixed = Some(level);
         self.level = level;
-        self.cols = match palette {
-            PaletteId::Embers => [(28., 0.24), (58., 0.19), (350., 0.20), (60., 0.12)].map(tint),
-        };
+        self.pal = palette;
+        self.from = palette;
+        self.pal_t = 1.;
+    }
+    pub fn hand(&mut self, h: Hand) {
+        match h {
+            Hand::Keep(v) => self.keep = v,
+            Hand::Next => {
+                self.keep = false;
+                self.manual_until = -1.;
+                self.choose(self.sec.kind, 1.2);
+                self.choose_palette(2.5)
+            }
+            Hand::Strength(v) => self.bias = v as f64,
+            Hand::Look(id) => {
+                self.manual_until = self.t + 120.;
+                self.enter(id, 0.4);
+                self.look_at = self.t;
+            }
+            Hand::Palette(p) => {
+                self.manual_until = self.t + 120.;
+                self.palette(p, 2.5)
+            }
+            Hand::Auto => {
+                self.keep = false;
+                self.manual_until = -1.;
+                self.fixed = None;
+                self.bias = 1.;
+            }
+        }
+    }
+    pub fn view(&self) -> ConductorView {
+        ConductorView {
+            kind: self.sec.kind,
+            look: self.look,
+            palette: self.pal,
+            w: self.w,
+            k: self.clock.k,
+            remaining_s: (self.manual_until - self.t).max(0.),
+            keep: self.keep,
+            level: self.level,
+        }
+    }
+    pub fn ahead(&self, heard: &Heard, seconds: f32) -> Vec<Light> {
+        let mut c = self.clone();
+        let mut f = *heard;
+        let lead = self
+            .clock
+            .at
+            .unwrap_or(f.at_ms)
+            .saturating_sub(self.last.unwrap_or(f.at_ms));
+        (0..(seconds * 50.) as usize)
+            .map(|_| {
+                f.at_ms = f.at_ms.saturating_add(20);
+                c.step(&f, f.at_ms.saturating_add(lead))
+            })
+            .collect()
     }
     pub fn step(&mut self, f: &Heard, output_at_ms: u64) -> Light {
         let dt = self.last.replace(f.at_ms).map_or(0.02, |at| {
             f.at_ms.saturating_sub(at).min(100) as f64 / 1000.
         });
         self.t += dt;
-        let k = self.clock.step(f.grid, output_at_ms);
-        self.low = (f.low as f64).max(self.low - 26. * dt);
-        let target = ((self.low + 32.) / 16.).clamp(0., 1.);
-        self.swell = mix(
-            self.swell,
-            target,
-            1. - (-dt / if target > self.swell { 0.8 } else { 2. }).exp(),
+        self.grid = f.grid;
+        self.clock.step(f.grid, output_at_ms);
+        let ev = self.sec.step(f, self.t, dt);
+        let kind = self.sec.kind;
+        let trust = smooth((f.grid.map_or(0., |g| g.confidence as f64) - 0.72) / 0.18);
+        self.w = ema(self.w, trust, dt, if trust > self.w { 1.6 } else { 0.5 });
+        self.free += dt / 2.6;
+        let s = ((self.sec.low - (self.sec.low_hi - 16.)) / 16.).clamp(0., 1.);
+        self.swell = ema(self.swell, s, dt, if s > self.swell { 0.8 } else { 2. });
+        // Both phases are sampled before this frame's automatic transitions.
+        let (prev_off, off) = (self.prev_off, self.off);
+        let bar = self.clock.bar(f.grid);
+        let boundary = self.w <= 0.4
+            || bar.is_none()
+            || bar.zip(self.last_bar).is_some_and(|(b, l)| b < l - 2.);
+        self.last_bar = bar;
+        let auto = !self.keep && self.t > self.manual_until;
+        if ev.back {
+            self.lift = 1.
+        }
+        if ev.drop > 0.45 {
+            self.bloom = ev.drop
+        }
+        if auto {
+            if ev.drop > 0.45 {
+                self.choose(Peak, 0.14);
+                if self.t - self.pal_at > 150. {
+                    self.choose_palette(0.25)
+                }
+            } else if ev.changed && !self.look.fits(kind) {
+                self.choose(
+                    kind,
+                    if matches!(kind, Groove | Drive) {
+                        1.2
+                    } else {
+                        3.
+                    },
+                )
+            } else if self.t - self.look_at > self.dwell && boundary {
+                self.choose(kind, 2.);
+                self.pick = (self.rnd() * 99.).floor();
+                self.accent = kind != Quiet && self.rnd() < 0.45
+            }
+            if ev.track {
+                self.choose_palette(14.)
+            } else if self.t - self.pal_at > 330. && kind != Peak {
+                self.choose_palette(40.)
+            }
+        }
+        let strong = matches!(kind, Peak | Drive);
+        self.fatigue = ema(
+            self.fatigue,
+            if strong { 1. } else { 0. },
+            dt,
+            if strong { 150. } else { 70. },
         );
-        let [ground, key, accent, white] = self.cols;
-        for (lamp, out) in self.lamps.iter().zip(&mut self.out) {
-            let [strength, color, a] = lamp.values(self.look, self.t, k, self.swell);
+        if self.sec.flat_for < 0.1 {
+            self.wave_at = None
+        }
+        let start = self.wave_at.is_none() && self.sec.flat_for > 210.;
+        let u = self.wave_at.map(|at| self.t - at);
+        if boundary && (start || u.is_some_and(|u| u > 210.)) {
+            self.wave_at = Some(self.t);
+            if auto {
+                self.choose(kind, 2.)
+            }
+        }
+        let wave = match u {
+            None if start && boundary => 1.5,
+            Some(u) if u < 32. => 1.5,
+            Some(u) if u < 48. => 0.65,
+            _ => 1.,
+        };
+        self.lift = ema(self.lift, 0., dt, 8.);
+        self.bloom = ema(self.bloom, 0., dt, 5.);
+        let energy = mix(0.85, 1.1, self.sec.e);
+        let mut target = kind.level()
+            * energy
+            * (1. - 0.32 * self.fatigue * if kind == Peak { 0.5 } else { 1. });
+        if kind == Peak {
+            target *= mix(0.62, 1., smooth(self.bloom / 0.5))
+        }
+        if kind == Drive {
+            target = target.max(1.3 * Groove.level() * energy)
+        }
+        target = (target * self.bias * wave * (1. + 0.35 * self.lift)).min(1.);
+        let tau = if ev.drop > 0.45 || kind == Peak && target > self.level {
+            0.09
+        } else if target > self.level {
+            1.4
+        } else {
+            2.2
+        };
+        self.level = self
+            .fixed
+            .unwrap_or_else(|| ema(self.level, target, dt, tau));
+        self.x = (self.x + dt / self.duration).min(1.);
+        self.pal_t = (self.pal_t + dt / self.pal_dur).min(1.);
+        self.render(dt, prev_off, off)
+    }
+    fn values(&self, l: &Lamp, id: LookId, offset: f64) -> [f64; 3] {
+        if !id.uses_beat() {
+            return l.values(id, self, self.free);
+        }
+        let b = l.values(id, self, self.clock.k + offset);
+        if self.w > 0.995 {
+            return b;
+        }
+        let mut q = l.values(id, self, self.free);
+        q[0] = 0.5 + (q[0] - 0.5) * 0.55;
+        std::array::from_fn(|j| mix(q[j], b[j], self.w))
+    }
+    fn render(&mut self, dt: f64, prev_off: f64, off: f64) -> Light {
+        let x = smooth(self.x);
+        let pt = smooth(self.pal_t);
+        let cols: [[f64; 3]; 3] = std::array::from_fn(|i| {
+            let a = tint(PALETTES[self.from as usize].colors[i]);
+            let b = tint(PALETTES[self.pal as usize].colors[i]);
+            std::array::from_fn(|j| mix(a[j], b[j], pt))
+        });
+        let white = tint((60., 0.12));
+        for (i, l) in self.lamps.iter().enumerate() {
+            let a = self
+                .snap
+                .as_ref()
+                .map_or_else(|| self.values(l, self.prev, prev_off), |v| v[i]);
+            let b = self.values(l, self.look, off);
+            self.val[i] = std::array::from_fn(|j| mix(a[j], b[j], x));
+            let [strength, color, accent] = self.val[i];
             let y = (self.level * strength).clamp(0., 1.);
             let warm = smooth((0.05 - y) / 0.05) * 0.5;
-            for j in 0..3 {
-                let lin = mix(
-                    mix(mix(ground[j], key[j], color), accent[j], a),
-                    white[j],
-                    warm,
-                ) * y;
-                out[j] = mix(
-                    out[j],
-                    lin,
-                    1. - (-dt / if lin > out[j] { 0.035 } else { 0.07 }).exp(),
-                );
+            for (j, out) in self.out[i].iter_mut().enumerate() {
+                let c = mix(mix(cols[0][j], cols[1][j], color), cols[2][j], accent);
+                let lin = mix(c, white[j], warm) * y;
+                *out = ema(*out, lin, dt, if lin > *out { 0.035 } else { 0.07 })
             }
         }
         self.out.clone()
     }
 }
+#[cfg(test)]
+mod tests;
