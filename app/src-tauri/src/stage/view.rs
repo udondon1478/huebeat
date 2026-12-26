@@ -58,13 +58,13 @@ pub enum BridgeProblem {
 }
 #[derive(Clone, Serialize)]
 pub struct SentLight {
+    pub flow: &'static str,
     pub at_ms: u64,
     pub rgb: Vec<[f64; 3]>,
 }
 #[derive(Default, Clone, Serialize)]
 pub struct PlayView {
-    pub history: Vec<SentLight>,
-    pub night: Vec<SentLight>,
+    pub brightness: u8,
     pub hand: bool,
     pub strobe_held: bool,
     pub strobe_cooldown_ms: u64,

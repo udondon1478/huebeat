@@ -117,6 +117,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            stage::desk::play_control,
+            stage::desk::play_archive,
             stage::setup::stage_view,
             stage::setup::stage_action,
             save_diagnostics,

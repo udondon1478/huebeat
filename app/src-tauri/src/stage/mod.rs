@@ -13,6 +13,7 @@ use std::{
 use tokio::time;
 #[cfg(feature = "isolated-desktop")]
 pub mod fixture;
+pub mod desk;
 mod lifecycle;
 mod resume;
 mod run;
@@ -37,6 +38,7 @@ pub struct Stage {
     pub session: Session,
     inner: Mutex<State>,
     capture_slots: Arc<tokio::sync::Semaphore>,
+    archive: Mutex<desk::Archive>,
     writer: Mutex<()>,
     wake: tokio::sync::Notify,
 }
@@ -50,6 +52,7 @@ struct State {
     trouble: Trouble,
     active: Option<Cancellation>,
     frame: Cancellation,
+    desk: desk::Desk,
     last_black: u64,
     invalid: bool,
 }
@@ -131,11 +134,13 @@ impl Stage {
                 },
                 active: None,
                 frame: Default::default(),
+                desk: Default::default(),
                 last_black: 0,
                 invalid,
             }),
             wake: Default::default(),
             capture_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            archive: Default::default(),
             writer: Mutex::new(()),
         })
     }
@@ -155,6 +160,11 @@ impl Stage {
         let mut v = s.view.clone();
         let p = &s.prefs;
         v.blackout = p.blackout;
+        if let Some(play) = &mut v.play {
+            if let Some(start) = s.desk.disconnected {
+                play.reconnect_ms = Some(self.clock.now_ms().saturating_sub(start));
+            }
+        }
         v.setup.input = Some(p.input.clone());
         v.setup.target = p.target.clone();
         v.setup.cap = p.cap;
@@ -178,6 +188,9 @@ impl Stage {
             return;
         }
         s.last_black = now;
+        s.view.blackout_at_start = false;
+        s.desk.release(now);
+        s.desk.panel = false;
         s.prefs.blackout = force || !s.prefs.blackout;
         if s.prefs.blackout {
             s.frame.cancel();

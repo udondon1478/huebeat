@@ -1,0 +1,251 @@
+use super::*;
+use conductor::{Hand, LookId::*, PaletteId::*};
+use std::collections::VecDeque;
+use view::SentLight;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Control {
+    Panel,
+    Keep,
+    Next,
+    Auto,
+    Look(usize),
+    Palette(usize),
+    Strength(usize),
+    Master(u8),
+    Adjust(i8),
+    Strobe(bool),
+    Sustain,
+}
+
+pub struct Desk {
+    pub master: u8,
+    pub panel: bool,
+    pub strength: f32,
+    pending: Vec<Hand>,
+    until: u64,
+    pressed: Option<u64>,
+    lease: u64,
+    pub cooldown: u64,
+    pub disconnected: Option<u64>,
+}
+impl Default for Desk {
+    fn default() -> Self {
+        Self {
+            master: 100,
+            panel: false,
+            strength: 1.,
+            pending: vec![],
+            until: 0,
+            pressed: None,
+            lease: 0,
+            cooldown: 0,
+            disconnected: None,
+        }
+    }
+}
+impl Desk {
+    pub fn release(&mut self, now: u64) {
+        if self.pressed.take().is_some() {
+            self.cooldown = now + 10000;
+        }
+    }
+    pub fn tick(&mut self, now: u64, show: &mut conductor::Conductor, allowed: bool) -> bool {
+        for action in self.pending.drain(..) {
+            show.hand(action)
+        }
+        if self.until != 0 && now >= self.until {
+            show.hand(Hand::Auto);
+            self.strength = 1.;
+            self.panel = false;
+            self.until = 0;
+        }
+        if !allowed
+            || now >= self.lease
+            || self.pressed.is_some_and(|t| now.saturating_sub(t) >= 5000)
+        {
+            self.release(now)
+        }
+        self.pressed.is_some()
+    }
+    fn apply(
+        &mut self,
+        action: Control,
+        now: u64,
+        low: bool,
+        allowed: bool,
+        keep: bool,
+    ) -> Result<(), ()> {
+        if self.pending.len() >= 32 {
+            return Err(());
+        }
+        match action {
+            Control::Panel => self.panel = !self.panel,
+            Control::Master(v) => self.master = v.min(100),
+            Control::Adjust(d) => self.master = self.master.saturating_add_signed(d).min(100),
+            Control::Next => {
+                self.until = 0;
+                self.pending.push(Hand::Next)
+            }
+            Control::Keep => self.pending.push(Hand::Keep(!keep)),
+            Control::Auto => {
+                self.panel = false;
+                self.until = 0;
+                self.strength = 1.;
+                self.pending.push(Hand::Auto)
+            }
+            Control::Strength(i) => {
+                self.strength = *[0.7, 1., 1.3].get(i).ok_or(())?;
+                self.pending.push(Hand::Strength(self.strength))
+            }
+            Control::Look(_) | Control::Palette(_) => {
+                let choice = match action {
+                    Control::Look(i) if !low || i < 3 => Hand::Look(
+                        *[Drift, Rest, Tide, Pass, Swap, Heart, Call, Full]
+                            .get(i)
+                            .ok_or(())?,
+                    ),
+                    Control::Palette(i) => Hand::Palette(
+                        *[
+                            Embers, Dusk, Deepsea, Wisteria, Moss, Ice, Garnet, Amber, Mist, Neon,
+                            Citrus, Candle,
+                        ]
+                        .get(i)
+                        .ok_or(())?,
+                    ),
+                    _ => return Err(()),
+                };
+                self.pending.extend([Hand::Keep(false), choice]);
+                self.until = now + 120000;
+            }
+            Control::Strobe(false) => self.release(now),
+            Control::Strobe(true) if allowed && !low && now >= self.cooldown => {
+                self.pressed.get_or_insert(now);
+                self.lease = now + 250;
+            }
+            Control::Sustain if allowed && !low && self.pressed.is_some() && now < self.lease => {
+                self.lease = now + 250;
+            }
+            Control::Strobe(true) | Control::Sustain => {}
+        }
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn play_control(stage: tauri::State<'_, Arc<Stage>>, action: Control) -> Result<(), ()> {
+    let mut s = stage.inner.lock().unwrap();
+    let now = stage.clock.now_ms();
+    if matches!(action, Control::Strobe(false)) {
+        s.desk.release(now);
+        return Ok(());
+    }
+    let Some(p) = s.view.play.as_ref() else {
+        return Err(());
+    };
+    if s.view.screen != "play" || !p.streaming || s.prefs.blackout {
+        return Ok(());
+    }
+    let (keep, low, allowed) = (p.keep, s.prefs.low, s.view.setup.strobe_allowed);
+    s.desk.apply(action, now, low, allowed, keep)
+}
+
+// Independent of the fast view. Keep just one actual sample per score column
+// and an online linear mean per 20 seconds. Never bridge a break in delivery.
+#[derive(Default)]
+pub struct Archive {
+    pub start: u64,
+    score: VecDeque<SentLight>,
+    night: VecDeque<SentLight>,
+    count: u64,
+}
+impl Archive {
+    pub fn record(&mut self, at: u64, rgb: &[[f64; 3]], flow: &'static str) {
+        let bucket = (at - self.start) / 20000;
+        let sample = || SentLight {
+            at_ms: at,
+            rgb: rgb.to_vec(),
+            flow,
+        };
+        if self
+            .score
+            .back()
+            .is_none_or(|q| at - q.at_ms >= 40 || flow != q.flow)
+        {
+            self.score.push_back(sample());
+            if self.score.len() > 800 {
+                self.score.pop_front();
+            }
+        }
+        if self
+            .night
+            .back()
+            .is_none_or(|q| (q.at_ms - self.start) / 20000 != bucket)
+        {
+            self.night.push_back(sample());
+            if self.night.len() > 720 {
+                self.night.pop_front();
+            }
+            self.count = 1;
+        } else {
+            self.count += 1;
+            for (mean, value) in self
+                .night
+                .back_mut()
+                .unwrap()
+                .rgb
+                .iter_mut()
+                .flatten()
+                .zip(rgb.iter().flatten())
+            {
+                *mean += (*value - *mean) / self.count as f64;
+            }
+        }
+    }
+}
+#[tauri::command]
+pub async fn play_archive(
+    stage: tauri::State<'_, Arc<Stage>>,
+    night: bool,
+) -> Result<(u64, VecDeque<SentLight>), ()> {
+    let a = stage.archive.lock().unwrap();
+    Ok((
+        a.start,
+        if night {
+            a.night.clone()
+        } else {
+            a.score.clone()
+        },
+    ))
+}
+
+#[test]
+fn bounded_history_and_deadlines() {
+    let mut a = Archive::default();
+    for i in 0..360000 {
+        a.record(i * 20, &[[0.1; 3]; 4], "");
+    }
+    assert_eq!((a.score.len(), a.night.len()), (800, 360));
+    assert_eq!(a.night[359].rgb, [[0.1; 3]; 4]);
+    let mut d = Desk::default();
+    let mut c = conductor::Conductor::new(&[], 1, None);
+    d.apply(Control::Palette(2), 0, false, false, false)
+        .unwrap();
+    d.apply(Control::Panel, 1, false, false, false).unwrap();
+    d.apply(Control::Strobe(true), 2, false, true, false)
+        .unwrap();
+    assert!(d.tick(3, &mut c, true));
+    assert!(!d.tick(252, &mut c, true));
+    d.apply(Control::Sustain, 11000, false, true, false)
+        .unwrap();
+    assert!(!d.tick(11000, &mut c, true));
+    assert!(d.apply(Control::Look(3), 11000, true, true, false).is_err());
+    d.apply(Control::Adjust(-5), 11000, true, true, false)
+        .unwrap();
+    assert_eq!(d.master, 95);
+    d.tick(119999, &mut c, true);
+    assert!(d.panel);
+    d.tick(120000, &mut c, true);
+    assert!(!d.panel && c.view().remaining_s == 0.);
+}

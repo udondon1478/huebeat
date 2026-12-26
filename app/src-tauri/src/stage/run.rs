@@ -93,6 +93,8 @@ impl Stage {
         let mut out = record(&self.dir, seed).ok();
         let noise = self.inner.lock().unwrap().prefs.noise_floor_db;
         let mut conductor = Conductor::new(&places, seed, noise);
+        self.inner.lock().unwrap().desk = Default::default();
+        *self.archive.lock().unwrap() = Default::default();
         let mut preview = conductor.clone();
         let mut guard = Guard::new(lamps.len());
         let sound = sound::start(self, input);
@@ -102,6 +104,9 @@ impl Stage {
         let mut reconnected = None;
         let start = self.clock.now_ms();
         let mut last_flush = start;
+        let mut pending =
+            std::collections::VecDeque::<(u64, guard::Light, &'static str)>::with_capacity(8);
+        let mut playing_since = None;
         loop {
             if !c.is_cancelled() {
                 tokio::select! {_=time::sleep(Duration::from_millis(due.saturating_sub(self.clock.now_ms())))=>{},_=self.wake.notified()=>{}}
@@ -110,10 +115,23 @@ impl Stage {
             }
             let now = self.clock.now_ms();
             due = now + 20;
-            let (p, op) = {
+            let (p, op, brightness, panel, strength, allowed, strobe, cooldown) = {
                 let mut s = self.inner.lock().unwrap();
                 s.frame = Cancellation::default();
-                (s.prefs.clone(), self.op(&s.frame, 250))
+                let allowed = s.view.setup.strobe_allowed && s.prefs.confirmed && !s.prefs.low;
+                let enabled = allowed && !s.prefs.blackout && !c.is_cancelled();
+                conductor.set_low_stimulation(s.prefs.low);
+                let strobe = s.desk.tick(now, &mut conductor, enabled);
+                (
+                    s.prefs.clone(),
+                    self.op(&s.frame, 250),
+                    s.desk.master,
+                    s.desk.panel,
+                    s.desk.strength,
+                    allowed,
+                    strobe,
+                    s.desk.cooldown.saturating_sub(now),
+                )
             };
             let stopping = c.is_cancelled();
             let black = p.blackout || stopping;
@@ -127,7 +145,9 @@ impl Stage {
             let policy = Policy {
                 blackout: black,
                 cap: p.cap as f64 / 100.,
-                master: master(now, reconnected, black),
+                master: master(now, reconnected, black) * f64::from(brightness) / 100.,
+                strobe_allowed: allowed,
+                strobe_held: strobe,
                 low_stimulation: p.low,
                 ..Default::default()
             };
@@ -147,6 +167,7 @@ impl Stage {
             let v = show.view();
             let ticket = guard.shape(now, light, &policy);
             let held = ticket.held;
+            let flashing = ticket.strobe;
             let packet = frame(lamps, ticket.out());
             let status = sink.health(&op).await;
             if !black
@@ -206,8 +227,28 @@ impl Stage {
                         out = None
                     }
                 }
+                if p.confirmed {
+                    let origin = *playing_since.get_or_insert(done);
+                    // Never wait for a history reader. Bound the backlog even
+                    // if the reader is suspended while cloning a snapshot.
+                    if let Ok(mut archive) = self.archive.try_lock() {
+                        archive.start = origin;
+                        for (at, rgb, kind) in pending.drain(..) {
+                            archive.record(at, &rgb, kind);
+                        }
+                        if !black {
+                            archive.record(done, &sent, flow(v.kind));
+                        }
+                    } else if !black {
+                        if pending.len() == 8 {
+                            pending.pop_front();
+                        }
+                        pending.push_back((done, sent.clone(), flow(v.kind)));
+                    }
+                }
                 resumed = false;
                 let mut s = self.inner.lock().unwrap();
+                s.desk.disconnected = None;
                 s.trouble.record = out.is_none();
                 s.trouble.model = missing;
                 s.trouble.lost = lost;
@@ -230,7 +271,11 @@ impl Stage {
                     anchor_ms: h.grid.map(|g| g.anchor_ms),
                     remaining_s: v.remaining_s,
                     keep: v.keep,
-                    strength: 1.,
+                    strength,
+                    brightness,
+                    hand: panel,
+                    strobe_held: flashing,
+                    strobe_cooldown_ms: cooldown,
                     master: policy.master,
                     sent,
                     at_ms: done,
@@ -240,6 +285,12 @@ impl Stage {
                     ..Default::default()
                 });
             } else if !stopping && !op.cancellation.is_cancelled() {
+                {
+                    let mut s = self.inner.lock().unwrap();
+                    s.desk.disconnected.get_or_insert(done);
+                    s.desk.release(done);
+                    s.desk.panel = false;
+                }
                 if !self.recover(sink, target, c).await {
                     break;
                 }
