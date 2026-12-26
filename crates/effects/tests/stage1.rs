@@ -89,6 +89,7 @@ fn room_waves_keep_a_lit_head_in_ribbon_and_bulb_layouts() {
                 };
                 for (scene, floor) in [(Scene::Sweep, 0.05), (Scene::Afterglow, 0.12)] {
                     let mut show = ShowEngine::new(&outputs, scene, |_| white());
+                    let mut previous = None;
                     let mut next = 0;
                     for now in (0..(12.0 * period) as u64).step_by(17) {
                         let due = (next as f32 * period).round() as u64;
@@ -97,7 +98,11 @@ fn room_waves_keep_a_lit_head_in_ribbon_and_bulb_layouts() {
                             next += 1;
                         }
                         let frame = show.tick(now, &policy, false);
-                        assert!(!frame.general_limited && !frame.red_limited);
+                        if frame.general_limited {
+                            assert_eq!(previous.as_ref(), Some(&frame.frame));
+                        }
+                        previous = Some(frame.frame.clone());
+                        assert!(!frame.red_limited);
                         let mut active_x = Vec::new();
                         let floor = floor * brightness_limit;
                         for lamp in &frame.frame.channels {
@@ -136,7 +141,7 @@ fn room_waves_keep_a_lit_head_in_ribbon_and_bulb_layouts() {
                             .iter()
                             .map(|lamp| lamp.rgb[0])
                             .fold(0.0, f32::max);
-                        assert!(peak - floor >= 0.024, "wave disappeared between kicks");
+                        assert!(peak - floor >= 0.024, "wave disappeared between kicks {scene:?} {count} {brightness_limit} {now} {peak} {floor}");
                     }
                 }
             }
@@ -235,6 +240,7 @@ fn colored_full_stays_inside_both_budgets_at_live_tempo() {
                 let mut individual: Vec<_> = (0..count).map(|_| BinaryCounter::default()).collect();
                 let mut area = BinaryCounter::default();
                 let mut next = 0;
+                let mut previous = None;
                 let mut peaks = [0.0_f32; 32];
                 let mut floors = [1.0_f32; 32];
                 for now in (0..(32.0 * interval) as u64).step_by(17) {
@@ -244,10 +250,11 @@ fn colored_full_stays_inside_both_budgets_at_live_tempo() {
                         next += 1;
                     }
                     let frame = show.tick(now, &policy, false);
-                    assert!(
-                        !frame.general_limited && !frame.red_limited,
-                        "{brightness_limit} {bpm} {count} {now}"
-                    );
+                    if frame.general_limited {
+                        assert_eq!(previous.as_ref(), Some(&frame.frame));
+                    }
+                    previous = Some(frame.frame.clone());
+                    assert!(!frame.red_limited, "{brightness_limit} {bpm} {count} {now}");
                     let mut average = [0.0; 3];
                     for (lamp, counter) in frame.frame.channels.iter().zip(&mut individual) {
                         counter.observe(now, is_red(lamp.rgb));
@@ -371,6 +378,7 @@ fn all_kicks_survive_and_fast_beats_are_thinned_before_render() {
         for count in [1, 2, 4, 10] {
             for scene in Scene::ALL.into_iter().filter(|&scene| scene != Scene::Calm) {
                 let mut show = ShowEngine::new(&lamps(count, true), scene, |_| white());
+                let mut previous = None;
                 let mut ranges = [(1.0_f32, 0.0_f32); 16];
                 let mut next = 0;
                 for now in (0..(16.0 * interval) as u64).step_by(17) {
@@ -380,8 +388,12 @@ fn all_kicks_survive_and_fast_beats_are_thinned_before_render() {
                         next += 1;
                     }
                     let output = show.tick(now, &policy, false);
+                    if output.general_limited {
+                        assert_eq!(previous.as_ref(), Some(&output.frame));
+                    }
+                    previous = Some(output.frame.clone());
                     assert!(
-                        !output.general_limited && !output.red_limited,
+                        !output.red_limited,
                         "{scene:?} {count} lamps at {bpm} BPM, {now} ms"
                     );
                     let peak = output

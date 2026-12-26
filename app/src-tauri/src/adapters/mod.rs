@@ -128,3 +128,47 @@ impl FrameGovernor for SharedGovernor {
         self.governor.lock().unwrap().reset();
     }
 }
+
+#[test]
+fn unsent_blue_pulses_do_not_consume_the_budget_or_replace_the_last_frame() {
+    use core_types::{sim::ManualClock, Clock, LightChannel};
+    let clock = Arc::new(ManualClock::default());
+    let mut shared = SharedGovernor {
+        clock: clock.clone(),
+        history: Default::default(),
+        target: OutputTarget::Sim,
+        governor: Default::default(),
+        candidate: None,
+    };
+    let mut submit = |value: f32, sent: bool| {
+        let frame = LightFrame {
+            channels: vec![LightChannel {
+                lamp_id: "fixture".into(),
+                channel_id: 0,
+                rgb: [0., 0., value],
+            }],
+        };
+        let result = shared.apply(
+            clock.now_ms(),
+            &SafetyPolicy::default(),
+            FrameMode::Standard,
+            frame,
+        );
+        shared.finish_submission(sent);
+        clock.advance(20);
+        result
+    };
+    for _ in 0..8 {
+        submit(1., false);
+        submit(0.05, false);
+    }
+    for _ in 0..3 {
+        assert!(!submit(1., true).general_limited);
+        submit(0.05, true);
+    }
+    let held = submit(1., true);
+    assert!(held.general_limited);
+    assert_eq!(held.frame.channels[0].rgb[2], 0.05 * 0.30);
+    clock.advance(1000);
+    assert!(!submit(1., true).general_limited);
+}

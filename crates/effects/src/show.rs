@@ -274,12 +274,34 @@ fn sample(
     // chase fits into the beat without generating overlapping area pulses.
     let delay = stagger * motion.chase_ms.min(pulse.duration * 0.34);
     let age = now.saturating_sub(pulse.start) as f32 - delay;
-    let window = if scene == Scene::Sparse && count == 1 {
+    let near_limit = pulse.duration <= 400.;
+    let window = if scene == Scene::Sparse && count == 1 && !near_limit {
         pulse.duration * 0.62
     } else {
         pulse.duration - delay
     };
-    let envelope = pulse_envelope(age, window, motion.decay_ms, release_at);
+    // Stagger the attacks but start the decay together. Otherwise the
+    // area mean dips and rises again before the second group peaks.
+    let release_at = if scene == Scene::Sparse && near_limit {
+        0.47
+    } else {
+        release_at
+    };
+    let aligned = if matches!(scene, Scene::Split | Scene::Full) && count > 1 {
+        motion.chase_ms - delay
+    } else {
+        0.
+    };
+    let envelope = pulse_envelope(
+        if age >= 18. {
+            (age - aligned).max(18.)
+        } else {
+            age
+        },
+        window - aligned,
+        motion.decay_ms,
+        release_at,
+    );
     (
         motion.min + (span * amount * pulse.strength).min(contrast) * envelope,
         slot,
@@ -389,7 +411,8 @@ fn full_handoff(rank: usize, count: usize, phase: f32, drive: f32) -> f32 {
     if !(0.5..1.0).contains(&phase) || pair_start + 2 >= count {
         return drive;
     }
-    let bump = ((phase - 0.5) * std::f32::consts::TAU).sin() * drive.min(1.0 - drive) * 0.80;
+    // Keep the transfer small enough that the release does not reverse.
+    let bump = ((phase - 0.5) * std::f32::consts::TAU).sin() * drive.min(1.0 - drive) * 0.12;
     drive + if rank % 4 < 2 { -bump } else { bump }
 }
 
@@ -717,7 +740,16 @@ impl ShowEngine {
             motion.decay_ms,
             if afterglow { 0.76 } else { 0.54 },
         );
-        let drive = swing * (0.25 * carry + 0.75 * kick * pulse.strength);
+        let base = if pulse.duration <= 400. { 0.15 } else { 0.25 };
+        let drive = swing * (base * carry + (1. - base) * kick * pulse.strength);
+        // Share the drive between the adjacent groups. Retain at least half
+        // the peak even where multiple lamps occupy the same position.
+        let total = weights.iter().sum::<f32>().clamp(1., 2.);
+        let drive = if self.room_span > 0. {
+            swing * (0.50 * carry + 0.50 * kick * pulse.strength) / total
+        } else {
+            drive
+        };
         let mut channels = Vec::new();
         for (lamp, weight) in self.lamps.iter().zip(weights) {
             for &channel_id in &lamp.output.channels {

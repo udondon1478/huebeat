@@ -1840,3 +1840,35 @@ async fn desktop_loopback_bridge() {
     }
     panic!("desktop test expired")
 }
+
+#[tokio::test]
+async fn both_tests_run_on_the_wire_and_restore_before_the_next_start() {
+    let f = Fixture::new().await;
+    let bridge = f.register_legacy().await;
+    let session = f.session();
+    for pattern in [
+        TestPattern::Identify {
+            lamp_id: LAMPS[0].into(),
+        },
+        TestPattern::Rainbow,
+    ] {
+        let before = f.clock.now_ms();
+        session
+            .test_pattern(TestPatternArgs {
+                target: Target::Hue {
+                    bridge_id: bridge.clone(),
+                    area_id: AREA.into(),
+                },
+                pattern,
+                duration_ms: 1000.into(),
+            })
+            .unwrap();
+        state(&session, SessionState::Running).await;
+        f.frame_after(before, Some(false)).await;
+        state(&session, SessionState::Idle).await;
+        assert!(f.service.pending().unwrap().is_none());
+        assert_eq!(f.clip.restored.lock().unwrap().len(), 3);
+        f.clip.restored.lock().unwrap().clear();
+    }
+    assert_eq!(f.clip.stops.load(Ordering::Relaxed), 2);
+}

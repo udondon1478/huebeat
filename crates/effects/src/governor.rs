@@ -19,45 +19,33 @@ pub(crate) fn saturated_red([r, g, b]: LinearRgb) -> bool {
     r > 0.0 && r >= 0.8 * (r + g + b)
 }
 
-#[derive(Clone, Copy, Default)]
-struct Sample {
-    light: f32,
-    red: f32,
-}
-
-impl From<LinearRgb> for Sample {
-    fn from(rgb: LinearRgb) -> Self {
-        Self {
-            light: luminance(rgb),
-            // Conservatively count every crossing of the WCAG saturated-red
-            // boundary, including transitions from or to black.
-            red: if saturated_red(rgb) { 1.0 } else { 0.0 },
-        }
-    }
+#[derive(Clone, Copy)]
+enum Metric {
+    Luma,
+    Red,
+    Component,
 }
 
 #[derive(Clone, Default)]
 struct Cycles {
-    low: Sample,
-    high: Sample,
+    low: f32,
+    high: f32,
     last_direction: Option<bool>,
     paired_edge: bool,
     completed: VecDeque<u64>,
 }
 
 impl Cycles {
-    fn advance(&mut self, now: u64, next: Sample, red: bool) {
+    fn advance(&mut self, now: u64, next: f32, metric: Metric) {
         while self.completed.front().is_some_and(|&t| now - t >= 1000) {
             self.completed.pop_front();
         }
-        let value = |s: Sample| if red { s.red } else { s.light };
-        let significant = |low: Sample, high: Sample| {
-            let delta = value(high) - value(low);
-            if red {
-                delta > 0.5
-            } else {
-                delta >= 0.10 && low.light < 0.80
-            }
+        let significant = |low: f32, high: f32| match metric {
+            Metric::Luma => high - low >= 0.10 && low < 0.80,
+            Metric::Red => high - low > 0.5,
+            // Count reversals at every level. Only ignore rounding noise in
+            // RGB means, relative to the signal, never a fixed dark floor.
+            Metric::Component => high - low > f32::EPSILON * high * 8.,
         };
         let rising = if self.last_direction != Some(true) && significant(self.low, next) {
             Some(true)
@@ -76,18 +64,18 @@ impl Cycles {
             self.high = next;
         } else {
             // Keep slow excursions visible to the detector across many small steps.
-            if value(next) <= value(self.low) {
+            if next <= self.low {
                 self.low = next;
             }
-            if value(next) >= value(self.high) {
+            if next >= self.high {
                 self.high = next;
             }
         }
     }
 
-    fn projected_count(&self, now: u64, red: bool) -> usize {
+    fn projected_count(&self, now: u64, metric: Metric) -> usize {
         let mut black = self.clone();
-        black.advance(now, Sample::default(), red);
+        black.advance(now, 0., metric);
         black.completed.len()
     }
 }
@@ -96,12 +84,24 @@ impl Cycles {
 struct History {
     general: Cycles,
     red: Cycles,
+    // Separate axes detect equal-peak colour swaps. The fourth catches
+    // successive pulses that alternate primaries.
+    components: [Cycles; 4],
 }
 
 impl History {
     fn advance(&mut self, now: u64, rgb: LinearRgb) {
-        self.general.advance(now, rgb.into(), false);
-        self.red.advance(now, rgb.into(), true);
+        self.general.advance(now, luminance(rgb), Metric::Luma);
+        self.red
+            .advance(now, f32::from(saturated_red(rgb)), Metric::Red);
+        let peak = rgb.into_iter().fold(0., f32::max);
+        for (cycles, value) in self
+            .components
+            .iter_mut()
+            .zip(rgb.into_iter().chain([peak]))
+        {
+            cycles.advance(now, value, Metric::Component);
+        }
     }
 }
 
@@ -123,7 +123,10 @@ impl OutputGovernor {
     pub fn confirm_submission(&mut self, sent_ms: u64) {
         let sent_ms = sent_ms.max(self.now);
         for history in self.lamps.values_mut().chain([&mut self.area]) {
-            for cycles in [&mut history.general, &mut history.red] {
+            for cycles in [&mut history.general, &mut history.red]
+                .into_iter()
+                .chain(&mut history.components)
+            {
                 if let Some(last) = cycles.completed.back_mut() {
                     if *last == self.now {
                         *last = sent_ms;
@@ -207,13 +210,20 @@ impl FrameGovernor for OutputGovernor {
         let [general_budget, red_budget] = Self::limits(policy);
         let mut general_limited = false;
         let mut red_limited = false;
+        let mut component_limited = false;
         if !forced {
             // Reserve a completion for immediate forced black in every scope.
             for history in lamps.values().chain([&area]) {
-                general_limited |= history.general.projected_count(now, false) > general_budget;
-                red_limited |= history.red.projected_count(now, true) > red_budget;
+                general_limited |=
+                    history.general.projected_count(now, Metric::Luma) > general_budget;
+                red_limited |= history.red.projected_count(now, Metric::Red) > red_budget;
+                component_limited |= history
+                    .components
+                    .iter()
+                    .any(|c| c.projected_count(now, Metric::Component) > general_budget.min(3));
             }
         }
+        general_limited |= component_limited && !red_limited;
         if general_limited || red_limited {
             for (channel, index) in frame.channels.iter_mut().zip(previous_indices) {
                 channel.rgb = index
