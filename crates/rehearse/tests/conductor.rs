@@ -60,6 +60,22 @@ fn audition() {
 }
 #[test]
 fn ten_minutes() {
+    compare(None)
+}
+#[test]
+#[ignore = "requires Node.js"]
+fn ten_minutes_every_frame() {
+    let js = std::process::Command::new("node")
+        .arg("../guard/tests/contract.cjs")
+        .output()
+        .unwrap();
+    assert!(js.status.success());
+    compare(Some(std::str::from_utf8(&js.stdout).unwrap()));
+}
+fn compare(all: Option<&str>) {
+    let mut frames = all.map(str::lines);
+    let mut max = [0.0_f64; 2];
+    let mut count = 0;
     let input = rehearse::read_heard(
         &include_bytes!("../../../design/v2/contract/heard.csv")[..],
         &include_bytes!("../../../design/v2/contract/grids.csv")[..],
@@ -113,7 +129,28 @@ fn ten_minutes() {
                 t,
             );
         }
+        let frame = frames.as_mut().map(|lines| {
+            let row: Vec<_> = lines.next().unwrap().split(',').collect();
+            assert_eq!(row.len(), 31);
+            assert_eq!(row[0].parse::<u64>().unwrap(), t);
+            for (v, x) in out.iter().flatten().zip(&row[7..19]) {
+                let delta = (v - x.parse::<f64>().unwrap()).abs();
+                assert!(delta < 0.01, "conductor {t}: {delta}");
+                max[0] = max[0].max(delta);
+            }
+            count += 1;
+            row
+        });
         let ticket = g.shape(t, out, &d.policy);
+        if let Some(row) = frame {
+            assert_eq!(ticket.held as u8, row[5].parse::<u8>().unwrap());
+            assert_eq!(ticket.strobe as u8, row[6].parse::<u8>().unwrap());
+            for (v, x) in ticket.out().iter().flatten().zip(&row[19..]) {
+                let delta = (v - x.parse::<f64>().unwrap()).abs();
+                assert!(delta < 0.01, "guard {t}: {delta}");
+                max[1] = max[1].max(delta);
+            }
+        }
         if t % 100 == 0 {
             let a: Vec<_> = after.next().unwrap().split(',').collect();
             assert_eq!(
@@ -125,4 +162,9 @@ fn ten_minutes() {
         g.sent(ticket, t);
     }
     assert!(ops.next().is_none() && before.next().is_none() && after.next().is_none());
+    if let Some(mut lines) = frames {
+        assert!(lines.next().is_none());
+        assert_eq!(count, 30_000);
+        eprintln!("frames={count}, max errors={max:?}");
+    }
 }

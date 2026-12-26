@@ -1,5 +1,6 @@
 use super::*;
 mod performance;
+mod receiver;
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
@@ -70,6 +71,7 @@ async fn stage3_soak() {
     let mut black = 0;
     let mut peak = 0;
     let mut flashes: BTreeMap<(u8, usize), WireFlash> = BTreeMap::new();
+    let mut area: [WireFlash; 4] = Default::default();
     let mut trace = VecDeque::new();
     let mut violation = None;
     for i in 1..=seconds {
@@ -82,15 +84,25 @@ async fn stage3_soak() {
             if dark(&packet) {
                 black += 1
             }
-            for channel in packet[52..].chunks_exact(7) {
+            let mut mean = [0f32; 3];
+            let channels = packet[52..].chunks_exact(7);
+            let count = channels.len() as f32;
+            for channel in channels {
                 for (j, rgb) in channel[1..].chunks_exact(2).enumerate() {
                     let track = flashes.entry((channel[0], j)).or_default();
-                    track.record(at, linear(u16::from_be_bytes([rgb[0], rgb[1]])), 1e-6);
+                    let value = linear(u16::from_be_bytes([rgb[0], rgb[1]]));
+                    track.record(at, value, 1e-6);
+                    mean[j] += value / count;
                     if violation.is_none() && track.peak > 3 {
                         violation = Some((at, channel[0], j, track.cycles.clone()));
                     }
                     peak = peak.max(track.peak);
                 }
+            }
+            let [r, g, b] = mean;
+            let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            for (track, value) in area.iter_mut().zip([r, g, b, y]) {
+                track.record(at, value, 0.004);
             }
             // Keep only anonymous mock channel numbers and RGB16 samples.
             if violation.is_none() {
@@ -113,6 +125,8 @@ async fn stage3_soak() {
         }
     }
     stage.stop().await;
+    let peaks = area.map(|track| track.peak);
+    println!("area RGB and luminance at 0.004: {peaks:?}");
     println!(
         "max_gap={:?} percentiles={:?}",
         gaps.iter().max().copied(),
@@ -131,6 +145,7 @@ async fn stage3_soak() {
         }
     }
     assert!(peak <= 3);
+    assert!(peaks.iter().all(|&n| n <= 3));
 }
 const LAMPS: [&str; 3] = [
     "11111111-1111-1111-1111-111111111111",
@@ -483,6 +498,8 @@ impl Fixture {
 
 #[derive(Default)]
 struct WireFlash {
+    edges: VecDeque<u64>,
+    peak_edges: usize,
     low: f32,
     high: f32,
     direction: Option<bool>,
@@ -508,6 +525,15 @@ impl WireFlash {
             None
         };
         if let Some(rising) = edge {
+            while self
+                .edges
+                .front()
+                .is_some_and(|&at| now.saturating_sub(at) >= 1000)
+            {
+                self.edges.pop_front();
+            }
+            self.edges.push_back(now);
+            self.peak_edges = self.peak_edges.max(self.edges.len());
             if self.paired {
                 self.cycles.push_back(now);
             }

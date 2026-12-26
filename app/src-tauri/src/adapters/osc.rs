@@ -121,3 +121,26 @@ fn connect(target: &str) -> mpsc::Sender<Packet> {
     });
     send
 }
+
+#[tokio::test]
+async fn v2_updates_reach_all_five_legacy_addresses() {
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let mut output = Output::new(&socket.local_addr().unwrap().to_string());
+    let h = conductor::audition_heard(0);
+    let mut view = conductor::Conductor::new(&[], 7, None).view();
+    let dark = vec![[0.; 3]];
+    output.update(0, &h, &view, &dark);
+    view.k += 1.;
+    output.update(20, &h, &view, &dark);
+    for address in ["bpm", "intensity", "genre", "palette", "beat"] {
+        let mut buf = [0; 512];
+        let n = tokio::time::timeout(std::time::Duration::from_secs(2), socket.recv(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(buf[..n].starts_with(format!("/hue2/{address}\0").as_bytes()));
+        if address == "palette" {
+            assert!(buf[..n].windows(7).any(|x| x == b"#000000"));
+        }
+    }
+}

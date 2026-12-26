@@ -44,6 +44,7 @@ windows = { version = "=0.61.3", features = [
 ] }
 
 [dev-dependencies]
+rehearse = { path = "../../crates/rehearse" }
 rcgen = "=0.13.2"
 tokio-rustls = { version = "=0.26.4", default-features = false, features = ["aws_lc_rs", "tls12"] }
 rustls = { version = "=0.23.38", default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
