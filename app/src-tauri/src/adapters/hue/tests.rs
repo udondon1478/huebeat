@@ -1486,6 +1486,9 @@ async fn request(
             }
             header.push(tls.read_u8().await?);
         }
+        if fixture.offline.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         let header = String::from_utf8(header).map_err(io::Error::other)?;
         let mut request = header.lines().next().unwrap_or("").split_whitespace();
         let method = request.next().unwrap_or("");
@@ -1805,6 +1808,7 @@ async fn identity_failures_and_partial_inventory() {
 #[tokio::test]
 #[ignore = "Manual isolated desktop test on loopback HTTPS and DTLS ports"]
 async fn desktop_loopback_bridge() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let clip = Arc::new(MockClip::default());
     clip.desktop.store(true, Ordering::Relaxed);
     clip.pair_button_required.store(true, Ordering::Relaxed);
@@ -1822,6 +1826,8 @@ async fn desktop_loopback_bridge() {
         sleep(Duration::from_secs(1)).await;
         let stops = clip.stops.load(Ordering::Relaxed);
         if stops >= 3 && clip.restored.lock().unwrap().len() == 3 {
+            assert!(!frames.lock().unwrap().is_empty());
+            sleep(Duration::from_secs(5)).await;
             println!(
                 "starts={} stops={stops} frames={} restored=3",
                 clip.starts.load(Ordering::Relaxed),
