@@ -27,13 +27,13 @@ export type PlayView = {
   reconnect_ms: number | null, signal: boolean, held: boolean, streaming: boolean
 }
 export type AppView = {
-  preview:boolean, unplaced:number,
+  preview:boolean, unplaced:number, diagnostics_saved:boolean,
   ended_at:number, failed_lamps: Restore['pending'], blackout_at_start:boolean, shortcut_enabled:boolean,
   revision: number, screen: string, setup: SetupView, play: PlayView | null,
   trouble: string | null, blackout: boolean, pending: number, restored: boolean
 }
 export type Action = 'find'|'areas'|'lamps'|'dark'|'retry_lamp'|'done'|'restore'|'close'|{pair:string}|{registered:string}|{migrate_bridge:string}|{area:number}|{omit:string}|{place:{id:string,x:number}}|{allow_strobe:boolean}|
- 'enable_shortcut' | 'sound' | 'bright' | 'noise' | 'accept_input' | 'confirm' | 'black' | 'end' | 'start' | 'records' |
+ 'enable_shortcut' | 'sound' | 'bright' | 'noise' | 'accept_input' | 'confirm' | 'black' | 'end' | 'start' | 'records' | 'diagnostics' | {archive_restore:{reset_lights:true}} |
  {select: number} | {low: boolean} | {cap: number} | {ahead: number}
 
 export function Stage(){

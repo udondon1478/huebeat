@@ -1,6 +1,7 @@
 use super::*;
 #[derive(Default, Clone, Serialize)]
 pub struct AppView {
+    pub diagnostics_saved: bool,
     pub preview: bool,
     pub unplaced: usize,
     pub ended_at: u64,

@@ -47,6 +47,26 @@ Windows で DJ の音を聴き、Philips Hue の灯を曲の流れに合わせ�
 - 拍の推定や先出しには誤差があります。拍に合わないときは、前の設定から「おだやか出力」が入のままになっていないか確認してください。音の入力が外れたときは、再接続後も音が戻らなければ準備の「音」で選び直してください。スリープ後に音を流しても「待つ」のままなら、演奏を終えて復元を確認し、アプリを開き直してください。追加した灯の位置も「灯」で確認してください。
 - 演奏記録は設定先の `performances` に CSV で保存します。開始時に過去の記録を古い順に削除し、64件かつ128 MiB以内にします。演奏中の記録は別枠です。
 
+## 灯が戻らないとき
+
+接続と灯の電源を確認し、「もう一度戻す」を試してください。復元できなくなった場合は「戻すのをあきらめて準備へ」を選べます。演奏中の色を次の復元先にしないよう、使う灯を Hue アプリで普段の明かりに戻してから確認してください。アプリは手動で戻したかどうかを判別できません。元の記録を別名で残し、自動復元をやめ、ブリッジと灯を選び直します。退避できない間は先に進みません。
+
+## 保存先
+
+Windows の `%APPDATA%\pw.hue2.app` に保存します。登録や設定のファイルには機器の情報が含まれます。フォルダーごと公開しないでください。
+
+|ファイル|内容|
+|---|---|
+|`performance.json`|準備の進み具合、入力、灯の位置、明るさ、消灯状態など|
+|`bridges-v1.json`|ブリッジの登録と接続先|
+|`settings-v1.json`、`config.toml`|以前の版から引き継ぐ設定と登録。古いファイルには鍵が含まれることがあります|
+|`forgotten-legacy-v1.json`|削除した古い登録を再び取り込まないための印|
+|`hue-restore-v1.json`|開始前の状態と、まだ戻していない灯|
+|`hue-restore-archived-*.json`|自動復元をあきらめたときの元の記録|
+|`hue-session.lock`、`blackout.pending`|同時操作を防ぐロックと、消灯を次回も保つための印|
+|`performances/*.csv`|演奏中に送った光の経過|
+|`performances/diagnostics.txt`|終わりの画面で「診断記録を保存」を押すと上書き。経過時間、処理の種類、成否、通信の応答番号などに絞り、鍵、IP、機器名、エリア名、ユーザー名、パスは出力しません|
+
 ## OSC
 
 従来と同じ送信専用です。初期値は無効です。既存の `settings-v1.json` の `settings.osc.target`（旧 TOML では `osc_target`）を引き継ぎます。宛先は `ホスト名:ポート` 形式の IPv4 UDP です。演奏中に送信が成功した光に合わせて通知します。受信口はなく、外部から点灯やストロボの許可を操作することはできません。
@@ -74,8 +94,11 @@ npm run release
 
 インストーラーは Cargo の出力先の `release/bundle/nsis` にできます。リポジトリのルートで `cargo test --workspace --locked` と `node design/v2/contract/make_contract.js --check` を実行できます。Node.js を使う全コマ照合は `cargo test --workspace --locked ten_minutes_every_frame -- --ignored --nocapture` です。
 
+実機を使わずに送信や復元を試すには、模擬ブリッジを使う `cargo test --workspace --locked adapters::hue::tests` を実行します。通常のアプリで演奏を始めると、選んだ灯が実際に光ります。
+
 ## 使用素材とライブラリ
 
 - Beat This! の公開重み final0 から変換した ONNX モデルと ONNX Runtime 1.23.2 は MIT。出所とハッシュは [MODEL.md](crates/listen/MODEL.md)、ライセンスと第三者の表示は配布物の `listen-model` にあります。
 - LINE Seed JP は [SIL Open Font License 1.1](app/src/assets/fonts/OFL.txt) です。
 - React は MIT、Tauri は MIT または Apache-2.0。Rust とフロントエンドの依存ライブラリの版、出所、ライセンスは配布物の `licenses/Libraries.txt` にまとめています。
+- WebView2 の Rust バインディングと Microsoft WebView2 SDK の[配布元・版・ライセンス](app/licenses/SOURCES.md)を記載し、配布物にもライセンスと通知文を同梱しています。

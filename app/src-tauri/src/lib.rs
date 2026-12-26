@@ -51,7 +51,7 @@ pub fn run() {
             }
             if stage.view().screen == "resume" {
                 stage.start();
-            } else if stage.view().screen != "error" {
+            } else if stage.view().screen.starts_with("setup-") {
                 stage.continue_setup();
             }
             Ok(())

@@ -27,6 +27,7 @@ impl Stage {
         let c = Cancellation::default();
         s.active = Some(c.clone());
         s.view.ended_at = 0;
+        s.view.diagnostics_saved = false;
         s.view.restored = false;
         s.view.blackout_at_start = s.prefs.blackout;
         s.view.failed_lamps.clear();
@@ -203,7 +204,7 @@ impl Stage {
                 .stop_restore(&self.op(&Cancellation::default(), 10000))
                 .await;
             drop(sink);
-            if started {
+            if started || !matches!(self.hue.pending(), Ok(None)) {
                 break;
             }
             self.pause(&c, retry).await;

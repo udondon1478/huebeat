@@ -125,6 +125,13 @@ async fn stage3_soak() {
         }
     }
     stage.stop().await;
+    // CSV timestamps are taken immediately after successful submission.
+    let csv = fs::read_dir(f.dir.join("performances")).unwrap()
+        .map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|e| e == "csv")).unwrap();
+    let sent: Vec<u64> = fs::read_to_string(csv).unwrap().lines().skip(1)
+        .map(|row| row.split_once(',').unwrap().0.parse().unwrap()).collect();
+    let mut intervals: Vec<_> = sent.windows(2).map(|w| w[1] - w[0]).collect();
+    println!("sent={} max_gap={:?} percentiles={:?}", sent.len(), intervals.iter().max().copied(), summarize(&mut intervals));
     let peaks = area.map(|track| track.peak);
     println!("area RGB and luminance at 0.004: {peaks:?}");
     println!(
@@ -341,6 +348,9 @@ struct MockClip {
     area_missing: AtomicBool,
     different_cert: AtomicBool,
     different_lamps: AtomicBool,
+    removed_first: AtomicBool,
+    reject_old_key: AtomicBool,
+    snapshots: AtomicU64,
     refuse_restore: AtomicBool,
     refuse_first: AtomicBool,
     warn_restore: AtomicBool,
@@ -743,7 +753,8 @@ async fn request(
         let mut forbidden = false;
         if protected {
             if !header.lines().any(|line| {
-                line.eq_ignore_ascii_case(&format!("hue-application-key: {APP_KEY}"))
+                (!fixture.reject_old_key.load(Ordering::Relaxed)
+                    && line.eq_ignore_ascii_case(&format!("hue-application-key: {APP_KEY}")))
                     || line.eq_ignore_ascii_case("hue-application-key: replacement-fixture-key")
             }) {
                 forbidden = true;
@@ -807,6 +818,7 @@ async fn request(
             ("GET", "/clip/v2/resource/entertainment_configuration") => {
                 let owner = fixture.owner.lock().unwrap().clone();
                 let channels: Vec<_> = (0..3)
+                .filter(|&i| i != 0 || !fixture.removed_first.load(Ordering::Relaxed))
                 .map(|i| {
                     json!({"channel_id":4+i,"position":{"x":i as f32-1.0,"y":0,"z":0},
                 "members":[{"index":0,"service":{"rtype":"entertainment","rid":format!("service-{i}")}}]})
@@ -839,6 +851,7 @@ async fn request(
                 json!({"errors":[],"data":data})
             }
             ("GET", "/clip/v2/resource/light") => {
+                fixture.snapshots.fetch_add(1, Ordering::Relaxed);
                 let mut data: Vec<_> = LAMPS
                 .iter()
                 .enumerate()
@@ -918,7 +931,10 @@ async fn request(
                 }
             }
             ("PUT", path) if path.starts_with("/clip/v2/resource/light/") => {
-                if fixture.refuse_restore.load(Ordering::Relaxed)
+                if fixture.removed_first.load(Ordering::Relaxed) && path.ends_with(LAMPS[0]) {
+                    status = 404;
+                    json!({"errors":[],"data":[]})
+                } else if fixture.refuse_restore.load(Ordering::Relaxed)
                     || (fixture.desktop.load(Ordering::Relaxed)
                         && desktop_condition("fail")
                         && path.ends_with(LAMPS[0]))

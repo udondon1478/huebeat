@@ -252,13 +252,13 @@ mod tests {
 
     #[tokio::test]
     async fn hardware_id_uses_the_pinned_unauthenticated_config_endpoint() {
-        let (bridge, server) = fixture(r#"{"bridgeid":"001788FFFE2009D2"}"#).await;
-        assert_eq!(bridge.bridge_id().await.unwrap(), "001788fffe2009d2");
+        let (bridge, server) = fixture(r#"{"bridgeid":"AABBCCDDEEFF0011"}"#).await;
+        assert_eq!(bridge.bridge_id().await.unwrap(), "aabbccddeeff0011");
         let request = server.await.unwrap().unwrap();
         assert!(request.starts_with("GET /api/config "));
         assert!(!request.contains("hue-application-key"));
 
-        let (mut bridge, server) = fixture(r#"{"bridgeid":"001788FFFE2009D2"}"#).await;
+        let (mut bridge, server) = fixture(r#"{"bridgeid":"AABBCCDDEEFF0011"}"#).await;
         bridge.fingerprint.0[0] ^= 1;
         assert!(bridge.bridge_id().await.is_err());
         assert!(server.await.unwrap().is_none());

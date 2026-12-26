@@ -751,6 +751,25 @@ impl Service {
         })
     }
 
+    pub(crate) fn archive_restore(&self, prepare: impl FnOnce() -> std::io::Result<()>) -> Result<(), Fault> {
+        let _change = self.mutations.try_lock().map_err(|_| save_fault())?;
+        let _lease = self.lease_lock()?;
+        let path = self.journal_path();
+        if !path.is_file() || matches!(self.read_journal(), Ok(None)) {
+            return Err(save_fault());
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| save_fault())?
+            .as_nanos();
+        let backup = self.dir.join(format!("hue-restore-archived-{stamp}.json"));
+        if backup.try_exists().map_err(|_| save_fault())? {
+            return Err(save_fault());
+        }
+        prepare().map_err(|_| save_fault())?;
+        fs::rename(path, backup).map_err(|_| save_fault())
+    }
+
     pub fn pending(&self) -> Result<Option<Restore>, Fault> {
         Ok(self.read_journal()?.map(|job| Restore {
             id: format!("restore-{}", job.area_id),

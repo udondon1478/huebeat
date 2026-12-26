@@ -11,6 +11,7 @@ use std::{
 };
 use tokio::time;
 pub mod desk;
+mod diagnostics;
 #[cfg(feature = "isolated-desktop")]
 pub mod fixture;
 mod forecast;
@@ -37,11 +38,14 @@ pub struct Stage {
     pub dir: PathBuf,
     model: PathBuf,
     osc_target: Option<String>,
+    unreadable_registry: bool,
     inner: Mutex<State>,
     capture_slots: Arc<tokio::sync::Semaphore>,
     archive: Mutex<desk::Archive>,
     writer: Mutex<()>,
     wake: tokio::sync::Notify,
+    #[cfg(test)]
+    pub(crate) delay_candidate: Mutex<Option<tokio::sync::oneshot::Sender<bool>>>,
 }
 struct State {
     closing: bool,
@@ -106,7 +110,8 @@ impl Stage {
         old: &PublicSettings,
     ) -> Arc<Self> {
         let loaded = Preferences::load(&dir, old);
-        let corrupt = hue.pending().is_err();
+        let pending = hue.pending();
+        let corrupt = pending.is_err();
         let damaged = loaded.is_err();
         let invalid = corrupt;
         let mut prefs = loaded.unwrap_or_else(|_| Preferences {
@@ -128,13 +133,20 @@ impl Stage {
             prefs.setup.lamps = false;
             prefs.confirmed = false;
         }
-        let screen = if invalid {
+        let mut screen = if invalid {
             "error"
         } else if prefs.ready() && prefs.confirmed {
             "resume"
         } else {
             prefs.next()
         };
+        let mut failed_lamps = Vec::new();
+        if screen != "resume" {
+            if let Ok(Some(restore)) = pending {
+                screen = "endfail";
+                failed_lamps = restore.pending;
+            }
+        }
         let saved_bridge = prefs.setup.bridge.clone();
         let mut initial = view::SetupView::default();
         if let Some(id) = saved_bridge {
@@ -151,6 +163,7 @@ impl Stage {
             dir,
             model,
             osc_target: old.osc.target.clone(),
+            unreadable_registry: bad_registry,
             inner: Mutex::new(State {
                 closing: false,
                 task: None,
@@ -161,6 +174,8 @@ impl Stage {
                 view: AppView {
                     screen,
                     setup: initial,
+                    pending: failed_lamps.len(),
+                    failed_lamps,
                     shortcut_enabled: false,
                     ..Default::default()
                 },
@@ -186,6 +201,8 @@ impl Stage {
                 releasing: false,
             }),
             wake: Default::default(),
+            #[cfg(test)]
+            delay_candidate: Default::default(),
             capture_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             archive: Default::default(),
             writer: Mutex::new(()),
@@ -270,6 +287,19 @@ impl Stage {
         let marker = self.dir.join("blackout.pending");
         if release {
             prefs.blackout = false;
+        }
+        // The incomplete setup is only a display fallback while the registry
+        // is unreadable. Persist blackout independently of the progress marks.
+        if self.unreadable_registry {
+            let result = if prefs.blackout {
+                std::fs::create_dir_all(&self.dir)
+                    .and_then(|_| std::fs::write(&marker, b"black"))
+            } else {
+                Ok(())
+            };
+            let mut s = self.inner.lock().unwrap();
+            s.releasing = false;
+            return result.map_err(|_| ());
         }
         let failed = prefs.save(&self.dir).is_err()
             || (marker.exists() && std::fs::remove_file(&marker).is_err());

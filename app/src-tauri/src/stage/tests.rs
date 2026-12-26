@@ -322,6 +322,12 @@ fn damaged_registration_returns_to_bridge_setup() {
     assert!(!stage.start());
     assert_eq!(stage.view().screen, "setup-find");
     assert!(stage.view().trouble.unwrap().contains("登録を読めません"));
+    let path = dir.join("performance.json");
+    let before = std::fs::read(&path).unwrap();
+    stage.black(true);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let after = Preferences::load(&dir, &old).unwrap();
+    assert!(after.confirmed && after.ready() && after.blackout);
     assert_eq!(std::fs::read(registry).unwrap(), b"{broken");
     std::fs::remove_dir_all(dir).unwrap();
 }

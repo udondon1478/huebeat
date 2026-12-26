@@ -24,7 +24,7 @@ export function notices() {
     } else if(name==='alloc-stdlib') {
       output.push(crate('alloc-no-stdlib','LICENSE'))
     } else if(name.startsWith('webview2-com')) {
-      output.push(read('node_modules/react','LICENSE').slice(read('node_modules/react','LICENSE').indexOf('Permission is hereby granted')))
+      output.push(read('licenses','webview2-rs-MIT.txt'))
     } else throw Error('Missing license: '+name)
   }
   for(const p of packages.filter(p=>p.source)) {
@@ -33,5 +33,8 @@ export function notices() {
   for(const [path,p] of Object.entries(JSON.parse(read('.','package-lock.json')).packages)) {
     if(path&&!p.dev)include(path,path.slice(13),p.version,p.license,p.resolved)
   }
+  output.push('==== Microsoft WebView2 SDK 1.0.3650.58 ====',
+    read('licenses','WebView2-SDK-LICENSE.txt'), read('licenses','WebView2-SDK-NOTICE.txt'),
+    read('licenses','SOURCES.md'))
   return output.join('\n\n')
 }

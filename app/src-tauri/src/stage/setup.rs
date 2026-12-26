@@ -145,6 +145,8 @@ pub enum Action {
     End,
     Start,
     Records,
+    Diagnostics,
+    ArchiveRestore { reset_lights: bool },
     EnableShortcut,
 }
 #[tauri::command]
@@ -166,27 +168,36 @@ pub async fn stage_action(
                 .close()
                 .map_err(|_| ())?;
         }
-        Action::Restore => {
+        Action::EnableShortcut => {
+            if cfg!(feature = "isolated-desktop") || stage.view().screen != "setup-bright" {
+                return Err(());
+            }
+            let mut store = store.lock().unwrap();
+            let state = store.state();
+            let mut keyboard = state.settings.keyboard;
+            if !keyboard
+                .iter()
+                .any(|b| b.scope == KeyboardBindingScope::Global)
             {
-                let mut s = stage.inner.lock().unwrap();
-                if s.active.is_some() || s.view.screen != "endfail" {
-                    return Err(());
-                }
-                s.page("ending");
+                keyboard.push(KeyboardBinding {
+                    scope: KeyboardBindingScope::Global,
+                    chord: "Ctrl+Shift+B".into(),
+                    action: ShortcutAction::Action(ShortcutActionAction::Blackout),
+                });
+                store.save_keyboard(&keyboard).map_err(|_| ())?;
             }
-            if let Ok(Some(old)) = stage.hue.pending() {
-                let _ = stage
-                    .hue
-                    .retry(&old, &stage.op(&Cancellation::default(), 10000))
-                    .await;
-            }
-            let pending = stage.hue.pending();
-            let mut s = stage.inner.lock().unwrap();
-            s.view.restored = matches!(pending, Ok(None));
-            s.view.failed_lamps = pending.ok().flatten().map_or_else(Vec::new, |r| r.pending);
-            s.view.pending = s.view.failed_lamps.len();
-            s.view.screen = if s.view.restored { "ended" } else { "endfail" };
+            crate::platform::update_hotkey(&app, &keyboard);
         }
+        _ => return operate(&stage, action).await,
+    }
+    Ok(stage.view())
+}
+
+pub(crate) async fn operate(stage: &Arc<Stage>, action: Action) -> Result<AppView, ()> {
+    match action {
+        Action::Restore => stage.retry_restore().await?,
+        Action::ArchiveRestore { reset_lights } => stage.archive_restore(reset_lights)?,
+        Action::Diagnostics => stage.save_diagnostics()?,
         Action::Find | Action::Lamps | Action::Done | Action::Sound | Action::Bright => {
             stage.stop().await;
             if stage.active() || matches!(stage.view().screen, "error" | "ending" | "endfail") {
@@ -285,26 +296,6 @@ pub async fn stage_action(
             stage.persist()?;
         }
         Action::End => stage.stop().await,
-        Action::EnableShortcut => {
-            if cfg!(feature = "isolated-desktop") || stage.view().screen != "setup-bright" {
-                return Err(());
-            }
-            let mut store = store.lock().unwrap();
-            let state = store.state();
-            let mut keyboard = state.settings.keyboard;
-            if !keyboard
-                .iter()
-                .any(|b| b.scope == KeyboardBindingScope::Global)
-            {
-                keyboard.push(KeyboardBinding {
-                    scope: KeyboardBindingScope::Global,
-                    chord: "Ctrl+Shift+B".into(),
-                    action: ShortcutAction::Action(ShortcutActionAction::Blackout),
-                });
-                store.save_keyboard(&keyboard).map_err(|_| ())?;
-            }
-            crate::platform::update_hotkey(&app, &keyboard);
-        }
         Action::Black => stage.black(false),
         Action::Records => {
             let dir = stage.dir.join("performances");
@@ -512,5 +503,79 @@ impl State {
         self.prefs.setup.lamps = done;
         self.view.screen = if done { "ending" } else { "setup-lamps" };
         done
+    }
+}
+
+impl Stage {
+    pub(crate) async fn retry_restore(&self) -> Result<(), ()> {
+        {
+            let mut s = self.inner.lock().unwrap();
+            if s.active.is_some() || s.view.screen != "endfail" {
+                return Err(());
+            }
+            s.page("ending");
+        }
+        if let Ok(Some(old)) = self.hue.pending() {
+            let _ = self
+                .hue
+                .retry(&old, &self.op(&Cancellation::default(), 10000))
+                .await;
+        }
+        let pending = self.hue.pending();
+        let mut s = self.inner.lock().unwrap();
+        s.view.restored = matches!(pending, Ok(None));
+        s.trouble.bridge = None;
+        s.view.failed_lamps = pending.ok().flatten().map_or_else(Vec::new, |r| r.pending);
+        s.view.pending = s.view.failed_lamps.len();
+        s.view.screen = if s.view.restored { "ended" } else { "endfail" };
+        Ok(())
+    }
+}
+
+impl Stage {
+    pub(crate) fn archive_restore(self: &Arc<Self>, reset_lights: bool) -> Result<(), ()> {
+        let _write = self.writer.lock().unwrap();
+        let mut s = self.inner.lock().unwrap();
+        if !reset_lights || s.active.is_some() || s.closing
+            || !matches!(s.view.screen, "endfail" | "error")
+        {
+            return Err(());
+        }
+        // Never resume automatically after the move, even if the process
+        // exits between saving setup and moving the journal.
+        let mut next = s.prefs.clone();
+        next.setup.native = true;
+        next.setup.bridge = None;
+        next.setup.checked = false;
+        next.setup.lamps = false;
+        next.setup.strobe_allowed = false;
+        next.setup.positions.clear();
+        next.setup.omitted.clear();
+        next.target = None;
+        next.confirmed = false;
+        let mut written = false;
+        if self.unreadable_registry || self.hue.archive_restore(|| {
+            next.save(&self.dir)?;
+            written = true;
+            Ok(())
+        }).is_err() {
+            if written {
+                let _ = s.prefs.save(&self.dir);
+            }
+            s.trouble.bridge = Some("記録を退避できません。保存先を確認してください");
+            return Err(());
+        }
+        s.trouble.bridge = None;
+        s.invalid = false;
+        s.prefs = next;
+        s.view.pending = 0;
+        s.view.failed_lamps.clear();
+        s.view.play = None;
+        s.view.setup = Default::default();
+        s.page("setup-find");
+        drop(s);
+        drop(_write);
+        self.continue_setup();
+        Ok(())
     }
 }

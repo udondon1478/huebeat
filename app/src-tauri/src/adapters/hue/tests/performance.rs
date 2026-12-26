@@ -645,3 +645,131 @@ async fn late_initial_start_is_stopped_before_restoration() {
     assert_eq!(fixture.clip.stops.load(Ordering::Relaxed), 1);
     assert_eq!(fixture.clip.restored.lock().unwrap().len(), 3);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boundary_late_submission_drops_colour_but_passes_black() {
+    let f = Fixture::new().await;
+    let stage = f.performance().await;
+    f.frame_after(0, Some(false)).await;
+    for black in [false, true] {
+        if black {
+            stage.black(true);
+            f.frame_after(f.clock.now_ms() + 1, Some(true)).await;
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        *stage.delay_candidate.lock().unwrap() = Some(tx);
+        let result = timeout(Duration::from_secs(2), rx).await.unwrap();
+        if black {
+            assert!(result.unwrap());
+        } else {
+            assert!(result.is_err(), "late colour reached submit_at");
+        }
+    }
+    stage.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boundary_retry_blocks_start_even_without_active_performance() {
+    let f = Fixture::new().await;
+    let stage = f.performance().await;
+    f.frame_after(0, Some(false)).await;
+    f.clip.refuse_first.store(true, Ordering::Relaxed);
+    stage.stop().await;
+    assert_eq!(stage.view().screen, "endfail");
+    f.clip.refuse_first.store(false, Ordering::Relaxed);
+    f.clip.request_delay_ms.store(120, Ordering::Relaxed);
+    let requests = f.clip.requests.load(Ordering::Relaxed);
+    let copy = stage.clone();
+    let retry = tokio::spawn(async move { copy.retry_restore().await });
+    wait(|| (f.clip.requests.load(Ordering::Relaxed) > requests).then_some(())).await;
+    assert_eq!(stage.view().screen, "ending");
+    assert!(!stage.active());
+    assert!(!stage.start(), "started during restoration");
+    retry.await.unwrap().unwrap();
+    assert!(stage.view().restored);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archive_failed_restore_then_set_up_and_play() {
+    use crate::stage::setup::{operate, Action};
+    for reason in ["revoked", "removed", "corrupt"] {
+        println!("archive and prepare: {reason}");
+        let f = Fixture::new().await;
+        let stage = f.performance().await;
+        f.frame_after(0, Some(false)).await;
+        let id = f.service.list().unwrap()[0].bridge.id.clone();
+        f.clip.removed_first.store(reason == "removed", Ordering::Relaxed);
+        f.clip.refuse_first.store(reason == "revoked", Ordering::Relaxed);
+        stage.stop().await;
+        let stage = if reason == "corrupt" {
+            fs::write(f.service.journal_path(), b"{broken").unwrap();
+            let mut old = crate::settings::defaults().settings;
+            old.target = Some(Target::Hue { bridge_id: id.clone(), area_id: AREA.into() });
+            old.input = Input::Synthetic { fixture: "pulse".into() };
+            let stage = crate::stage::Stage::new(
+                f.clock.clone(), f.service.clone(), f.dir.clone(), PathBuf::new(), &old,
+            );
+            assert_eq!(stage.view().screen, "error");
+            stage
+        } else {
+            f.clip.refuse_first.store(false, Ordering::Relaxed);
+            f.clip.reject_old_key.store(reason == "revoked", Ordering::Relaxed);
+            assert_eq!(stage.view().screen, "endfail");
+            operate(&stage, Action::Restore).await.unwrap();
+            assert_eq!(stage.view().screen, "endfail");
+            stage
+        };
+        let original = fs::read(f.service.journal_path()).unwrap();
+        let samples = f.clip.snapshots.load(Ordering::Relaxed);
+        assert!(stage.archive_restore(false).is_err());
+        let prefs = f.dir.join("performance.json");
+        let before = fs::read(&prefs).ok();
+        let lease = f.service.lease_lock().unwrap();
+        assert!(stage.archive_restore(true).is_err());
+        assert!(matches!(stage.view().screen, "endfail" | "error"));
+        assert_eq!(fs::read(f.service.journal_path()).unwrap(), original);
+        assert_eq!(fs::read(prefs).ok(), before);
+        drop(lease);
+        operate(&stage, Action::ArchiveRestore { reset_lights: true }).await.unwrap();
+        wait(|| (!stage.view().setup.searching).then_some(())).await;
+        assert_eq!(stage.view().screen, "setup-find");
+        assert!(!stage.start());
+        assert!(!f.service.journal_path().exists());
+        assert_eq!(f.clip.snapshots.load(Ordering::Relaxed), samples);
+        let archive = fs::read_dir(&f.dir).unwrap().flatten()
+            .find(|e| e.file_name().to_string_lossy().starts_with("hue-restore-archived-"))
+            .unwrap().path();
+        if reason == "revoked" {
+            operate(&stage, Action::Pair(f.endpoint.ip().to_string())).await.unwrap();
+            wait(|| (stage.view().screen == "setup-pressed").then_some(())).await;
+            operate(&stage, Action::Areas).await.unwrap();
+        } else {
+            operate(&stage, Action::Registered(id)).await.unwrap();
+        }
+        let n = if reason == "removed" { 2 } else { 3 };
+        for i in 0..n {
+            let lamp = wait(|| {
+                let v = stage.view();
+                (v.screen == "setup-lamps" && v.setup.lit).then_some(v.setup.identifying).flatten()
+            }).await;
+            operate(&stage, Action::Place { id: lamp, x: i as f32 - 1. }).await.unwrap();
+        }
+        wait(|| (stage.view().screen == "setup-bright" && stage.view().setup.lit).then_some(())).await;
+        operate(&stage, Action::Confirm).await.unwrap();
+        assert_eq!(stage.view().screen, "setup-done");
+        let at = f.clock.now_ms();
+        operate(&stage, Action::Start).await.unwrap();
+        let (_, frame) = f.frame_after(at + 1, Some(false)).await;
+        assert_eq!(frame.len(), 52 + 7 * n);
+        stage.stop().await;
+        assert!(stage.view().restored);
+        assert_eq!(fs::read(&archive).unwrap(), original);
+        fs::remove_file(archive).unwrap();
+        operate(&stage, Action::Diagnostics).await.unwrap();
+        let log = fs::read_to_string(f.dir.join("performances/diagnostics.txt")).unwrap();
+        assert!(log.contains("http="));
+        for value in [APP_KEY, CLIENT_KEY, "replacement-fixture-key", "Fixture room", "Shelf", "127.0.0.1"] {
+            assert!(!log.contains(value));
+        }
+    }
+}

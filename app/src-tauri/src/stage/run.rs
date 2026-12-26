@@ -292,6 +292,12 @@ impl Stage {
             let flashing = ticket.strobe;
             let packet = frame(lamps, ticket.out());
             let status = sink.health(&op).await;
+            #[cfg(test)]
+            let delayed = self.delay_candidate.lock().unwrap().take();
+            #[cfg(test)]
+            if delayed.is_some() {
+                time::sleep(Duration::from_millis(35)).await;
+            }
             if discard(
                 black,
                 self.clock.now_ms().saturating_sub(now),
@@ -304,6 +310,10 @@ impl Stage {
                 continue;
             }
             let result = if matches!(status, Ok(SinkHealth::Ready)) || stopping {
+                #[cfg(test)]
+                if let Some(report) = delayed {
+                    let _ = report.send(black);
+                }
                 sink.submit_at(&packet, now, black, &op).await.ok()
             } else {
                 None
