@@ -863,6 +863,8 @@ pub enum TestPattern {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum SessionMode {
+    #[serde(rename = "trial")]
+    Trial,
     #[serde(rename = "show")]
     Show,
     #[serde(rename = "test")]

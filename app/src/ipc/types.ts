@@ -83,7 +83,7 @@ export type SessionState = 'idle' | 'starting' | 'running' | 'degraded' | 'stopp
 export type OutputState = 'off' | 'connecting' | 'ready' | 'lost' | 'restore_pending'
 export type AudioState = 'off' | 'opening' | 'signal' | 'silent' | 'lost'
 export type TestPattern = { kind: 'rainbow' } | { kind: 'identify'; lamp_id: Id }
-export type SessionMode = { kind: 'show' } | { kind: 'test'; pattern: TestPattern }
+export type SessionMode = { kind: 'trial' } | { kind: 'show' } | { kind: 'test'; pattern: TestPattern }
 export type Recovery = { deadline_ms: number }
 export type Snapshot = { version: 1; seq: number; t_ms: number; session_id: Id | null;
   state: SessionState; mode: SessionMode | null; target: Target | null;

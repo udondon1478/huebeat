@@ -4,6 +4,7 @@ use core_types::sim::{ClickGrid, ClickSource};
 
 pub(crate) mod input;
 mod restore;
+pub(crate) mod trial;
 
 use std::{
     collections::HashSet,
@@ -246,6 +247,7 @@ struct Active {
 }
 
 struct State {
+    trial: Option<trial::Trial>,
     snapshot: Snapshot,
     active: Option<Active>,
     next_id: u64,
@@ -308,6 +310,7 @@ impl Session {
             settings_gate: Arc::new(Mutex::new(())),
             journal,
             state: Arc::new(Mutex::new(State {
+                trial: None,
                 snapshot,
                 active: None,
                 next_id: 0,
@@ -447,7 +450,12 @@ impl Session {
         state.detected_genre = None;
         state.genre_scores.clear();
         state.desired_target_at_start = state.desired_target.clone();
+        state.trial = (mode == SessionMode::Trial)
+            .then(|| trial::Trial::new(self.clock.now_ms(), state.snapshot.master.clone()));
         let snapshot = &mut state.snapshot;
+        if mode == SessionMode::Trial {
+            snapshot.master = number(1.0);
+        }
         snapshot.session_id = Some(id.clone());
         snapshot.state = SessionState::Starting;
         snapshot.mode = Some(mode);
@@ -543,7 +551,10 @@ impl Session {
             .collect();
         let seq = state.snapshot.seq.clone();
         let settings_revision = state.snapshot.settings_revision.clone();
-        let master = state.snapshot.master.clone();
+        let master = state
+            .trial
+            .as_ref()
+            .map_or_else(|| state.snapshot.master.clone(), |t| t.master.clone());
         state.snapshot = idle(state.snapshot.blackout);
         state.snapshot.master = master;
         state.snapshot.seq = seq;
@@ -682,6 +693,9 @@ impl Session {
             return Ok(state.snapshot.clone());
         }
         state.snapshot.blackout = args.enabled;
+        if let Some(t) = &mut state.trial {
+            t.last_input = self.clock.now_ms();
+        }
         if args.enabled {
             state.snapshot.hold = None;
             state.auto_rearm = false;
@@ -697,6 +711,9 @@ impl Session {
 
     pub fn live(&self, args: LiveArgs) -> Result<Snapshot, Fault> {
         let mut state = self.state.lock().unwrap();
+        if state.snapshot.mode == Some(SessionMode::Trial) && args.action != LiveAction::Rearm {
+            return Err(stale());
+        }
         if state.snapshot.session_id.as_ref() != Some(&args.session_id) {
             return Err(stale());
         }
@@ -1267,7 +1284,10 @@ impl Session {
             }
             state.fade_from_ms = started_ms;
             state.snapshot.state = SessionState::Running;
-            if duration_ms.is_none() {
+            if let Some(t) = &mut state.trial {
+                t.begin(started_ms);
+            }
+            if selection.is_some() {
                 state.snapshot.input_state = AudioState::Signal;
             }
             state.snapshot.output_state = OutputState::Ready;
@@ -1280,13 +1300,14 @@ impl Session {
                 &state.layout,
             );
             state.snapshot.area = Some(area);
-            if duration_ms.is_none() {
+            if selection.is_some() {
                 state.snapshot.active_scene_id = Some(state.show.initial_scene_id.clone());
                 state.snapshot.color = state.show.initial_color.clone();
             }
             self.publish(&mut state);
         }
 
+        let mut audition = trial::AuditionRenderer::default();
         let mut last_tick = self.clock.now_ms();
         let (_, mut resume_generation) = crate::platform::suspend_state();
         let mut last_frame = None;
@@ -1327,10 +1348,17 @@ impl Session {
             last_tick = now;
             let (mut audio, beat_commands, osc_target) = {
                 let mut state = self.state.lock().unwrap();
+                if state.trial.as_ref().is_some_and(|t| t.expired(now)) {
+                    return Ok(());
+                }
                 (
                     state.snapshot.input_state.clone(),
                     std::mem::take(&mut state.beat_commands),
-                    state.osc_target.clone(),
+                    if state.trial.is_some() {
+                        None
+                    } else {
+                        state.osc_target.clone()
+                    },
                 )
             };
             for command in beat_commands {
@@ -1524,7 +1552,11 @@ impl Session {
                     FrameMode::Standard
                 };
                 let fade_ms = state.output.recovery_fade_ms.as_f64().unwrap().max(1_000.0);
-                let policy = crate::settings::safety_policy(&state.output);
+                audition.plan = state.trial.as_mut().map(|t| t.current(now));
+                let policy = audition.plan.map_or_else(
+                    || crate::settings::safety_policy(&state.output),
+                    |p| p.policy(),
+                );
                 if let Some(scene) = state
                     .snapshot
                     .active_scene_id
@@ -1599,6 +1631,9 @@ impl Session {
                 lamp_frame(lamps, [0.0; 3], None)
             } else {
                 match &snapshot.mode {
+                    Some(SessionMode::Trial) => {
+                        audition.render(now, &snapshot, &show, lamps, &beat, &policy)
+                    }
                     Some(SessionMode::Test {
                         pattern: TestPattern::Identify { lamp_id },
                     }) => lamp_frame(lamps, [0.7; 3], Some(lamp_id)),
@@ -1719,6 +1754,11 @@ impl Session {
             };
             ports.governor.finish_submission(was_sent(&delivery));
             if was_sent(&delivery) {
+                if let Some(plan) = audition.plan.filter(|_| !forced_black) {
+                    if let Some(trial) = &mut self.state.lock().unwrap().trial {
+                        trial.record(plan, governed.general_limited || governed.red_limited);
+                    }
+                }
                 if consecutive_stale >= 5 {
                     let mut state = self.state.lock().unwrap();
                     state.snapshot.faults.retain(|f| f.message != SLOW_RENDER);
@@ -1752,7 +1792,7 @@ impl Session {
             let mut state = self.state.lock().unwrap();
             if operation.cancellation.is_cancelled() {
                 drop(state);
-                if duration_ms.is_none() {
+                if selection.is_some() {
                     osc.update(
                         osc_target.as_deref(),
                         now,
@@ -1846,7 +1886,7 @@ impl Session {
             };
             self.publish_telemetry(&mut state, &mut telemetry);
             drop(state);
-            if duration_ms.is_none() {
+            if selection.is_some() {
                 osc.update(
                     osc_target.as_deref(),
                     now,

@@ -17,6 +17,47 @@ use crate::{
 
 use super::{types::*, WireResult};
 
+#[tauri::command]
+pub fn trial_version() -> &'static str {
+    env!("TRIAL_REVISION")
+}
+
+#[tauri::command]
+pub async fn trial_start(app: AppHandle, target: Target) -> Result<Snapshot, Fault> {
+    let session = app.state::<Session>();
+    let generation = session.stop_generation();
+    let monitor = app.state::<MonitorControl>();
+    let mut slot = monitor.gate.lock().await;
+    slot.stop().await;
+    session.start_trial(target, generation)
+}
+
+#[tauri::command]
+pub fn trial_action(
+    session: State<'_, Session>,
+    id: String,
+    step: usize,
+    action: crate::session::trial::Action,
+) -> Result<crate::session::trial::View, Fault> {
+    session.trial_action(&id, step, action)
+}
+
+#[tauri::command]
+pub fn trial_save(app: AppHandle) -> Result<String, Fault> {
+    let report = app.state::<Session>().trial_report()?;
+    let error = || {
+        fault(
+            FaultCode::SaveFailed,
+            FaultSource::Settings,
+            "Could not save trial results",
+        )
+    };
+    let dir = app.path().app_config_dir().map_err(|_| error())?;
+    std::fs::create_dir_all(&dir).map_err(|_| error())?;
+    std::fs::write(dir.join("trial-result.txt"), &report).map_err(|_| error())?;
+    Ok(report)
+}
+
 fn decode<A: DeserializeOwned>(command: &str, args: Value) -> Result<A, Fault> {
     if !super::validate::args(command, &args) {
         return Err(fault(

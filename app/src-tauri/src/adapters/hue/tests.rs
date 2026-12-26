@@ -1872,3 +1872,158 @@ async fn both_tests_run_on_the_wire_and_restore_before_the_next_start() {
     }
     assert_eq!(f.clip.stops.load(Ordering::Relaxed), 2);
 }
+
+#[tokio::test]
+async fn trial_wire_restore_and_private_report() {
+    use crate::session::trial::Action;
+    let f = Fixture::new().await;
+    let bridge = f.register_legacy().await;
+    let mut store = crate::settings::Store::open(&f.dir);
+    let mut output = store.state().settings.output;
+    output.low_stimulation = true;
+    output.brightness_limit = number(0.1);
+    store.update(serde_json::from_value(json!({"expected_rev":store.state().revision,"patch":{"output":output},"persist":true})).unwrap()).unwrap();
+    let read = || fs::read(f.dir.join("settings-v1.json")).unwrap();
+    let before = read();
+    let target = Target::Hue {
+        bridge_id: bridge.clone(),
+        area_id: AREA.into(),
+    };
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let samples = observed.clone();
+    let s = f.session_with(move |event| {
+        if let Event::FrameTiming {
+            levels,
+            limited: false,
+            ..
+        } = event
+        {
+            if levels[0] > 0.01 {
+                samples.lock().unwrap().push(levels);
+            }
+        }
+    });
+    let id = s
+        .start_trial(target.clone(), s.stop_generation())
+        .unwrap()
+        .session_id
+        .unwrap();
+    let snap = state(&s, SessionState::Running).await;
+    assert_eq!(snap.input_state, AudioState::Off);
+    assert_eq!(snap.master.as_f64(), Some(1.0));
+    for action in [
+        LiveAction::Freeze { enabled: true },
+        LiveAction::Master { value: number(0.1) },
+    ] {
+        assert!(s
+            .live(LiveArgs {
+                session_id: id.clone(),
+                action
+            })
+            .is_err());
+    }
+    let area = snap.area.unwrap();
+    for step in 0..15 {
+        if step == 14 {
+            wait(|| {
+                s.trial_action(&id, step, Action::Poll)
+                    .ok()
+                    .filter(|v| !v.warning)
+            })
+            .await;
+        }
+        f.frame_after(f.clock.now_ms(), Some(false)).await;
+        let at = f.clock.now_ms();
+        s.blackout(BlackoutArgs {
+            enabled: true,
+            session_id: None,
+        })
+        .unwrap();
+        let (_, packet) = f.frame_after(at + 1, None).await;
+        assert!(dark(&packet));
+        if step == 2 {
+            f.clip.offline.store(true, Ordering::Relaxed);
+            state(&s, SessionState::Degraded).await;
+            f.clip.offline.store(false, Ordering::Relaxed);
+            wait(|| (s.snapshot().output_state == OutputState::Ready).then_some(())).await;
+            assert!(dark(&f.frame_after(f.clock.now_ms(), None).await.1));
+            assert!(!s.snapshot().armed);
+        }
+        s.blackout(BlackoutArgs {
+            enabled: false,
+            session_id: Some(id.clone()),
+        })
+        .unwrap();
+        if step == 2 {
+            s.live(LiveArgs {
+                session_id: id.clone(),
+                action: LiveAction::Rearm,
+            })
+            .unwrap();
+        }
+        s.trial_action(&id, step, Action::Answer(0)).unwrap();
+    }
+    state(&s, SessionState::Idle).await;
+    assert_eq!(f.clip.restored.lock().unwrap().len(), 3);
+    assert!(f.service.pending().unwrap().is_none());
+    let report = s.trial_report().unwrap();
+    for secret in [bridge.as_str(), AREA, area.name.as_str()]
+        .into_iter()
+        .chain(
+            area.lamps
+                .iter()
+                .flat_map(|l| [l.id.as_str(), l.name.as_str()]),
+        )
+    {
+        assert!(secret.is_empty() || !report.contains(secret));
+    }
+    assert!(!report.contains(&f.endpoint.ip().to_string()));
+    let samples = observed.lock().unwrap();
+    assert!(!samples.is_empty());
+    assert!(samples
+        .iter()
+        .all(|[raw, actual]| (actual - raw * 0.30).abs() < 0.001
+            || (actual - raw * 0.50).abs() < 0.001
+            || (actual - raw * 0.70).abs() < 0.001));
+    assert_eq!(before, read());
+}
+
+#[tokio::test]
+async fn trial_stop_timeout_and_restart() {
+    let f = Fixture::new().await;
+    let target = Target::Hue {
+        bridge_id: f.register_legacy().await,
+        area_id: AREA.into(),
+    };
+    for mode in ["stop", "timeout", "abort"] {
+        let s = f.session();
+        s.start_trial(target.clone(), s.stop_generation()).unwrap();
+        state(&s, SessionState::Running).await;
+        match mode {
+            "abort" => {
+                s.abort_worker_for_fixture();
+                state(&s, SessionState::Faulted).await;
+                let reopened = f.session();
+                assert!(reopened.start_trial(target.clone(), 0).is_err());
+                let restore_id = reopened.snapshot().restore.unwrap().id;
+                reopened
+                    .restore(RestoreArgs {
+                        restore_id,
+                        action: RestoreArgsAction::Retry,
+                    })
+                    .await
+                    .unwrap();
+            }
+            "timeout" => {
+                f.clock.offset.fetch_add(600_001, Ordering::Relaxed);
+                state(&s, SessionState::Idle).await;
+            }
+            _ => {
+                s.stop().await;
+            }
+        }
+        assert!(f.service.pending().unwrap().is_none());
+        assert_eq!(f.clip.restored.lock().unwrap().len(), 3);
+        f.clip.restored.lock().unwrap().clear();
+    }
+}

@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { Trial } from './v2/trial/Trial'
 import { useEffect, useRef, useState } from 'react'
 import type { AnalysisDetail, Area, BridgeStatus, ChannelPair, Device, Discovery, Input, Lamp, Position, SettingsPatch, SetupEvent, Trust } from './ipc/types'
 import { displayInterval, type Console } from './useConsole'
@@ -231,9 +232,13 @@ export function Setup({ console, side, perform }: {
     : monitorId || monitoring ? '確認中' : '確認前'
   const globalBlackout = saved?.keyboard.some(binding => binding.action === 'blackout' && binding.scope === 'global') ?? false
 
+  const [trial,setTrial]=useState<Area>()
+  if(trial && output) return <Trial console={console} target={output} area={trial} exit={()=>setTrial(undefined)}/>
   return <main className={'setup' + (areaReady ? ' area-ready' : '')}>
     <header className="setup-header">
       <h1>準備</h1>
+      <button disabled={locked || !output || (output.kind==='hue' && !areaReady)}
+        onClick={()=>setTrial(chosenArea??{id:'sim',name:'',availability:'available',lamps:[]})}>光り方を試す</button>
       <button onClick={() => void invoke<string>('save_diagnostics', { warnings: console.warnings.current })
         .then(path => setDiagnostic('保存先 ' + path), () => setDiagnostic('診断を保存できませんでした。'))}>診断を保存</button>
       <span>{active ? 'セッション実行中' : snapshot?.restore ? '演奏を開始できません' : canStart ? '演奏を開始できます' : '音声入力とエリアを選んでください'}</span>
