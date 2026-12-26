@@ -26,9 +26,9 @@ enum Command {
 }
 
 impl Controls {
-    pub fn new(session: Session) -> Self {
+    pub fn new(session: Session, stage: std::sync::Arc<crate::stage::Stage>) -> Self {
         let (send, receive) = mpsc::channel();
-        std::thread::spawn(move || run(session, receive));
+        std::thread::spawn(move || run(session, receive, stage));
         Self(send)
     }
 
@@ -97,7 +97,11 @@ fn shortcut_failure(session: &Session) {
 }
 
 #[cfg(windows)]
-fn run(session: Session, receive: mpsc::Receiver<Command>) {
+fn run(
+    session: Session,
+    receive: mpsc::Receiver<Command>,
+    stage: std::sync::Arc<crate::stage::Stage>,
+) {
     use std::time::Duration;
     use windows::Win32::{
         Foundation::HANDLE,
@@ -149,7 +153,7 @@ fn run(session: Session, receive: mpsc::Receiver<Command>) {
     let mut registered = None;
     let mut streaming = false;
     loop {
-        match receive.recv_timeout(Duration::from_millis(20)) {
+        match receive.recv_timeout(Duration::from_millis(2)) {
             Ok(Command::Shortcut(Ok(chord))) => {
                 if registered != chord {
                     if registered.take().is_some() {
@@ -200,6 +204,10 @@ fn run(session: Session, receive: mpsc::Receiver<Command>) {
         while unsafe { PeekMessageW(&mut message, None, WM_HOTKEY, WM_HOTKEY, PM_REMOVE) }.as_bool()
         {
             if registered.is_some() {
+                if stage.active() {
+                    stage.black(true);
+                    continue;
+                }
                 let _ = session.blackout(BlackoutArgs {
                     enabled: true,
                     session_id: None,
@@ -219,7 +227,11 @@ fn run(session: Session, receive: mpsc::Receiver<Command>) {
 }
 
 #[cfg(not(windows))]
-fn run(session: Session, receive: mpsc::Receiver<Command>) {
+fn run(
+    session: Session,
+    receive: mpsc::Receiver<Command>,
+    _stage: std::sync::Arc<crate::stage::Stage>,
+) {
     for command in receive {
         if let Command::Shortcut(Err(()) | Ok(Some(_))) = command {
             shortcut_failure(&session);

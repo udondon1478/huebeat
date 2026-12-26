@@ -250,7 +250,7 @@ impl Session {
     }
 }
 
-fn places(lamps: &[OutputLamp]) -> Vec<LampPlace> {
+pub(crate) fn places(lamps: &[OutputLamp]) -> Vec<LampPlace> {
     lamps
         .iter()
         .enumerate()

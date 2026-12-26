@@ -274,6 +274,7 @@ struct State {
     genre_scores: Vec<AnalysisDetailGenreScoresItem>,
     base_area: Option<Area>,
     restore_busy: bool,
+    performance: bool,
     journal_fault: bool,
     in_flight_frame: Cancellation,
     used_holds: HashSet<Id>,
@@ -337,6 +338,7 @@ impl Session {
                 genre_scores: Vec::new(),
                 base_area: None,
                 restore_busy: false,
+                performance: false,
                 journal_fault,
                 in_flight_frame: Cancellation::default(),
                 used_holds: HashSet::new(),
@@ -400,6 +402,34 @@ impl Session {
         )
     }
 
+    pub(crate) fn reserve_performance(&self) -> bool {
+        let mut s = self.state.lock().unwrap();
+        if s.active.is_some() || s.restore_busy || s.performance || s.journal_fault {
+            return false;
+        }
+        s.performance = true;
+        true
+    }
+    pub(crate) fn release_performance(&self, pending: Result<Option<Restore>, Fault>) {
+        let mut s = self.state.lock().unwrap();
+        match pending {
+            Ok(None) => {
+                s.snapshot.restore = None;
+                s.snapshot.state = SessionState::Idle;
+                s.snapshot.output_state = OutputState::Off;
+                s.snapshot
+                    .faults
+                    .retain(|f| f.code != FaultCode::RestorePending);
+            }
+            Ok(Some(job)) => restore::mark_pending(&mut s.snapshot, Some(job)),
+            Err(_) => {
+                s.journal_fault = true;
+                restore::mark_pending(&mut s.snapshot, None);
+            }
+        }
+        s.performance = false;
+        self.publish(&mut s);
+    }
     fn begin(
         &self,
         target: Target,
@@ -410,7 +440,7 @@ impl Session {
     ) -> Result<Snapshot, Fault> {
         let _settings = self.settings_gate.lock().unwrap();
         let mut state = self.state.lock().unwrap();
-        if state.stop_generation != stop_generation {
+        if state.performance || state.stop_generation != stop_generation {
             return Err(fault(
                 FaultCode::Busy,
                 FaultSource::Session,
@@ -618,7 +648,7 @@ impl Session {
                     "The restoration ID has changed",
                 ));
             };
-            if state.restore_busy {
+            if state.restore_busy || state.performance {
                 return Err(fault(
                     FaultCode::Busy,
                     FaultSource::Session,
@@ -972,7 +1002,7 @@ impl Session {
         let _settings = self.settings_gate.lock().unwrap();
         {
             let state = self.state.lock().unwrap();
-            if state.active.is_some() || state.restore_busy {
+            if state.active.is_some() || state.restore_busy || state.performance {
                 return Err(fault(
                     FaultCode::Busy,
                     FaultSource::Settings,

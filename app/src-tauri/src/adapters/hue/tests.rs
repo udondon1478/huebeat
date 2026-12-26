@@ -1,4 +1,5 @@
 use super::*;
+mod performance;
 use crate::session::Event;
 use crate::{adapters, session::Session};
 use serde_json::{json, Value};
@@ -18,6 +19,96 @@ use webrtc_dtls::{config::Config, conn::DTLSConn};
 use webrtc_util::conn::Conn;
 
 const AREA: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+impl Fixture {
+    async fn performance(&self) -> Arc<crate::stage::Stage> {
+        let mut old = crate::settings::defaults().settings;
+        old.target = Some(Target::Hue {
+            bridge_id: self.register_legacy().await,
+            area_id: AREA.into(),
+        });
+        old.input = Input::Synthetic {
+            fixture: "click".into(),
+        };
+        let model = std::env::var_os("HUEBEAT_MODEL")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        let build = || {
+            crate::stage::Stage::new(
+                self.clock.clone(),
+                self.service.clone(),
+                self.dir.clone(),
+                model.clone(),
+                self.session(),
+                &old,
+            )
+        };
+        let first = build();
+        assert_eq!(first.view().screen, "setup-bright");
+        first.confirm_fixture();
+        let stage = build();
+        assert_eq!(stage.view().screen, "resume");
+        assert!(stage.start());
+        stage
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "unattended loopback DTLS performance"]
+async fn stage3_soak() {
+    let seconds = std::env::var("HUEBEAT_SOAK_SECONDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(7200u64);
+    let f = Fixture::new().await;
+    let stage = f.performance().await;
+    let (first, _) = f.frame_after(0, Some(false)).await;
+    assert!(first < 10000);
+    println!("first={first} rss={}", rss());
+    let mut gaps = Vec::new();
+    let mut last = None;
+    let mut black = 0;
+    let mut peak = 0;
+    let mut flashes: BTreeMap<(u8, usize), WireFlash> = BTreeMap::new();
+    for i in 1..=seconds {
+        sleep(Duration::from_secs(1)).await;
+        let mut frames = f.frames.lock().unwrap();
+        for (at, packet) in frames.drain(..) {
+            if let Some(prev) = last.replace(at) {
+                gaps.push(at - prev);
+            }
+            if dark(&packet) {
+                black += 1
+            }
+            for channel in packet[52..].chunks_exact(7) {
+                for (j, rgb) in channel[1..].chunks_exact(2).enumerate() {
+                    let track = flashes.entry((channel[0], j)).or_default();
+                    track.record(at, linear(u16::from_be_bytes([rgb[0], rgb[1]])), 1e-6);
+                    peak = peak.max(track.peak);
+                }
+            }
+        }
+        drop(frames);
+        if i % 60 == 0 || i == seconds {
+            println!(
+                "seconds={i} frames={} black={black} peak={peak} rss={} trouble={:?}",
+                gaps.len() + 1,
+                rss(),
+                stage.view().trouble
+            );
+        }
+    }
+    stage.stop().await;
+    println!(
+        "max_gap={:?} percentiles={:?}",
+        gaps.iter().max().copied(),
+        summarize(&mut gaps)
+    );
+    assert!(f.service.pending().unwrap().is_none());
+    assert!(gaps.len() > seconds as usize * 25);
+    assert_eq!(black, 0);
+    assert!(peak <= 3);
+}
 const LAMPS: [&str; 3] = [
     "11111111-1111-1111-1111-111111111111",
     "22222222-2222-2222-2222-222222222222",
@@ -344,6 +435,7 @@ struct MockClip {
     offline: AtomicBool,
     area_missing: AtomicBool,
     refuse_restore: AtomicBool,
+    refuse_first: AtomicBool,
     warn_restore: AtomicBool,
     request_delay_ms: AtomicU64,
     transition_delay_ms: AtomicU64,
@@ -1661,7 +1753,9 @@ async fn request(
                 }
             }
             ("PUT", path) if path.starts_with("/clip/v2/resource/light/") => {
-                if fixture.refuse_restore.load(Ordering::Relaxed) {
+                if fixture.refuse_restore.load(Ordering::Relaxed)
+                    || (path.ends_with(LAMPS[0]) && fixture.refuse_first.load(Ordering::Relaxed))
+                {
                     json!({"errors":[{"description":"fixture restore failure"}],"data":[]})
                 } else {
                     fixture

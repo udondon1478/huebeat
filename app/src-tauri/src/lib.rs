@@ -5,6 +5,7 @@ mod ipc;
 mod platform;
 mod session;
 mod settings;
+mod stage;
 
 use std::sync::Arc;
 use tauri::Manager;
@@ -29,7 +30,7 @@ pub fn run() {
                 clock.clone(),
             ));
             let session = Session::with_adapters(
-                clock,
+                clock.clone(),
                 move |event| {
                     let result = match event {
                         Event::State(snapshot) => {
@@ -67,12 +68,26 @@ pub fn run() {
                 session.report_fault(fault);
             }
             let keyboard = store.state().settings.keyboard;
-            app.manage(platform::Controls::new(session.clone()));
+            let stage = stage::Stage::new(
+                clock,
+                hue.clone(),
+                config_dir,
+                app.path().resource_dir()?.join("listen-model"),
+                session.clone(),
+                &store.state().settings,
+            );
+            app.manage(platform::Controls::new(session.clone(), stage.clone()));
+            app.manage(stage.clone());
             app.manage(hue);
             app.manage(adapters::audio::MonitorControl::default());
             app.manage(session);
             app.manage(std::sync::Mutex::new(store));
             platform::update_hotkey(app.handle(), &keyboard);
+            if matches!(stage.view().screen, "resume" | "setup-bright") {
+                stage.start();
+            } else if stage.view().screen == "setup-sound" {
+                stage.monitor();
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -81,10 +96,12 @@ pub fn run() {
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let session = window.state::<Session>().inner().clone();
-                if session.snapshot().session_id.is_some() {
+                let stage = window.state::<Arc<stage::Stage>>().inner().clone();
+                if stage.active() || session.snapshot().session_id.is_some() {
                     api.prevent_close();
                     let window = window.clone();
                     tauri::async_runtime::spawn(async move {
+                        stage.stop().await;
                         session.stop().await;
                         let _ = window.destroy();
                     });
@@ -92,6 +109,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            stage::setup::stage_view,
+            stage::setup::stage_action,
             save_diagnostics,
             v1_snapshot,
             v1_start,
