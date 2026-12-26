@@ -29,8 +29,32 @@ impl Stage {
         };
         let stage = self.clone();
         let p = s.prefs.clone();
-        let _task = tauri::async_runtime::spawn(async move {
-            stage.perform(p, c).await;
+        s.generation += 1;
+        let worker = self.clone();
+        let task = tauri::async_runtime::spawn(async move { worker.perform(p, c).await });
+        s.task = Some(task.inner().abort_handle());
+        tauri::async_runtime::spawn(async move {
+            let failed = task.await.is_err();
+            #[cfg(test)]
+            if stage.inner.lock().unwrap().process_exit {
+                return;
+            }
+            if failed {
+                {
+                    stage.inner.clear_poison();
+                    let mut s = stage.inner.lock().unwrap();
+                    s.view.screen = "ending";
+                    if let Some(p) = &mut s.view.play {
+                        p.streaming = false;
+                    }
+                }
+                // The sink has dropped its lease lock. Recover once from
+                // the durable journal, keeping unconfirmed lamps for restart.
+                if let Ok(Some(old)) = stage.hue.pending() {
+                    let op = stage.op(&Cancellation::default(), 5000);
+                    let _ = time::timeout(Duration::from_secs(5), stage.hue.retry(&old, &op)).await;
+                }
+            }
             let pending = stage.hue.pending();
             stage.session.release_performance(pending.clone());
             let mut s = stage.inner.lock().unwrap();
@@ -44,12 +68,15 @@ impl Stage {
             s.trouble.excluded = 0;
             s.trouble.bridge =
                 (!s.view.restored).then_some("戻せなかった灯があります。次回も復元を試みます");
+            if failed && s.view.restored {
+                s.trouble.bridge = Some("演奏が中断されました。灯を元に戻しました");
+            }
+            if let Some(p) = &mut s.view.play {
+                p.streaming = false;
+            }
+            s.task = None;
             s.active = None;
         });
-        #[cfg(test)]
-        {
-            s.task = Some(_task);
-        }
         true
     }
     pub(super) fn op(&self, c: &Cancellation, ms: u64) -> Operation {
@@ -109,6 +136,10 @@ impl Stage {
                         PortErrorKind::TrustChanged => {
                             "証明書が変わりました。準備で確認してください"
                         }
+                        PortErrorKind::RestorePending if sink.excluded > 0 => {
+                            "すべての灯が復元待ちです"
+                        }
+                        PortErrorKind::RestorePending => "前のエリアに戻せていない灯があります",
                         PortErrorKind::Authentication => "登録を確認してください",
                         _ => "照明に届きません。つなぎ直しています",
                     });
@@ -141,15 +172,12 @@ impl Stage {
     ) -> bool {
         let start = self.clock.now_ms();
         let mut n = 0;
-        let mut busy = false;
+        let unavailable = "照明に届きません。つなぎ直しています";
+        let mut reason = unavailable;
         while !c.is_cancelled() {
             {
                 let mut s = self.inner.lock().unwrap();
-                s.trouble.bridge = Some(if busy {
-                    "ほかのアプリが配信中です。空くのを待っています"
-                } else {
-                    "照明に届きません。つなぎ直しています"
-                });
+                s.trouble.bridge = Some(reason);
                 if let Some(v) = &mut s.view.play {
                     v.streaming = false;
                     v.reconnect_ms = Some(self.clock.now_ms() - start);
@@ -160,18 +188,23 @@ impl Stage {
             if c.is_cancelled() {
                 return false;
             }
-            busy = false;
-            match sink.recover(target, &self.op(c, 10000)).await {
+            reason = match sink.recover(target, &self.op(c, 10000)).await {
                 Ok(OutputRecovery::SameTarget) => {
                     self.inner.lock().unwrap().trouble.bridge = None;
                     return true;
                 }
-                Ok(OutputRecovery::TargetChanged) => return false,
-                Ok(OutputRecovery::Occupied) => {
-                    busy = true;
+                Ok(OutputRecovery::TargetChanged) => {
+                    "灯の構成が変わりました。元に戻るのを待っています"
                 }
-                _ => {}
-            }
+                Ok(OutputRecovery::Occupied) => "ほかのアプリが配信中です。空くのを待っています",
+                Err(e) if e.kind == PortErrorKind::TrustChanged => {
+                    "証明書が変わりました。元に戻るのを待っています"
+                }
+                Err(e) if e.kind == PortErrorKind::AreaMissing => {
+                    "エリアが見つかりません。元に戻るのを待っています"
+                }
+                _ => unavailable,
+            };
         }
         false
     }

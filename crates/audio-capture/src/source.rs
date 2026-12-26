@@ -90,7 +90,8 @@ impl Timeline {
             }
             block.first_sample = (block.first_sample + self.sample_offset).max(self.next_sample);
             block.dropped_blocks = dropped;
-            block.captured_at_ms = block.captured_at_ms.max(self.until_ms);
+            // Preserve the device timestamp. Clamping it to the previous
+            // packet's nominal end hides fast devices and compounds jitter.
             self.next_sample = block.first_sample + frames;
             self.until_ms = block.captured_at_ms + frames * 1000 / self.rate as u64;
             self.meter = InputMeter::measure(&block.interleaved, dropped);
@@ -377,8 +378,20 @@ impl AudioSource for CpalAudioSource {
             r.timeline.meter = InputMeter::measure(&[], r.dropped.load(Ordering::Relaxed));
             return Ok(lost);
         }
+        let block = r.blocks.try_recv().ok();
+        // A line endpoint should still deliver samples during silence.
+        // WASAPI loopback legitimately stops callbacks when playback stops.
+        if matches!(r.kind, DeviceKind::Input)
+            && block.is_none()
+            && now_ms.saturating_sub(r.timeline.until_ms) >= 2000
+        {
+            return Ok(AudioRead::Lost {
+                at_ms: now_ms,
+                reason: "No input callbacks".into(),
+            });
+        }
         Ok(r.timeline.read(
-            r.blocks.try_recv().ok(),
+            block,
             now_ms,
             r.dropped.load(Ordering::Relaxed),
             self.silence_amplitude,
@@ -572,5 +585,36 @@ mod tests {
             assert!(source.endpoint_id().is_none());
         }
         assert!(CpalAudioSource::resolve_id(DeviceKind::Input, None).is_err());
+    }
+
+    #[test]
+    fn review_two_hours_of_drift_is_never_reanchored() {
+        for ppm in [-100i64, -50, -20, 20, 50, 100] {
+            let mut timeline = Timeline::new(0, 48_000);
+            let mut expected = None;
+            let mut breaks = 0;
+            let blocks = 2 * 3600 * 100u64;
+            let mut last = 0;
+            for i in 0..blocks {
+                // Each 10 ms device packet takes 10 ms * (1 - ppm/1e6) of real time.
+                let at = (i as i64 * 10 * (1_000_000 - ppm) / 1_000_000) as u64;
+                let AudioRead::Block(b) =
+                    timeline.read(Some(block(at, i * 480, 0.5)), at + 10, 0, QUIET)
+                else {
+                    panic!()
+                };
+                if expected.is_some_and(|e| e != b.first_sample) {
+                    breaks += 1;
+                }
+                expected = Some(b.first_sample + 480);
+                assert_eq!(b.captured_at_ms, at);
+                last = at;
+            }
+            assert_eq!(breaks, 0);
+            println!(
+                "ppm={ppm} breaks={breaks} listener_minus_real_ms={}",
+                (blocks as i64 - 1) * 10 - last as i64
+            );
+        }
     }
 }

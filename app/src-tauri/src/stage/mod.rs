@@ -20,6 +20,7 @@ pub mod setup;
 #[cfg(test)]
 mod signals;
 mod sound;
+mod sync;
 #[cfg(test)]
 mod tests;
 mod trouble;
@@ -35,12 +36,15 @@ pub struct Stage {
     model: PathBuf,
     pub session: Session,
     inner: Mutex<State>,
+    capture_slots: Arc<tokio::sync::Semaphore>,
     writer: Mutex<()>,
     wake: tokio::sync::Notify,
 }
 struct State {
+    task: Option<tokio::task::AbortHandle>,
+    generation: u64,
     #[cfg(test)]
-    task: Option<tauri::async_runtime::JoinHandle<()>>,
+    process_exit: bool,
     prefs: Preferences,
     view: AppView,
     trouble: Trouble,
@@ -52,7 +56,13 @@ struct State {
 impl Stage {
     #[cfg(test)]
     pub fn crash(&self) {
-        self.inner.lock().unwrap().task.take().unwrap().abort();
+        let mut s = self.inner.lock().unwrap();
+        s.process_exit = true;
+        s.task.as_ref().unwrap().abort();
+    }
+    #[cfg(test)]
+    pub fn crash_worker(&self) {
+        self.inner.lock().unwrap().task.as_ref().unwrap().abort();
     }
     #[cfg(test)]
     pub fn confirm_fixture(&self) {
@@ -103,15 +113,14 @@ impl Stage {
             model,
             session,
             inner: Mutex::new(State {
-                #[cfg(test)]
                 task: None,
+                generation: 0,
+                #[cfg(test)]
+                process_exit: false,
                 prefs,
                 view: AppView {
                     screen,
-                    shortcut_enabled: old
-                        .keyboard
-                        .iter()
-                        .any(|b| b.scope == KeyboardBindingScope::Global),
+                    shortcut_enabled: false,
                     ..Default::default()
                 },
                 trouble: Trouble {
@@ -126,8 +135,12 @@ impl Stage {
                 invalid,
             }),
             wake: Default::default(),
+            capture_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             writer: Mutex::new(()),
         })
+    }
+    pub fn shortcut_registered(&self, enabled: bool) {
+        self.inner.lock().unwrap().view.shortcut_enabled = enabled;
     }
     pub fn view(&self) -> AppView {
         let conflict = self
@@ -192,16 +205,35 @@ impl Stage {
         self.inner.lock().unwrap().active.is_some()
     }
     pub async fn stop(&self) {
-        {
+        let (generation, abort) = {
             let s = self.inner.lock().unwrap();
-            if let Some(c) = &s.active {
-                c.cancel();
-                s.frame.cancel();
-                self.wake.notify_one();
+            let Some(c) = &s.active else { return };
+            c.cancel();
+            s.frame.cancel();
+            self.wake.notify_one();
+            (s.generation, s.task.clone())
+        };
+        let done = || async {
+            loop {
+                {
+                    let s = self.inner.lock().unwrap();
+                    if s.active.is_none() || s.generation != generation {
+                        return;
+                    }
+                }
+                time::sleep(Duration::from_millis(20)).await;
             }
-        }
-        while self.active() {
-            time::sleep(Duration::from_millis(20)).await;
+        };
+        // Bound even an unresponsive adapter. Only abort this performance,
+        // never the supervisor that owns final cleanup or a later start.
+        if time::timeout(Duration::from_secs(12), done())
+            .await
+            .is_err()
+        {
+            if let Some(task) = abort {
+                task.abort();
+            }
+            let _ = time::timeout(Duration::from_secs(6), done()).await;
         }
     }
 }

@@ -111,9 +111,13 @@ impl HueSink {
             .map_err(|error| port_fault(wire_error(error)))?;
         let mut selected = lamps.clone();
         let lease = if let Some(job) = previous {
-            if job.bridge_id != self.bridge_id
-                || job.area_id != self.area_id
-                || job.fingerprint != entry.fingerprint
+            if job.bridge_id != self.bridge_id || job.area_id != self.area_id {
+                return Err(port_fault(failure(
+                    FaultCode::RestorePending,
+                    "前のエリアに戻せていない灯があります",
+                )));
+            }
+            if job.fingerprint != entry.fingerprint
                 || job.application_id != owner
                 || job.pending != job.lease.pending_ids()
             {
@@ -131,6 +135,12 @@ impl HueSink {
             AreaLease::new(self.area_id.clone(), owner.clone())
                 .map_err(|_| port_error("Invalid output lease"))?
         };
+        if self.stage && selected.is_empty() && self.excluded > 0 {
+            return Err(port_fault(failure(
+                FaultCode::RestorePending,
+                "すべての灯が復元待ちです",
+            )));
+        }
         if self.stage && (selected.is_empty() || selected.len() > 10) {
             return Err(port_error("No usable performance area"));
         }
@@ -249,6 +259,18 @@ impl HueSink {
         let Some(connection) = &mut self.connected else {
             return Ok(OutputRecovery::Waiting);
         };
+        // Preserve the legacy session's TargetChanged contract. The stage
+        // also needs to report why it is waiting, without trusting a new peer.
+        let changed = |code| {
+            if self.stage {
+                Err(port_fault(failure(
+                    code,
+                    "Cannot verify previous stream target",
+                )))
+            } else {
+                Ok(OutputRecovery::TargetChanged)
+            }
+        };
         let approved = connection.entry.trust().map_err(port_fault)?;
         if self
             .service
@@ -257,17 +279,17 @@ impl HueSink {
             .fingerprint
             != connection.entry.fingerprint
         {
-            return Ok(OutputRecovery::TargetChanged);
+            return changed(FaultCode::TrustChanged);
         }
         match pin::probe(approved.endpoint).await {
             Ok(fingerprint) if fingerprint != approved.fingerprint => {
-                return Ok(OutputRecovery::TargetChanged)
+                return changed(FaultCode::TrustChanged)
             }
             Err(_) => return Ok(OutputRecovery::Waiting),
             Ok(_) => {}
         }
         match connection.clip.status(&self.area_id).await {
-            Ok(AreaStatus::Missing) => return Ok(OutputRecovery::TargetChanged),
+            Ok(AreaStatus::Missing) => return changed(FaultCode::AreaMissing),
             Ok(AreaStatus::Active { owner })
                 if owner.as_deref() != Some(connection.owner.as_str()) =>
             {
@@ -310,7 +332,7 @@ impl HueSink {
                 Ok(OutputRecovery::SameTarget)
             }
             AreaStatus::Active { .. } => Ok(OutputRecovery::Occupied),
-            AreaStatus::Missing => Ok(OutputRecovery::TargetChanged),
+            AreaStatus::Missing => changed(FaultCode::AreaMissing),
             AreaStatus::Inactive => Ok(OutputRecovery::Waiting),
         }
     }

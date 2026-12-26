@@ -64,7 +64,7 @@ async fn stage3_soak() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(7200u64);
     let f = Fixture::new().await;
-    let stage = f.performance().await;
+    let stage = f.with_signal("slow100").await;
     let (first, _) = f.frame_after(0, Some(false)).await;
     assert!(first < 10000);
     println!("first={first} rss={}", rss());
@@ -437,6 +437,8 @@ struct MockClip {
     pair_button_required: AtomicBool,
     offline: AtomicBool,
     area_missing: AtomicBool,
+    different_cert: AtomicBool,
+    different_lamps: AtomicBool,
     refuse_restore: AtomicBool,
     refuse_first: AtomicBool,
     warn_restore: AtomicBool,
@@ -1530,17 +1532,21 @@ fn four_virtual_hours_keep_the_output_governor_bounded() {
 }
 
 async fn https_fixture(state: Arc<MockClip>) -> (SocketAddr, JoinHandle<()>) {
-    let cert = rcgen::generate_simple_self_signed(vec!["fixture.invalid".into()]).unwrap();
-    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(cert.key_pair.serialize_der().into());
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_no_client_auth()
-    .with_single_cert(vec![cert.cert.der().clone()], key)
-    .unwrap();
-    let acceptor = TlsAcceptor::from(Arc::new(config));
+    let make_acceptor = || {
+        let cert = rcgen::generate_simple_self_signed(vec!["fixture.invalid".into()]).unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(cert.key_pair.serialize_der().into());
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.cert.der().clone()], key)
+        .unwrap();
+        TlsAcceptor::from(Arc::new(config))
+    };
+    let acceptor = make_acceptor();
+    let other = make_acceptor();
     let socket = TcpListener::bind((
         "127.0.0.1",
         if state.desktop.load(Ordering::Relaxed) {
@@ -1554,7 +1560,11 @@ async fn https_fixture(state: Arc<MockClip>) -> (SocketAddr, JoinHandle<()>) {
     let endpoint = socket.local_addr().unwrap();
     let task = tokio::spawn(async move {
         while let Ok((stream, _)) = socket.accept().await {
-            let acceptor = acceptor.clone();
+            let acceptor = if state.different_cert.load(Ordering::Relaxed) {
+                other.clone()
+            } else {
+                acceptor.clone()
+            };
             let fixture = state.clone();
             tokio::spawn(async move {
                 let _ = timeout(Duration::from_secs(30), request(fixture, acceptor, stream)).await;
@@ -1661,6 +1671,9 @@ async fn request(
                 let mut result = json!({"errors":[],"data":[{"stream_proxy":{"mode":"auto"},"locations":{"service_locations":[]},"id":AREA,"metadata":{"name":"Fixture room"},
                 "status":if owner.is_some() {"active"} else {"inactive"},
                 "active_streamer":{"rid":owner,"rtype":"auth_v1"},"channels":channels}]});
+                if fixture.different_lamps.load(Ordering::Relaxed) {
+                    result["data"][0]["channels"][0]["channel_id"] = json!(20);
+                }
                 if fixture.broken.load(Ordering::Relaxed) {
                     let mut bad = result["data"][0].clone();
                     bad["id"] = json!("bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee");

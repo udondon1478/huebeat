@@ -6,6 +6,15 @@ pub struct Signal {
     epoch: Option<u64>,
     fixture: String,
     disconnected: bool,
+    retry: bool,
+}
+impl Signal {
+    pub fn new(retry: bool) -> Self {
+        Self {
+            retry,
+            ..Self::default()
+        }
+    }
 }
 impl AudioSource for Signal {
     fn open(&mut self, input: &InputSelection, op: &Operation) -> Result<(), PortError> {
@@ -23,6 +32,25 @@ impl AudioSource for Signal {
     }
     fn read(&mut self, now: u64) -> Result<AudioRead, PortError> {
         let elapsed = now - *self.epoch.get_or_insert(now);
+        if self.fixture == "pending" && !self.retry && elapsed > 3000 {
+            return Ok(AudioRead::Pending);
+        }
+        if self.fixture == "hang" && !self.retry && elapsed > 3000 {
+            std::thread::sleep(std::time::Duration::from_secs(600));
+        }
+        if self.fixture == "panic" && !self.retry && elapsed > 3000 {
+            panic!("fixture capture thread");
+        }
+        // Device crystal 1% slow relative to the PC. Timestamps are correct,
+        // as with WASAPI: only the number of samples per second differs.
+        let real = now;
+        let now = if self.fixture == "slow" {
+            self.epoch.unwrap() + elapsed * 99 / 100
+        } else if self.fixture == "slow100" {
+            self.epoch.unwrap() + elapsed * 9999 / 10000
+        } else {
+            now
+        };
         if self.fixture == "unplug" && elapsed > 700 && !self.disconnected {
             self.disconnected = true;
             return Ok(AudioRead::Lost {
@@ -32,6 +60,9 @@ impl AudioSource for Signal {
         }
         let mut read = self.source.read(now)?;
         if let AudioRead::Block(b) = &mut read {
+            if matches!(self.fixture.as_str(), "slow" | "slow100") {
+                b.captured_at_ms = real;
+            }
             if self.fixture == "silence" && elapsed < 300000 {
                 return Ok(AudioRead::Silent {
                     since_ms: self.epoch.unwrap(),

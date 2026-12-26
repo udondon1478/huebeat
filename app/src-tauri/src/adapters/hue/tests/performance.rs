@@ -275,7 +275,23 @@ async fn bridge_outages() {
         sleep(Duration::from_secs(duration)).await;
         assert!(!stage.view().play.unwrap().streaming);
         let since = f.clock.now_ms();
+        if duration == 10 {
+            f.clip.area_missing.store(true, Ordering::Relaxed);
+        }
         f.clip.offline.store(false, Ordering::Relaxed);
+        if duration == 10 {
+            wait(|| {
+                stage
+                    .view()
+                    .trouble
+                    .filter(|s| s.contains("エリアが見つかりません"))
+            })
+            .await;
+            sleep(Duration::from_secs(4)).await;
+            assert!(stage.active() && !stage.view().play.unwrap().streaming);
+            assert!(f.frames.lock().unwrap().iter().all(|(at, _)| *at < since));
+            f.clip.area_missing.store(false, Ordering::Relaxed);
+        }
         let resumed = timeout(Duration::from_secs(30), async {
             loop {
                 if let Some(play) = stage.view().play.filter(|p| p.streaming) {
@@ -295,6 +311,165 @@ async fn bridge_outages() {
         sleep(Duration::from_millis(3200)).await;
         assert_eq!(stage.view().play.unwrap().master, 1.);
     }
+    stage.stop().await;
+    assert!(stage.view().restored);
+}
+
+async fn review_input(name: &str, seconds: u64) {
+    let f = Fixture::new().await;
+    let stage = f.with_signal(name).await;
+    f.frame_after(0, Some(false)).await;
+    let mut lost = false;
+    let mut resumed = false;
+    let mut stalled = false;
+    for i in 0..seconds {
+        sleep(Duration::from_secs(1)).await;
+        let view = stage.view();
+        lost |= view.trouble.is_some_and(|s| s.contains("外れ"));
+        let active = view.play.is_some_and(|p| p.signal && p.flow != "待つ");
+        resumed |= lost && active;
+        stalled |= i >= 12 && !active;
+        if i % 3 == 2 || i + 1 == seconds {
+            let v = stage.view();
+            let p = v.play.unwrap();
+            println!(
+                "{name} t={} signal={} flow={} trouble={:?}",
+                i + 1,
+                p.signal,
+                p.flow,
+                v.trouble
+            );
+        }
+    }
+    timeout(Duration::from_secs(10), stage.stop())
+        .await
+        .unwrap();
+    if matches!(name, "panic" | "hang" | "pending") {
+        assert!(lost && resumed, "lost={lost} resumed={resumed}");
+    } else {
+        assert!(!stalled);
+    }
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn review_slow() {
+    review_input("slow", 60).await
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn review_hang() {
+    review_input("hang", 45).await
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn review_pending() {
+    review_input("pending", 12).await
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn review_panic() {
+    review_input("panic", 20).await
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn review_control() {
+    review_input("pulse", 60).await
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn review_area_blip() {
+    let f = Fixture::new().await;
+    let stage = f.performance().await;
+    f.frame_after(0, Some(false)).await;
+    f.clip.area_missing.store(true, Ordering::Relaxed);
+    f.clip.drop_dtls.store(true, Ordering::Relaxed);
+    sleep(Duration::from_secs(4)).await;
+    assert!(stage.active() && !stage.view().play.unwrap().streaming);
+    f.clip.area_missing.store(false, Ordering::Relaxed);
+    for i in 0..6 {
+        sleep(Duration::from_secs(4)).await;
+        let v = stage.view();
+        println!(
+            "blip after={} active={} screen={} pending={} trouble={:?}",
+            (i + 1) * 4,
+            stage.active(),
+            v.screen,
+            v.pending,
+            v.trouble
+        );
+        if v.play.is_some_and(|p| p.streaming) {
+            break;
+        }
+    }
+    assert!(stage.active() && stage.view().play.unwrap().streaming);
+    stage.stop().await;
+    assert!(stage.view().restored);
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn review_dead_task() {
+    let f = Fixture::new().await;
+    let stage = f.performance().await;
+    f.frame_after(0, Some(false)).await;
+    stage.crash_worker();
+    sleep(Duration::from_millis(500)).await;
+    let r = timeout(Duration::from_secs(20), stage.stop()).await;
+    let v = stage.view();
+    assert!(r.is_ok() && !stage.active() && v.restored);
+    assert!(stage.start());
+    stage.stop().await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn review_black_during_fade_and_restore() {
+    let f = Fixture::new().await;
+    let stage = f.performance().await;
+    f.frame_after(0, Some(false)).await;
+    f.clip.drop_dtls.store(true, Ordering::Relaxed);
+    wait(|| stage.view().play.filter(|p| !p.streaming)).await;
+    wait(|| stage.view().play.filter(|p| p.streaming)).await;
+    sleep(Duration::from_millis(1000)).await;
+    let at = f.clock.now_ms();
+    stage.black(true);
+    sleep(Duration::from_millis(2500)).await;
+    let (n, lit): (usize, Vec<u64>) = {
+        let q = f.frames.lock().unwrap();
+        (
+            q.iter().filter(|x| x.0 >= at).count(),
+            q.iter()
+                .filter(|x| x.0 >= at && !dark(&x.1))
+                .map(|x| x.0 - at)
+                .collect(),
+        )
+    };
+    println!("fade black frames={n} lit_after={lit:?}");
+    assert!(n > 0 && lit.is_empty());
+    f.clip.request_delay_ms.store(80, Ordering::Relaxed);
+    let end = stage.clone();
+    let stop = tokio::spawn(async move { end.stop().await });
+    wait(|| (stage.view().screen == "ending").then_some(())).await;
+    stage.black(true);
+    stop.await.unwrap();
+    println!(
+        "restore black={} restored_lamps={}",
+        stage.view().blackout,
+        f.clip.restored.lock().unwrap().len()
+    );
+    assert!(stage.view().blackout && stage.view().restored);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn review_verify_before_resuming() {
+    let f = Fixture::new().await;
+    let stage = f.performance().await;
+    f.frame_after(0, Some(false)).await;
+    f.clip.different_cert.store(true, Ordering::Relaxed);
+    f.clip.drop_dtls.store(true, Ordering::Relaxed);
+    wait(|| stage.view().play.filter(|p| !p.streaming)).await;
+    let requests = f.clip.authenticated.load(Ordering::Relaxed);
+    let count = f.frames.lock().unwrap().len();
+    wait(|| stage.view().trouble.filter(|s| s.contains("証明書"))).await;
+    assert_eq!(f.clip.authenticated.load(Ordering::Relaxed), requests);
+    f.clip.different_lamps.store(true, Ordering::Relaxed);
+    f.clip.different_cert.store(false, Ordering::Relaxed);
+    wait(|| stage.view().trouble.filter(|s| s.contains("灯の構成"))).await;
+    assert_eq!(f.frames.lock().unwrap().len(), count);
+    assert_eq!(f.clip.starts.load(Ordering::Relaxed), 1);
+    f.clip.different_lamps.store(false, Ordering::Relaxed);
+    f.frame_after(f.clock.now_ms() + 1, Some(false)).await;
+    assert!(stage.view().play.unwrap().streaming);
     stage.stop().await;
     assert!(stage.view().restored);
 }
