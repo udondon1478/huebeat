@@ -52,6 +52,6 @@ cargo run -j 6 --release -p rehearse --example conduct -- heard.csv grids.csv ca
 node design/v2/contract/make_contract.js
 ```
 
-`--check` を付けると書き込まずに照合します。差分を確認し、変更理由と行数を記録してから `cargo test -j 6 -p conductor -p rehearse -p guard` を実行します。
+`--check` を付けると書き込まずに照合します。`--no-rust` を付けると Rust の定数だけは書きません。試作を先に直し、移植を後で行う間に使います。差分を確認し、変更理由と行数を記録してから `cargo test -j 6 -p conductor -p rehearse -p guard` を実行します。
 
 実行時は `Conductor::new(&lamps, seed, noise_floor_db)` に測定値を dBFS で渡します。未測定なら None です。おだやか出力では操作の前に `set_low_stimulation(true)` を呼び、入力の grid を None にして、Guard の Policy.low_stimulation も有効にします。通常の拍の見失いではこの設定を変えません。試し画面は専用のインスタンスで実行します。

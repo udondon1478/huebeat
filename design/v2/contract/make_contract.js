@@ -2,7 +2,7 @@
 //                                             node make_contract.js --check  今のファイルと同じ結果になるかだけ見る
 // 期待値は、書き出した入力ファイルを読み直して計算する。移植側も同じファイルだけで同じ答えになる。
 const fs = require('fs'), path = require('path'), H = require('../prototype/conductor.js'), { Guard, Desk } = require('../prototype/guard.js')
-const CHECK = process.argv.includes('--check'); let bad = 0
+const CHECK = process.argv.includes('--check'), RUST = !process.argv.includes('--no-rust'); let bad = 0 // --no-rust: 移植前に試作と答えだけを直す時。Rust の定数は書かない
 const put = (name, text) => {
   const p = path.join(__dirname, name)
   if (CHECK) {
@@ -21,7 +21,7 @@ const put = (name, text) => {
   }
   return text
 }
-put('../../../crates/conductor/src/tuning.rs', require('./tuning.js')(H))
+if (RUST) put('../../../crates/conductor/src/tuning.rs', require('./tuning.js')(H))
 const csv = (head, rows) => head + '\n' + rows.map(r => r.join(',')).join('\n') + '\n'
 const read = text => { const [h, ...r] = text.trim().split('\n').map(l => l.split(',')); return r.map(x => Object.fromEntries(h.map((k, i) => [k, x[i] === '' ? null : isNaN(x[i]) ? x[i] : +x[i]]))) }
 const LAMPS = [{ x: 0, strip: true }, { x: -.8 }, { x: .2 }, { x: .8 }]

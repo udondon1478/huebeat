@@ -1,6 +1,6 @@
 // Render the same look parameters, section rules and palette table for Rust.
 // The public LOOKS array has a separate, fixed audition order.
-module.exports = function tuning({ T, LOOKS, PALETTES }) {
+module.exports = function tuning({ T, LOOKS, PALETTES, LEVEL, HEAT, EVEN }) {
   const cap = s => s[0].toUpperCase() + s.slice(1)
   const number = n => Number.isInteger(n) ? n + '.0' : String(n)
   const ids = Object.keys(LOOKS)
@@ -16,9 +16,17 @@ module.exports = function tuning({ T, LOOKS, PALETTES }) {
   lines.push('const ORDER: [LookId; 9] = [' + ids.map(cap).join(', ') + '];',
     'impl LookId {', '    pub fn uses_beat(self) -> bool {',
     '        matches!(self, ' + ids.filter(id => LOOKS[id].beat).map(cap).join(' | ') + ')', '    }',
-    '    fn fits(self, k: Kind) -> bool {', '        match self {')
+    '    /// 拍が無い時も、自由な時計でそのまま使える。',
+    '    fn free(self) -> bool {', '        matches!(self, ' + ids.filter(id => LOOKS[id].free).map(cap).join(' | ') + ')', '    }',
+    '    /// 平均の明るさをならす倍率。試し画面では掛けない。',
+    '    fn even(self) -> f64 {', '        match self {')
+  for (const id of ids) lines.push('            ' + cap(id) + ' => ' + number(EVEN[id]) + ',')
+  lines.push('        }', '    }', '    fn fits(self, k: Kind) -> bool {', '        match self {')
   for (const id of ids) lines.push('            ' + cap(id) + ' => matches!(k, ' + LOOKS[id].in.map(cap).join(' | ') + '),')
-  lines.push('        }', '    }', '}', 'const PALETTES: [Palette; 12] = [')
+  lines.push('        }', '    }', '}', 'const HEAT: [f64; 2] = [' + HEAT.map(number).join(', ') + '];',
+    '/// 流れと力強くは HEAT で決めるので None。', 'fn level(k: Kind) -> Option<f64> {', '    match k {')
+  for (const [k, v] of Object.entries(LEVEL)) lines.push('        ' + cap(k) + ' => Some(' + number(v) + '),')
+  lines.push('        Groove | Drive => None,', '    }', '}', 'const PALETTES: [Palette; 12] = [')
   for (const p of PALETTES) {
     lines.push('    Palette {', '        id: PaletteId::' + cap(p.id) + ',',
       '        mood: [' + p.mood.map(number).join(', ') + '],',

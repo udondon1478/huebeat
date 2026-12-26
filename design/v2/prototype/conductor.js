@@ -33,7 +33,8 @@ const PALETTES = [
 const quant = (rows, i, p) => { const s = rows.map(x => x[i]).sort((x, y) => x - y); return s[Math.floor(p * (s.length - 1))] }
 class Section {
   constructor(noiseFloor = null) { this.noiseFloor = noiseFloor; this.midEnv = -60; this.t = 0; this.hist = []; this.next = 0; this.lo = -34; this.hi = -14; this.lowHi = -16; this.e = .3; this.fast = -40; this.avg3 = -40; this.low = -60; this.lowSlow = -60
-    this.bass = true; this.out = 0; this.offFor = 0; this.tension = 0; this.hSlow = -50; this.hFast = -50; this.kind = 'quiet'; this.since = 0; this.peakUntil = -1; this.long = null; this.short = null; this.far = 0; this.lastTrack = 0; this.quietFor = 0 }
+    this.bass = true; this.out = 0; this.offFor = 0; this.tension = 0; this.hSlow = -50; this.hFast = -50; this.kind = 'quiet'; this.since = 0; this.peakUntil = -1; this.long = null; this.short = null; this.far = 0; this.lastTrack = 0; this.quietFor = 0; this.heat = .5; this.relHi = -3; this.avg1 = -40; this.surge = 0; this.lastSurge = -99; this.lastBack = -99 }
+  rank(m) { return this.hist.reduce((a, x) => a + clamp(.5 + (m - x[2]) / 6), 0) / this.hist.length } // 今夜(10分)の中での強さ 0..1。3dB以内の差は少しだけ効く
   // 無音と雑音の見分け。生の音量で決める
   level(f, dt, conf) {
     const raw = f.loud; this.rawSlow = ema(this.rawSlow ?? raw, raw, dt, 1); this.rawVar = ema(this.rawVar ?? 0, Math.abs(raw - this.rawSlow), dt, 3)
@@ -55,28 +56,32 @@ class Section {
     if (f.signal) {
       if (t >= this.next) { this.next = t + .5; this.hist.push([f.loud, f.low, this.avg12 ?? f.loud, f.mid, f.high]); if (this.hist.length > 1200) this.hist.shift()
         if (this.hist.length > 40 && this.hist.length % 4 === 0) { const q = (i, p) => { const a = this.hist.map(x => x[i]).sort((x, y) => x - y); return a[Math.floor(p * (a.length - 1))] }
-          const hi = q(0, .95), lo = Math.min(q(0, .08), hi - 9); this.hi = ema(this.hi, hi, 2, 12); this.lo = ema(this.lo, lo, 2, 12); this.lowHi = ema(this.lowHi, q(1, .85), 2, 8) }
-        const m = this.avg12 ?? f.loud; this.rk = this.hist.length < 60 ? .5 : this.hist.reduce((a, x) => a + (x[2] < m - .3 ? 1 : x[2] > m + .3 ? 0 : .5), 0) / this.hist.length; this.strong = this.strong ? this.rk > .38 : this.rk > .58 }
+          const hi = q(0, .95), lo = Math.min(q(0, .08), hi - 9); this.hi = ema(this.hi, hi, 2, 12); this.lo = ema(this.lo, lo, 2, 12); this.lowHi = ema(this.lowHi, q(1, .85), 2, 8); const rel = this.hist.map(x => x[1] - x[0]).sort((x, y) => x - y); this.relHi = rel[Math.floor(.85 * (rel.length - 1))] }
+        this.heat = this.hist.length < 60 ? .5 : this.rank(this.avg3); this.strong = this.strong ? this.heat > .45 : this.heat > .58 }
     }
-    // 拍がはっきり続いているのに「しずか」「休み」が長い: 音量を下げたか、低音の薄い曲。今の音をふつうとみなし、過去の側をずらす
-    this.lull = f.signal && conf > .72 && (!this.bass || this.kind === 'quiet' || this.kind === 'break') ? (this.lull ?? 0) + dt : Math.max(0, (this.lull ?? 0) - 3 * dt)
-    if (this.lull > 75 && this.hist.length > 90) { const now = this.hist.slice(-80), dl = Math.min(0, quant(now, 0, .5) - quant(this.hist.slice(0, -80), 0, .5)), db = Math.min(0, quant(now, 1, .85) - this.lowHi)
-      if (Math.abs(db - dl) < 6) { this.shift(dl, db, this.hist.length - 80); this.moved = { dl, db, at: t, n: 0 }; this.lull = 0 }       // 低音も全体も同じだけ下がった: 音量
-      else if (this.out > 90 && this.e > .35 && this.build < .1) { this.thin = true; this.shift(0, db, this.hist.length - 80); this.lull = 0 } }                // 低音だけ無い: そういう曲
+    // 低音と全体の釣り合いはふつうなのに小さい音が続く: 音量を下げた。過去の側をずらして、今の音をふつうとみなす。拍の確信は使わない
+    const full = this.lowSlow - this.avg3 > this.relHi - 5
+    this.lull = f.signal && full && (this.kind === 'quiet' || this.kind === 'break' || this.heat < .22) ? (this.lull ?? 0) + dt : Math.max(0, (this.lull ?? 0) - 3 * dt)
+    if (this.lull > 25 && this.hist.length > 90) { const now = this.hist.slice(-50), dl = quant(now, 0, .5) - quant(this.hist.slice(0, -50), 0, .5), db = Math.min(0, quant(now, 1, .85) - this.lowHi)
+      this.lull = 0; if (dl < -3 && Math.abs(db - dl) < 6) { this.shift(dl, db, this.hist.length - 50); this.moved = { dl, db, at: t - 25, n: 0 } } }
+    // 低音だけ無い時間が長い: そういう曲
+    if (!this.bass && this.out > 90 && this.e > .35 && this.build < .1 && !this.thin) { this.thin = true; this.shift(0, Math.min(0, quant(this.hist.slice(-80), 1, .85) - this.lowHi), this.hist.length - 80) }
     // 元の大きさに戻ったら、ずらした分も戻す(静かな部分を音量の変化と取り違えた時も、ここで直る)
-    if (this.moved) { const b = this.moved; b.n = this.avg3 > this.hi - .5 * b.dl ? b.n + dt : 0; if (b.n > 2) { this.shift(-b.dl, -b.db, t - b.at > 90 ? this.hist.length : Math.max(0, this.hist.length - Math.floor((t - b.at) * 2) - 80)); this.moved = null } }
+    if (this.moved) { const b = this.moved; b.n = this.avg3 > this.hi - .5 * b.dl ? b.n + dt : 0; if (b.n > 2) { this.shift(-b.dl, -b.db, t - b.at > 90 ? this.hist.length : Math.max(0, this.hist.length - Math.floor((t - b.at) * 2))); this.moved = null } }
     const n = clamp((f.loud - this.lo) / (this.hi - this.lo))
     this.e = ema(this.e, f.signal ? n : 0, dt, n > this.e ? .9 : 2.2)
-    this.fast = Math.max(f.loud, this.fast - 26 * dt); this.avg3 = ema(this.avg3, f.loud, dt, 3); this.avg12 = ema(this.avg12 ?? f.loud, f.loud, dt, 8)
+    this.fast = Math.max(f.loud, this.fast - 26 * dt); this.avg3 = ema(this.avg3, f.loud, dt, 3); this.avg1 = ema(this.avg1, f.loud, dt, 1); this.avg12 = ema(this.avg12 ?? f.loud, f.loud, dt, 8)
     this.low = Math.max(f.low, this.low - 26 * dt); this.lowSlow = ema(this.lowSlow, this.low, dt, .5)
     this.midEnv = Math.max(f.mid, this.midEnv - 26 * dt); this.hFast = ema(this.hFast, f.high, dt, 1); this.hSlow = ema(this.hSlow, f.high, dt, 7)
     // 低音の有無。切る判定は遅く、入る判定は速い。
-    if (this.bass) { this.offFor = this.lowSlow < this.lowHi - 11 ? this.offFor + dt : 0; if (this.offFor > 1.1) { this.bass = false; this.out = 1.1; this.outLow = this.lowSlow; this.midOut = [this.midEnv, this.hFast] } }
+    if (this.bass) { this.offFor = this.lowSlow < this.lowHi - 11 && (this.hist.length < 60 || this.lowSlow - this.avg3 < this.relHi - 5) ? this.offFor + dt : 0; if (this.offFor > 1.1) { this.bass = false; this.out = 1.1; this.outLow = this.lowSlow; this.midOut = [this.midEnv, this.hFast] } }
     else { this.out += dt; this.outLow = ema(this.outLow ?? f.low, Math.min(f.low, this.lowHi - 6), dt, 1.5); this.midOut = [ema(this.midOut[0], this.midEnv, dt, 8), ema(this.midOut[1], this.hFast, dt, 8)]
       if (this.low > this.lowHi - 6) { this.inFor = (this.inFor || 0) + dt } else this.inFor = 0
+      this.inRel = this.hist.length > 60 && this.lowSlow - this.avg3 > this.relHi - 4 ? (this.inRel ?? 0) + dt : 0; if (this.inRel > 4) { this.bass = true; this.offFor = this.out = this.inRel = this.inFor = 0 } // 小さいままだが低音は戻っている: 山場にせず続ける
       if (this.inFor > .06) { this.bass = true; this.offFor = 0; const rise = this.low - this.outLow, jump = this.fast - this.avg3
         if (this.out > 3.5) ev.drop = mix(.35, 1, smooth(this.out, 3, 14)) * smooth(rise, 8, 18) * mix(.75, 1, smooth(jump, 0, 4)) * smooth(this.fast, this.hi - 9, this.hi - 3)
         if (ev.drop) { const wide = Math.max(smooth(Math.max(this.midEnv - this.midOut[0], f.high - this.midOut[1]), 1, 3.5), smooth(this.build, .3, .6)); if (wide < .5 && ev.drop > .45) { ev.back = ev.drop; ev.drop = .4 } } // 低音だけ戻った: 山場にせず、短く持ち上げる
+        if (ev.drop) this.lastBack = t
         this.out = 0 } }
     if (this.thin && this.bass && this.low > this.lowHi + 8) { this.thinFor = (this.thinFor ?? 0) + dt; if (this.thinFor > .06) { this.lowHi = this.low - 1; this.thin = false; this.thinFor = 0; ev.drop = .7 } }
     const rising = smooth(this.hFast - this.hSlow, 1, 5)
@@ -87,11 +92,16 @@ class Section {
     if (!this.long) { this.long = v.slice(); this.short = v.slice() }
     if (f.signal && this.bass) for (let i = 0; i < 3; i++) { this.short[i] = ema(this.short[i], v[i], dt, 8); this.long[i] = ema(this.long[i], v[i], dt, 70) }
     const d = Math.hypot(...this.short.map((x, i) => x - this.long[i])); if (this.bass) this.far = d > 5 ? this.far + dt : 0
-    if (this.far > 8 && t - this.lastTrack > 150) { ev.track = true; this.lastTrack = t; this.long = this.short.slice(); this.far = 0 }
+    if (this.far > 8 && t - this.lastTrack > 180) { ev.track = true; this.lastTrack = t; this.long = this.short.slice(); this.far = 0 }
+    if (this.out > 2.5 || this.quietFor > 3) this.peakUntil = -1 // 音が引いたら山場は終わり。残り時間で入り直さない
+    // 低音は続いたまま、音だけ一段強くなった。今夜いちばん強い所まで来たら山場、そうでなければ短く持ち上げる
+    if (this.bass && this.hist.length > 60) { const up = this.avg1 - Math.max(quant(this.hist.slice(-28, -8), 0, .5), quant(this.hist.slice(-10, -3), 0, .5)), r = this.rank(this.avg1); this.surge = up > 3 && r > .6 || up > 6 ? this.surge + dt : 0
+      if (this.surge > .5 && t - (this.lastDrop ?? -99) > 90 && t - this.lastBack > 10 && r > .85 && this.hist.length > 180) ev.drop = .7
+      else if (this.surge > .5 && t - Math.max(this.lastSurge, this.lastDrop ?? -99) > 20) { this.lastSurge = t; ev.back = 1 } } else this.surge = 0
     if (ev.drop) { if (t - (this.lastDrop ?? -99) < 45) ev.drop *= .5; else if (ev.drop > .45) this.lastDrop = t } // 山場の連発を防ぐ
-    if (ev.drop > .45) this.peakUntil = t + mix(24, 48, ev.drop)
+    if (ev.drop > .45) { this.peakUntil = t + mix(24, 48, ev.drop); this.quietFor = 0 }
     this.quietFor = this.e < .22 ? this.quietFor + dt : 0
-    const want = !f.signal ? 'idle' : t < this.peakUntil && this.bass ? 'peak' : !this.bass && this.tension > .5 ? 'build' : !this.bass && this.out > 2.5 ? 'break' : this.quietFor > 3 ? 'quiet' : this.strong ? 'drive' : 'groove'
+    const want = !f.signal ? 'idle' : t < this.peakUntil ? 'peak' : !this.bass && this.tension > .5 ? 'build' : !this.bass && this.out > 2.5 ? 'break' : this.quietFor > 3 ? 'quiet' : this.strong ? 'drive' : 'groove'
     if (want !== this.kind && (want === 'peak' || t - this.since > (want === 'idle' ? 1 : want === 'drive' || (want === 'groove' && this.kind === 'drive') ? 12 : 4))) { ev.section = [this.kind, want]; this.kind = want; this.since = t }
     this.flatFor = this.kind === 'groove' || this.kind === 'drive' ? (this.flatFor ?? 0) + dt : 0
     this.mood = [clamp((this.long[2] - this.long[0] + 26) / 24), clamp(this.e)]
@@ -134,15 +144,17 @@ const T = {
 const LOOKS = {
   drift: { name: '漂う', in: ['idle', 'quiet', 'break', 'groove'], beat: 0, f: (L, k, s) => [T.drift.base + T.drift.depth * noise(s.t / T.drift.period, L.all * T.drift.spread), noise(s.t / T.drift.colorPeriod + T.drift.offset, L.all * T.drift.colorSpread), 0] },
   rest: { name: '余白', in: ['quiet', 'break'], beat: 0, f: (L, k, s) => { const p = s.t / T.rest.period % L.N, d = Math.min(Math.abs(p - L.all), L.N - Math.abs(p - L.all)); return [T.rest.base + T.rest.depth * smooth(T.rest.width - d, 0, 1), T.rest.key + T.rest.tint * smooth(T.rest.width - d, 0, 1), 0] } },
-  tide: { name: '満ち引き', in: ['groove', 'break', 'drive'], beat: 0, f: (L, k, s) => { const u = T.tide.swell * s.swell + T.tide.wave * wave(s.t / T.tide.period); return L.strip ? [T.tide.base + T.tide.depth * u, T.tide.key + T.tide.tint * u, 0] : [T.tide.bulb - T.tide.dip * u * (T.tide.even + T.tide.odd * (L.i % 2)), T.tide.bulbKey + T.tide.bulbTint * noise(s.t / T.tide.colorPeriod, L.i), 0] } },
-  pass: { name: '受け渡し', in: ['groove', 'drive'], beat: 1, f: (L, k, s) => { if (L.strip) return [T.pass.ribbon + T.pass.depth * wave(k / T.pass.period), T.pass.key, 0]; const n = Math.max(2, L.n), u = k / T.pass.beats, p = ((Math.floor(u) + smooth(u % 1, T.pass.fade, 1)) % n + n) % n, d = Math.min(Math.abs(p - L.i), n - Math.abs(p - L.i)); return [T.pass.base + T.pass.peak * smooth(1 - d, 0, 1), clamp(T.pass.bulbKey + T.pass.tint * (1 - d)), L.n > 2 && L.i === s.pick % L.n && s.accent ? T.pass.accent : 0] } },
-  swap: { name: '入れ替え', in: ['groove', 'break', 'drive'], beat: 1, f: (L, k, s) => { const u = k / T.swap.beats, side = (Math.floor(u) + smooth(u % 1, T.swap.fade, 1)); const a = .5 - .5 * Math.cos(Math.PI * (side + (L.all % 2))); return [T.swap.base + T.swap.depth * a + T.swap.pulse * hit(k / T.swap.period, T.swap.decay), a, 0] } },
+  tide: { name: '満ち引き', in: ['groove', 'drive'], beat: 0, f: (L, k, s) => { const u = T.tide.swell * s.swell + T.tide.wave * wave(s.t / T.tide.period); return L.strip ? [T.tide.base + T.tide.depth * u, T.tide.key + T.tide.tint * u, 0] : [T.tide.bulb - T.tide.dip * u * (T.tide.even + T.tide.odd * (L.i % 2)), T.tide.bulbKey + T.tide.bulbTint * noise(s.t / T.tide.colorPeriod, L.i), 0] } },
+  pass: { name: '受け渡し', in: ['groove', 'drive'], beat: 1, free: 1, f: (L, k, s) => { if (L.strip) return [T.pass.ribbon + T.pass.depth * wave(k / T.pass.period), T.pass.key, 0]; const n = Math.max(2, L.n), u = k / T.pass.beats, p = ((Math.floor(u) + smooth(u % 1, T.pass.fade, 1)) % n + n) % n, d = Math.min(Math.abs(p - L.i), n - Math.abs(p - L.i)); return [T.pass.base + T.pass.peak * smooth(1 - d, 0, 1), clamp(T.pass.bulbKey + T.pass.tint * (1 - d)), L.n > 2 && L.i === s.pick % L.n && s.accent ? T.pass.accent : 0] } },
+  swap: { name: '入れ替え', in: ['groove', 'drive'], beat: 1, free: 1, f: (L, k, s) => { const u = k / T.swap.beats, side = (Math.floor(u) + smooth(u % 1, T.swap.fade, 1)); const a = .5 - .5 * Math.cos(Math.PI * (side + (L.all % 2))); return [T.swap.base + T.swap.depth * a + T.swap.pulse * hit(k / T.swap.period, T.swap.decay), a, 0] } },
   heart: { name: '鼓動', in: ['drive', 'groove', 'peak'], beat: 1, f: (L, k, s) => L.strip || (L.none && L.i === 0) ? [T.heart.base + T.heart.depth * hit(k, T.heart.decay), T.heart.key, 0] : [T.heart.bulb + T.heart.wave * wave(k / T.heart.period + L.i / L.n), T.heart.bulbKey, L.i === s.pick % L.n && s.accent ? T.heart.accent : 0] },
   call: { name: '掛け合い', in: ['drive', 'peak'], beat: 1, f: (L, k, s) => { const u = (k / T.call.beats) % 1, on = L.strip || (L.none && L.i % 2 === 0) ? u < .5 : u >= .5, v = on ? hit(k, T.call.decay) : 0; return [T.call.base + T.call.depth * v + (on ? T.call.answer : 0), L.strip ? T.call.key : T.call.bulbKey, 0] } },
   full: { name: '全景', in: ['peak'], beat: 1, f: (L, k, s) => { const h = hit(k, T.full.decay), a = Math.floor(k / T.full.beats) % Math.max(1, L.n); return [T.full.base + T.full.depth * h, L.strip ? T.full.key : T.full.bulbKey, !L.strip && L.n > 1 && L.i === a ? T.full.accent : 0] } },
   rise: { name: 'せり上がり', in: ['build'], beat: 0, f: (L, k, s) => [T.rise.base + T.rise.slope * s.tension + T.rise.depth * noise(s.t / T.rise.period, L.all * T.rise.spread), mix(T.rise.key, T.rise.tint, s.tension), 0] },
 }
-const LEVEL = { idle: .07, quiet: .11, break: .17, build: .26, groove: .38, drive: .56, peak: 1 }
+const LEVEL = { idle: .07, quiet: .11, break: .17, build: .26, peak: 1 }, HEAT = [.24, .66] // 流れ・力強く: 今夜の中での強さに比例
+// 光り方ごとの平均の明るさの差をならす。試し画面では使わない
+const EVEN = { drift: .76, rest: 1, tide: .95, pass: 1.17, swap: .9, heart: 1.05, call: 1.1, full: 1, rise: 1 }
 
 class Conductor {
   constructor(lamps, seed = 7, noiseFloor = null) {
@@ -150,14 +162,14 @@ class Conductor {
     const order = lamps.slice().sort((a, b) => a.x - b.x)
     this.lamps = lamps.map(l => ({ ...l, none: !S.length, i: (l.strip ? S : B).indexOf(l), n: (l.strip ? S : B).length, all: order.indexOf(l), N: lamps.length }))
     this.sec = new Section(noiseFloor); this.clock = new BeatClock(); this.off = 0; this.prevOff = 0; this.lastAt = null; this.waveAt = null; this.lift = 0; this.lastBar = null; this.seed = seed; this.t = 0; this.free = 0; this.w = 0; this.swell = 0; this.pal = PALETTES[11]; this.palFrom = this.pal; this.palT = 1; this.palDur = 1; this.palHist = ['candle']; this.palAt = 0
-    this.look = 'drift'; this.prev = 'drift'; this.lookAt = 0; this.x = 1; this.xDur = 2; this.lookHist = []; this.dwell = 30; this.level = .05; this.fatigue = 0; this.out = lamps.map(() => [0, 0, 0]); this.pick = 0; this.accent = false; this.keep = false; this.bias = 1; this.manualUntil = -1; this.lastBeat = 0; this.bloom = 0; this.log = [] }
+    this.look = 'drift'; this.prev = 'drift'; this.lookAt = 0; this.x = 1; this.xDur = 2; this.lookHist = []; this.dwell = 30; this.level = .05; this.out = lamps.map(() => [0, 0, 0]); this.pick = 0; this.accent = false; this.keep = false; this.bias = 1; this.manualUntil = -1; this.lastBeat = 0; this.bloom = 0; this.rest = 0; this.dropAt = -9; this.anim = 0; this.started = false; this.log = []; for (let i = 0; i < 3; i++) this.rnd() } // 種は 1〜2147483646。演奏ごとに変える
   rnd() { this.seed = (this.seed * 16807) % 2147483647; return this.seed / 2147483647 }
   choosePalette(dur, why) {
     const m = this.sec.mood || [.5, .3]
-    const cand = PALETTES.filter(p => !this.palHist.slice(-5).includes(p.id)).map(p => [Math.hypot(p.mood[0] - m[0], p.mood[1] - m[1]) + .5 * this.rnd() + (Math.abs(((p.c[0][0] - this.pal.c[0][0] + 540) % 360) - 180) < 40 ? .4 : 0), p]).sort((a, b) => a[0] - b[0])
+    const cand = PALETTES.filter(p => !this.palHist.slice(-7).includes(p.id)).map(p => [(why === 'start' ? 0 : Math.hypot(p.mood[0] - m[0], p.mood[1] - m[1])) + .5 * this.rnd() + (Math.abs(((p.c[0][0] - this.pal.c[0][0] + 540) % 360) - 180) < 40 ? .4 : 0), p]).sort((a, b) => a[0] - b[0])
     this.palFrom = this.pal; this.pal = cand[0][1]; this.palT = 0; this.palDur = dur; this.palHist.push(this.pal.id); this.palAt = this.t; this.log.push([this.t, 'palette', this.pal.name, why]) }
   chooseLook(kind, dur, why) {
-    const cand = Object.entries(LOOKS).filter(([id, l]) => l.in.includes(kind) && (this.w > .35 || !l.beat || kind === 'peak')).map(([id]) => { const r = this.lookHist.slice(-4).lastIndexOf(id); return [(id === this.look ? 3 : 0) + (r < 0 ? 0 : .5 + r * .4) + this.rnd() + (kind === 'peak' && id !== 'full' ? .8 : 0), id] }).sort((a, b) => a[0] - b[0])
+    const cand = Object.entries(LOOKS).filter(([id, l]) => l.in.includes(kind) && (this.w > .35 || !l.beat || l.free || kind === 'peak')).map(([id]) => { const r = this.lookHist.slice(-4).lastIndexOf(id); return [(id === this.look ? 3 : 0) + (r < 0 ? 0 : .5 + r * .4) + this.rnd() + (kind === 'peak' && id !== 'full' ? .8 : 0), id] }).sort((a, b) => a[0] - b[0])
     const id = cand[0][1]; this.lookAt = this.t; this.dwell = mix(28, 64, this.rnd()); if (id === this.look) return
     this.enter(id, dur); this.lookHist.push(id); this.log.push([this.t, 'look', LOOKS[id].name, why]) }
   enter(id, dur) { this.snap = this.x < 1 ? this.val : null; this.prev = this.look; this.prevOff = this.off; this.look = id; this.off = this.clock.origin(this.grid); this.x = 0; this.xDur = dur }
@@ -171,31 +183,32 @@ class Conductor {
     this.t += dt; const g = this.grid = f.grid, K = this.clock.step(g, at), ev = this.sec.step(f, dt), kind = this.sec.kind
     // 拍を信じる度合い。上げるのは遅く、下げるのは速い。
     const trust = smooth(g ? g.confidence : 0, .72, .9); this.w = ema(this.w, trust, dt, trust > this.w ? 1.6 : .5)
-    this.free += dt / 2.6; const k = K + this.off, kp = K + this.prevOff
+    const still = kind === 'idle' || kind === 'quiet' || kind === 'break'; this.rest = this.fixed === undefined ? ema(this.rest, still ? 1 : 0, dt, still ? 2.5 : .8) : 0
+    const pace = 1 - .6 * this.rest; this.anim += dt * pace; this.free += dt * pace / 2.6; const k = K + this.off, kp = K + this.prevOff
     const s0 = clamp((this.sec.low - (this.sec.lowHi - 16)) / 16); this.swell = ema(this.swell, s0, dt, s0 > this.swell ? .8 : 2)
     const bar = this.clock.bar(g), boundary = this.w > .4 && bar !== null ? this.lastBar !== null && bar < this.lastBar - 2 : true; this.lastBar = bar
     const auto = !this.keep && this.t > this.manualUntil // 続ける・手で出す間は振り付けと配色を替えない。明るさの流れは続く
     if (ev.back) this.lift = 1
     if (!auto) { if (ev.drop > .45) this.bloom = ev.drop }
-    else if (ev.drop > .45) { this.chooseLook('peak', .14, 'drop'); this.bloom = ev.drop; if (this.t - this.palAt > 150) this.choosePalette(.25, 'drop') }
+    else if (ev.drop > .45) { this.chooseLook('peak', .14, 'drop'); this.bloom = ev.drop; this.dropAt = this.t; if (this.t - this.palAt > 180) this.choosePalette(.25, 'drop') }
     else if (ev.section && !LOOKS[this.look].in.includes(kind)) this.chooseLook(kind, kind === 'groove' || kind === 'drive' ? 1.2 : 3, kind)
     else if (this.t - this.lookAt > this.dwell && boundary) { this.chooseLook(kind, 2, 'time'); this.pick = Math.floor(this.rnd() * 99); this.accent = kind !== 'quiet' && this.rnd() < .45 }
-    if (!auto) {} else if (ev.track) this.choosePalette(14, 'track'); else if (this.t - this.palAt > 330 && kind !== 'peak') this.choosePalette(40, 'time')
-    // 疲れ: 強い時間が続くほど天井を下げる
-    this.fatigue = ema(this.fatigue, kind === 'peak' || kind === 'drive' ? 1 : 0, dt, kind === 'peak' || kind === 'drive' ? 150 : 70)
-    // 平坦な曲が続いたら、時間で波を作る: 210秒ごとに、上げる32秒、引く16秒
+    if (!auto) {} else if (!this.started && this.sec.idle === false) { this.started = true; this.choosePalette(3, 'start') } else if (ev.track && this.t - this.palAt > 90) this.choosePalette(14, 'track'); else if (this.t - this.palAt > 240 && kind !== 'peak' && (ev.section || this.lookAt === this.t)) this.choosePalette(8, 'time') // 曲の流れか光り方が替わる所で、色も替える
+    // 平坦な曲が続いたら、時間で波を作る: 210秒ごとに、少し上げる32秒、少し引く16秒
     if (this.sec.flatFor < .1) this.waveAt = null
     if (this.waveAt === null && this.sec.flatFor > 210 && boundary) { this.waveAt = this.t; if (auto) this.chooseLook(kind, 2, 'wave') }
-    let swell2 = 1; if (this.waveAt !== null) { const u = this.t - this.waveAt; swell2 = u < 32 ? 1.5 : u < 48 ? .65 : 1; if (u > 48 + 162 && boundary) { this.waveAt = this.t; if (auto) this.chooseLook(kind, 2, 'wave') } }
+    let swell2 = 1; if (this.waveAt !== null) { const u = this.t - this.waveAt; swell2 = u < 32 ? 1.25 : u < 48 ? .75 : 1; if (u > 48 + 162 && boundary) { this.waveAt = this.t; if (auto) this.chooseLook(kind, 2, 'wave') } }
     this.lift = ema(this.lift, 0, dt, 8); this.bloom = ema(this.bloom, 0, dt, 5)
-    let target = LEVEL[kind] * mix(.85, 1.1, this.sec.e) * (1 - .32 * this.fatigue * (kind === 'peak' ? .5 : 1)); if (kind === 'peak') target *= mix(.62, 1, smooth(this.bloom, 0, .5)); if (kind === 'drive') target = Math.max(target, 1.3 * LEVEL.groove * mix(.85, 1.1, this.sec.e)); target = Math.min(1, target * this.bias * swell2 * (1 + .35 * this.lift))
+    let target = LEVEL[kind] ? LEVEL[kind] * mix(.85, 1.1, this.sec.e) : mix(...HEAT, this.sec.heat); if (kind === 'peak') target *= mix(.68, 1, smooth(this.bloom, 0, .5)); target = Math.min(1, target * this.bias * swell2 * (1 + .35 * this.lift))
     this.level = ema(this.level, target, dt, ev.drop > .45 || (kind === 'peak' && target > this.level) ? .09 : target > this.level ? 1.4 : 2.2)
     if (this.fixed !== undefined) this.level = this.fixed
     this.x = clamp(this.x + dt / this.xDur); this.palT = clamp(this.palT + dt / this.palDur)
-    const st = { t: this.t, swell: this.swell, tension: this.sec.tension, pick: this.pick, accent: this.accent }, X = smooth(this.x, 0, 1), PT = smooth(this.palT, 0, 1)
+    const open = 1 - smooth(this.t - this.dropAt, .7, 1.5) // 山場の入りは、開いたまま約1秒保ってから拍を刻む。続けて刻むと点滅の上限に当たって止まる
+    const st = { t: this.anim, swell: this.swell, tension: this.sec.tension, pick: this.pick, accent: this.accent }, X = smooth(this.x, 0, 1), PT = smooth(this.palT, 0, 1)
     const cols = [0, 1, 2].map(i => { const a = tint(this.palFrom.c[i]), b = tint(this.pal.c[i]); return a.map((v, j) => mix(v, b[j], PT)) })
     const val = []; this.frame = this.lamps.map((L, i) => {
-      const at = (id, k) => { const lk = LOOKS[id], b = lk.f(L, lk.beat ? k : this.free, st); if (!lk.beat || this.w > .995) return b; const q = lk.f(L, this.free, st); return b.map((v, j) => mix(j ? q[j] : .5 + (q[j] - .5) * .55, v, this.w)) }
+      const at = (id, k) => { const lk = LOOKS[id]; let b = lk.f(L, lk.beat ? k : this.free, st); if (lk.beat && this.w <= .995) { const q = lk.f(L, this.free, st); b = b.map((v, j) => mix(j ? q[j] : .5 + (q[j] - .5) * .55, v, this.w)) }
+        if (this.fixed === undefined) b[0] = mix(mix(b[0] * EVEN[id], .5, .35 * this.rest), .9, id === this.look ? open : 0); return b } // 休みの間は動きをゆっくり、浅くする
       const a = this.snap ? this.snap[i] : at(this.prev, kp), b = at(this.look, k), v = val[i] = a.map((x, j) => mix(x, b[j], X)), c = cols[0].map((x, j) => mix(mix(x, cols[1][j], v[1]), cols[2][j], v[2]))
       const y = clamp(this.level * v[0]), warm = smooth(.05 - y, 0, .05) * .5, w0 = tint([60, .12])
       const lin = c.map((x, j) => mix(x, w0[j], warm) * y), o = this.out[i]
@@ -215,6 +228,6 @@ class Flash { constructor() { this.lo = this.hi = 0; this.dir = 0; this.edge = f
     else { this.lo = Math.min(this.lo, v); this.hi = Math.max(this.hi, v) } return this.done.length } }
 // 旧い評価用の入力(連続した拍番号)を契約の形に直す
 function heard(f) { const g = f.grid; return { at_ms: f.t * 1000, low: f.low, mid: f.mid, high: f.high, loud: f.loud, signal: f.signal, grid: g && g.conf > 0 && g.bpm > 0 ? { period_ms: 60000 / g.bpm, anchor_ms: f.t * 1000 - (g.beat - Math.floor(g.beat)) * 60000 / g.bpm, downbeat: g.bar == null ? null : ((Math.floor(g.beat) % 4) + 4) % 4, confidence: g.conf } : null } }
-root.Huebeat = { heard, BeatClock, Conductor, Section, Flash, T, LOOKS, PALETTES, LEVEL, tint, clamp, mix, smooth }
+root.Huebeat = { heard, BeatClock, Conductor, Section, Flash, T, LOOKS, PALETTES, LEVEL, HEAT, EVEN, tint, clamp, mix, smooth }
 if (typeof module !== 'undefined') module.exports = root.Huebeat
 })(typeof globalThis !== 'undefined' ? globalThis : this)
