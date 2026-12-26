@@ -1,6 +1,7 @@
 import type { Lamp, RGB } from '../../ipc/types'
 export type Place = { x: number; strip: boolean }
-export type Sample = { at_ms: number; rgb: RGB[]; flow: string }
+export type Forecast = { at_ms: number; frames: RGB[][] }
+export type Sample = { at_ms: number; end_ms: number; rgb: RGB[]; flow: string }
 export function layout(lamps: Lamp[]): Place[] {
   return lamps.map((l, i) => {
     const strip = !!l.archetype?.includes('lightstrip')
@@ -118,15 +119,25 @@ function surface(cv: HTMLCanvasElement) {
     cv.height = h * d
   }
   const g = cv.getContext('2d')!
-  g.setTransform(d, 0, 0, d, 0, 0)
+  g.setTransform(cv.width / w, 0, 0, cv.height / h, 0, 0)
   g.fillStyle = '#000'
   g.fillRect(0, 0, w, h)
   return { w, h, g }
 }
-export function drawScore(cv: HTMLCanvasElement, L: Place[], hist: Sample[], at: number) {
+export function drawScore(
+  cv: HTMLCanvasElement,
+  L: Place[],
+  hist: Sample[],
+  at: number,
+  ahead: Forecast | null,
+  label: string,
+) {
   const { w, h, g } = surface(cv)
   const now = Math.round(w * 0.76),
+    // Keep context on the left even during an outage longer than the score.
+    elapsed = hist.length ? Math.max(0, at - hist[hist.length - 1].end_ms) : 0,
     pps = w / 40000,
+    past = now / Math.max(30400, elapsed + 20000),
     top = 24
   const ord = L.map((l, i) => ({ l, i })).sort((a, b) => +b.l.strip - +a.l.strip || a.l.x - b.l.x)
   const weight = (l: Place) => (l.strip && L.length < 6 ? 1.7 : 1)
@@ -136,13 +147,21 @@ export function drawScore(cv: HTMLCanvasElement, L: Place[], hist: Sample[], at:
     const hh = u * weight(l)
     for (let k = hist.length - 1; k >= 0; k--) {
       const q = hist[k],
-        x0 = now - (at - q.at_ms) * pps,
-        x1 = now - (at - Math.min(at, hist[k + 1]?.at_ms ?? at, q.at_ms + 80)) * pps
+        x0 = now - (at - q.at_ms) * past,
+        x1 = now - (at - Math.min(at, q.end_ms)) * past
       if (x1 < 0) break
       if (!q.rgb[i] || q.at_ms > at) continue
       g.fillStyle = css(q.rgb[i])
-      g.fillRect(x0, y, x1 - x0 + 0.7, hh)
+      g.fillRect(x0, y, x1 - x0 + (q.end_ms === hist[k + 1]?.at_ms ? 0.7 : 0), hh)
     }
+    ahead?.frames.forEach((frame, k) => {
+      const x = now + (ahead.at_ms + 80 * k - at) * pps
+      const left = Math.max(now, x)
+      if (x < w && x + 80 * pps > left && frame[i]) {
+        g.fillStyle = css(frame[i], 0.3)
+        g.fillRect(left, y, x + 80 * pps - left + 0.7, hh)
+      }
+    })
     y += hh + 2
   }
   g.font = "400 14px 'LINE Seed JP'"
@@ -151,7 +170,7 @@ export function drawScore(cv: HTMLCanvasElement, L: Place[], hist: Sample[], at:
   for (let i = hist.length - 1; i >= 0; i--) {
     const q = hist[i]
     if (q.flow === hist[i - 1]?.flow) continue
-    const lx = now - (at - q.at_ms) * pps,
+    const lx = now - (at - q.at_ms) * past,
       x = Math.max(8, lx + 8),
       tx = q.flow === '待つ' ? '音を待っています' : q.flow
     if (x + g.measureText(tx).width + 10 < last) {
@@ -167,6 +186,8 @@ export function drawScore(cv: HTMLCanvasElement, L: Place[], hist: Sample[], at:
   }
   g.fillStyle = '#dad9d2'
   g.fillRect(now - 1, 0, 3, h)
+  g.fillStyle = '#bdbdb9'
+  g.fillText(label, now + 12, 12)
 }
 export function drawNight(
   cv: HTMLCanvasElement,
@@ -178,12 +199,18 @@ export function drawNight(
   const { w, h, g } = surface(cv)
   const t = (at - start) / 1000,
     span = Math.max(3600, t * 1.02),
-    st = (20 / span) * w,
+    pps = w / (span * 1000),
     bh = (h - 20) / L.length
-  night.forEach((q) =>
+  night.forEach((q, k) =>
     q.rgb.forEach((c, i) => {
       g.fillStyle = css(c)
-      g.fillRect(Math.floor((q.at_ms - start) / 20000) * st, i * bh, st + 0.6, bh + 0.5)
+      const overlap = q.end_ms === night[k + 1]?.at_ms ? 0.6 : 0
+      g.fillRect(
+        (q.at_ms - start) * pps,
+        i * bh,
+        (Math.min(q.end_ms, at) - q.at_ms) * pps + overlap,
+        bh + 0.5,
+      )
     }),
   )
   const x = (t / span) * w

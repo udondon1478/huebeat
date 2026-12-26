@@ -14,6 +14,7 @@ use tokio::time;
 #[cfg(feature = "isolated-desktop")]
 pub mod fixture;
 pub mod desk;
+mod forecast;
 mod lifecycle;
 mod resume;
 mod run;

@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import type { AppView, PlayView } from '../Stage'
 import type { Lamp } from '../../ipc/types'
-import { drawRoom, drawNight, drawScore, layout, type Sample } from './draw'
+import { drawRoom, drawNight, drawScore, layout, type Forecast, type Sample } from './draw'
 import { drawPads, ids, LOOKS, PALETTES, swatch } from './pads'
 import './play.css'
 
@@ -22,35 +22,76 @@ type Action =
 const control = (action: Action) => invoke<void>('play_control', { action })
 const on = (active: boolean) => (active ? ' on' : '')
 
-function History({ night, p, lamps }: { night: boolean; p: PlayView; lamps: Lamp[] }) {
+type Timeline = { now: number; start: number; rows: Sample[]; ahead: Forecast | null }
+function History({
+  night,
+  p,
+  lamps,
+  black,
+}: {
+  night: boolean
+  p: PlayView
+  lamps: Lamp[]
+  black: boolean
+}) {
   const ref = useRef<HTMLCanvasElement>(null)
-  const at = useRef(p.at_ms)
-  at.current = p.at_ms
-  useEffect(() => {
+  const label = !p.streaming ? '届いていません' : black ? '消灯中' : 'このまま続くと'
+  useLayoutEffect(() => {
+    const cv = ref.current!
+    const L = layout(lamps)
+    cv.width = 0
     let closed = false,
-      timer = 0
-    async function paint() {
-      try {
-        const [start, rows] = await invoke<[number, Sample[]]>('play_archive', { night })
-        if (!closed && ref.current) {
-          const L = layout(lamps)
-          if (night) drawNight(ref.current, L, rows, start, at.current)
-          else drawScore(ref.current, L, rows, at.current)
-        }
-      } catch {
-        if (!closed && ref.current) ref.current.width = 0
+      timer = 0,
+      paintTimer = 0
+    let last: Timeline | undefined,
+      received = 0
+    function paint() {
+      if (closed || !cv.clientWidth || !cv.clientHeight) return
+      if (!last) {
+        cv.width = 0
+        return
       }
-      if (!closed) timer = window.setTimeout(paint, night ? 1000 : 120)
+      const at = last.now + performance.now() - received
+      if (night) drawNight(cv, L, last.rows, last.start, at)
+      else {
+        const a = last.ahead
+        const fresh = p.streaming && !black && a && at - a.at_ms <= 600 ? a : null
+        drawScore(cv, L, last.rows, at, fresh, label)
+      }
     }
-    void paint()
+    async function fetchHistory() {
+      const sent = performance.now()
+      try {
+        const data = await invoke<Timeline>('play_archive', { night })
+        if (closed) return
+        received = performance.now()
+        if (received - sent > 250) data.ahead = null
+        last = data
+        paint()
+      } catch {
+        if (last) last.ahead = null
+        paint()
+      }
+      if (!closed) timer = window.setTimeout(fetchHistory, night ? 1000 : 120)
+    }
+    // Redraw at the new CSS dimensions before the next poll. Otherwise the
+    // previous wide bitmap (including its time labels) is stretched to fit.
+    const resize = new ResizeObserver(paint)
+    resize.observe(cv)
+    if (!night)
+      paintTimer = window.setInterval(() => {
+        if (performance.now() - received > 200) paint()
+      }, 100)
+    void fetchHistory()
     return () => {
       closed = true
+      resize.disconnect()
       clearTimeout(timer)
+      clearInterval(paintTimer)
     }
-  }, [night, p.started_ms, JSON.stringify(lamps)])
-  return <canvas ref={ref} role="img" aria-label={night ? '今夜の光' : '灯ごとの、これまでの光'} />
+  }, [night, p.started_ms, p.streaming, black, label, JSON.stringify(lamps)])
+  return <canvas ref={ref} role="img" aria-label={night ? '今夜の光' : '灯ごとの光　' + label} />
 }
-
 function Strobe({ p }: { p: PlayView }) {
   const timer = useRef(0)
   function release() {
@@ -250,8 +291,12 @@ export function Play({
       <div className="beat">
         <Beat p={p} low={s.low} ahead={s.ahead_ms} />
       </div>
-      <div className="score">{live && <History p={p} lamps={s.lamps} night={false} />}</div>
-      <div className="night">{live && <History p={p} lamps={s.lamps} night />}</div>
+      <div className="score">
+        <History black={black} p={p} lamps={s.lamps} night={false} />
+      </div>
+      <div className="night">
+        <History black={black} p={p} lamps={s.lamps} night />
+      </div>
       <div className="keys">
         <button className={'k' + on(p.keep)} onClick={() => control('keep')}>
           <b>続ける</b>

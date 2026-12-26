@@ -51,12 +51,19 @@ impl Desk {
             self.cooldown = now + 10000;
         }
     }
-    pub fn tick(&mut self, now: u64, show: &mut conductor::Conductor, allowed: bool) -> bool {
-        for action in self.pending.drain(..) {
+    pub fn tick(
+        &mut self,
+        now: u64,
+        show: &mut conductor::Conductor,
+        allowed: bool,
+    ) -> (bool, Vec<Hand>) {
+        let mut actions = std::mem::take(&mut self.pending);
+        for &action in &actions {
             show.hand(action)
         }
         if self.until != 0 && now >= self.until {
             show.hand(Hand::Auto);
+            actions.push(Hand::Auto);
             self.strength = 1.;
             self.panel = false;
             self.until = 0;
@@ -67,7 +74,7 @@ impl Desk {
         {
             self.release(now)
         }
-        self.pressed.is_some()
+        (self.pressed.is_some(), actions)
     }
     fn apply(
         &mut self,
@@ -156,32 +163,48 @@ pub fn play_control(stage: tauri::State<'_, Arc<Stage>>, action: Control) -> Res
 #[derive(Default)]
 pub struct Archive {
     pub start: u64,
+    pub forecast: Arc<forecast::Mailbox>,
+    pub since: u64,
+    segment: u64,
     score: VecDeque<SentLight>,
     night: VecDeque<SentLight>,
     count: u64,
 }
 impl Archive {
-    pub fn record(&mut self, at: u64, rgb: &[[f64; 3]], flow: &'static str) {
+    pub fn record(&mut self, at: u64, segment: u64, rgb: &[[f64; 3]], flow: &'static str) {
         let bucket = (at - self.start) / 20000;
+        let split = segment != self.segment;
+        self.segment = segment;
+        // End a band at its last observed frame, never at the next reconnect.
+        if !split {
+            for q in [self.score.back_mut(), self.night.back_mut()]
+                .into_iter()
+                .flatten()
+            {
+                q.end_ms = at;
+            }
+        }
         let sample = || SentLight {
             at_ms: at,
+            end_ms: at + 20,
             rgb: rgb.to_vec(),
             flow,
         };
         if self
             .score
             .back()
-            .is_none_or(|q| at - q.at_ms >= 40 || flow != q.flow)
+            .is_none_or(|q| split || at - q.at_ms >= 40 || flow != q.flow)
         {
             self.score.push_back(sample());
             if self.score.len() > 800 {
                 self.score.pop_front();
             }
         }
+        self.score.back_mut().unwrap().end_ms = at + 20;
         if self
             .night
             .back()
-            .is_none_or(|q| (q.at_ms - self.start) / 20000 != bucket)
+            .is_none_or(|q| split || (q.at_ms - self.start) / 20000 != bucket)
         {
             self.night.push_back(sample());
             if self.night.len() > 720 {
@@ -189,6 +212,7 @@ impl Archive {
             }
             self.count = 1;
         } else {
+            self.night.back_mut().unwrap().end_ms = at + 20;
             self.count += 1;
             for (mean, value) in self
                 .night
@@ -204,27 +228,56 @@ impl Archive {
         }
     }
 }
+#[derive(Serialize)]
+pub struct Timeline {
+    start: u64,
+    now: u64,
+    rows: VecDeque<SentLight>,
+    ahead: Option<forecast::Forecast>,
+}
 #[tauri::command]
 pub async fn play_archive(
     stage: tauri::State<'_, Arc<Stage>>,
     night: bool,
-) -> Result<(u64, VecDeque<SentLight>), ()> {
-    let a = stage.archive.lock().unwrap();
-    Ok((
-        a.start,
-        if night {
-            a.night.clone()
-        } else {
-            a.score.clone()
-        },
-    ))
+) -> Result<Timeline, ()> {
+    let live = {
+        let s = stage.inner.lock().map_err(|_| ())?;
+        !night && !s.prefs.blackout && s.view.play.as_ref().is_some_and(|p| p.streaming)
+    };
+    let a = stage.archive.lock().map_err(|_| ())?;
+    let (start, since, mail) = (a.start, a.since, a.forecast.clone());
+    let rows = if night {
+        a.night.clone()
+    } else {
+        a.score.clone()
+    };
+    drop(a);
+    let now = stage.clock.now_ms();
+    let ahead = if live { mail.request(now, since) } else { None };
+    Ok(Timeline {
+        start,
+        now,
+        rows,
+        ahead,
+    })
+}
+
+#[test]
+fn interrupted_bucket_does_not_paint_across_outage() {
+    let mut a = Archive::default();
+    for at in [0, 20, 40, 60, 5000, 5020] {
+        a.record(at, if at < 5000 { 0 } else { 1 }, &[[1.; 3]], "");
+    }
+    assert_eq!(a.night.len(), 2);
+    assert_eq!((a.night[0].end_ms, a.night[1].at_ms), (80, 5000));
+    assert_eq!((a.score[1].end_ms, a.score[2].at_ms), (80, 5000));
 }
 
 #[test]
 fn bounded_history_and_deadlines() {
     let mut a = Archive::default();
     for i in 0..360000 {
-        a.record(i * 20, &[[0.1; 3]; 4], "");
+        a.record(i * 20, 0, &[[0.1; 3]; 4], "");
     }
     assert_eq!((a.score.len(), a.night.len()), (800, 360));
     assert_eq!(a.night[359].rgb, [[0.1; 3]; 4]);
@@ -235,11 +288,11 @@ fn bounded_history_and_deadlines() {
     d.apply(Control::Panel, 1, false, false, false).unwrap();
     d.apply(Control::Strobe(true), 2, false, true, false)
         .unwrap();
-    assert!(d.tick(3, &mut c, true));
-    assert!(!d.tick(252, &mut c, true));
+    assert!(d.tick(3, &mut c, true).0);
+    assert!(!d.tick(252, &mut c, true).0);
     d.apply(Control::Sustain, 11000, false, true, false)
         .unwrap();
-    assert!(!d.tick(11000, &mut c, true));
+    assert!(!d.tick(11000, &mut c, true).0);
     assert!(d.apply(Control::Look(3), 11000, true, true, false).is_err());
     d.apply(Control::Adjust(-5), 11000, true, true, false)
         .unwrap();

@@ -94,7 +94,14 @@ impl Stage {
         let noise = self.inner.lock().unwrap().prefs.noise_floor_db;
         let mut conductor = Conductor::new(&places, seed, noise);
         self.inner.lock().unwrap().desk = Default::default();
-        *self.archive.lock().unwrap() = Default::default();
+        let mail = {
+            let mut archive = self.archive.lock().unwrap();
+            *archive = Default::default();
+            archive.forecast.clone()
+        };
+        let mut mirror = forecast::Mirror::start(places, seed, noise, self.clock.clone(), mail);
+        let mut segment = 0;
+        let mut since = 0;
         let mut preview = conductor.clone();
         let mut guard = Guard::new(lamps.len());
         let sound = sound::start(self, input);
@@ -105,7 +112,7 @@ impl Stage {
         let start = self.clock.now_ms();
         let mut last_flush = start;
         let mut pending =
-            std::collections::VecDeque::<(u64, guard::Light, &'static str)>::with_capacity(8);
+            std::collections::VecDeque::<(u64, u64, guard::Light, &'static str)>::with_capacity(8);
         let mut playing_since = None;
         loop {
             if !c.is_cancelled() {
@@ -115,13 +122,13 @@ impl Stage {
             }
             let now = self.clock.now_ms();
             due = now + 20;
-            let (p, op, brightness, panel, strength, allowed, strobe, cooldown) = {
+            let (p, op, brightness, panel, strength, allowed, strobe, cooldown, actions) = {
                 let mut s = self.inner.lock().unwrap();
                 s.frame = Cancellation::default();
                 let allowed = s.view.setup.strobe_allowed && s.prefs.confirmed && !s.prefs.low;
                 let enabled = allowed && !s.prefs.blackout && !c.is_cancelled();
                 conductor.set_low_stimulation(s.prefs.low);
-                let strobe = s.desk.tick(now, &mut conductor, enabled);
+                let (strobe, actions) = s.desk.tick(now, &mut conductor, enabled);
                 (
                     s.prefs.clone(),
                     self.op(&s.frame, 250),
@@ -131,6 +138,7 @@ impl Stage {
                     allowed,
                     strobe,
                     s.desk.cooldown.saturating_sub(now),
+                    actions,
                 )
             };
             let stopping = c.is_cancelled();
@@ -165,6 +173,24 @@ impl Stage {
             show.set_low_stimulation(p.low);
             let light = show.step(&h, now + p.ahead_ms);
             let v = show.view();
+            if p.confirmed {
+                if black || !actions.is_empty() {
+                    since = now + 1;
+                }
+                if black {
+                    segment = now + 1;
+                }
+                mirror.submit(forecast::Step {
+                    heard: h,
+                    output: now + p.ahead_ms,
+                    at: now,
+                    low: p.low,
+                    actions,
+                    master: policy.master,
+                    cap: policy.cap,
+                    black,
+                });
+            }
             let ticket = guard.shape(now, light, &policy);
             let held = ticket.held;
             let flashing = ticket.strobe;
@@ -233,17 +259,18 @@ impl Stage {
                     // if the reader is suspended while cloning a snapshot.
                     if let Ok(mut archive) = self.archive.try_lock() {
                         archive.start = origin;
-                        for (at, rgb, kind) in pending.drain(..) {
-                            archive.record(at, &rgb, kind);
+                        archive.since = since;
+                        for (at, part, rgb, kind) in pending.drain(..) {
+                            archive.record(at, part, &rgb, kind);
                         }
                         if !black {
-                            archive.record(done, &sent, flow(v.kind));
+                            archive.record(done, segment, &sent, flow(v.kind));
                         }
                     } else if !black {
                         if pending.len() == 8 {
                             pending.pop_front();
                         }
-                        pending.push_back((done, sent.clone(), flow(v.kind)));
+                        pending.push_back((done, segment, sent.clone(), flow(v.kind)));
                     }
                 }
                 resumed = false;
@@ -294,6 +321,8 @@ impl Stage {
                 if !self.recover(sink, target, c).await {
                     break;
                 }
+                segment = self.clock.now_ms();
+                since = segment;
                 resumed = true;
                 due = self.clock.now_ms();
                 reconnected = Some(due);

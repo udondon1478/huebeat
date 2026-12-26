@@ -58,6 +58,7 @@ pub enum BridgeProblem {
 }
 #[derive(Clone, Serialize)]
 pub struct SentLight {
+    pub end_ms: u64,
     pub flow: &'static str,
     pub at_ms: u64,
     pub rgb: Vec<[f64; 3]>,
