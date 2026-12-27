@@ -153,6 +153,8 @@ struct Pose {
     pick: f64,
     accent: bool,
     level: f64,
+    tier: f64,
+    firm: f64,
     dim: f64,
     rest: f64,
     fine: f64,
@@ -396,8 +398,8 @@ pub struct Conductor {
     t: f64,
 
     wave_at: Option<f64>,
-    lift: f64,
-    bloom: f64,
+    tier: f64,
+    settled: f64,
     rest: f64,
     anim: f64,
     drop_at: f64,
@@ -432,6 +434,8 @@ pub struct Conductor {
 #[derive(Clone, Default)]
 struct Aim {
     level: f64,
+    tier: f64,
+    firm: f64,
     rest: f64,
     fine: f64,
     tension: f64,
@@ -544,8 +548,8 @@ impl Conductor {
             t: 0.,
 
             wave_at: None,
-            lift: 0.,
-            bloom: 0.,
+            tier: 0.,
+            settled: -99.,
             rest: 0.,
             anim: 0.,
             drop_at: -9.,
@@ -619,13 +623,29 @@ impl Conductor {
         self.palette(best.1, dur)
     }
     fn choose(&mut self, kind: Kind, dur: f64) {
+        let calm_peak = self.low_stimulation && kind == Peak;
+        self.choose_from(kind == Peak, dur, |id| {
+            id.fits(kind) || calm_peak && id == Tide
+        });
+    }
+    /// Looks that suit both outcomes, so the verdict does not have to change the look.
+    fn choose_strike(&mut self) {
+        let calm = self.low_stimulation;
+        self.choose_from(false, 0.14, |id| {
+            if calm {
+                id == Tide
+            } else {
+                id.fits(Peak) && id.fits(Drive)
+            }
+        });
+    }
+    fn choose_from(&mut self, peak: bool, dur: f64, fits: impl Fn(LookId) -> bool) {
         let mut best = (f64::INFINITY, self.look);
         for id in ORDER {
             if self.low_stimulation && id.uses_beat() {
                 continue;
             }
-            let calm_peak = self.low_stimulation && kind == Peak && id == Tide;
-            if !calm_peak && !id.fits(kind) {
+            if !fits(id) {
                 continue;
             }
             let recent = self
@@ -636,7 +656,7 @@ impl Conductor {
             let score = if id == self.look { 3. } else { 0. }
                 + recent
                 + self.rnd()
-                + if kind == Peak && id != Full { 0.8 } else { 0. };
+                + if peak && id != Full { 0.8 } else { 0. };
             if score < best.0 {
                 best = (score, id)
             }
@@ -828,14 +848,18 @@ impl Conductor {
         }
         let kind = self.sec.kind;
         let enter = self.entering_drive(ev.changed);
-        let every = self.every(kind, dt);
+        // The first seconds of an arrival look like a peak whatever the verdict will be.
+        let strike = !fixed && (ev.hit || ev.drop);
+        let power = if fixed { 0. } else { self.sec.power };
+        let hot = !fixed && (kind == Peak || power >= 0.5);
+        let every = self.every(if hot { Peak } else { kind }, dt);
         let quiet = |after| !fixed && (!self.gate.open || self.gate.calm > after);
         self.clock.step(
             f,
             output_at_ms as f64,
             clock::Options {
                 every,
-                swift: ev.drop > 0.45 || ev.back || enter,
+                swift: strike || enter,
                 cue: self.cue,
                 ahead: self.ahead,
                 still: self.low_stimulation || (!fixed && !self.gate.ever),
@@ -848,6 +872,7 @@ impl Conductor {
             0.
         } else {
             let calm = match kind {
+                _ if hot => 0.,
                 Peak | Build => 0.,
                 Idle | Quiet | Break => 1.,
                 Groove | Drive => 1. - smooth((self.sec.heat - 0.12) / (0.4 - 0.12)),
@@ -912,18 +937,18 @@ impl Conductor {
         let boundary = bar.is_none() || bar.zip(self.last_bar).is_some_and(|(b, l)| b < l - 2.);
         self.last_bar = bar;
         let auto = !self.keep && self.t > self.manual_until;
-        if ev.back {
-            self.lift = 1.
-        }
-        if ev.drop > 0.45 {
-            self.bloom = ev.drop
+        if ev.hit && !fixed {
+            self.drop_at = self.t;
         }
         if auto {
-            if ev.drop > 0.45 {
-                self.choose(Peak, 0.14);
-                self.drop_at = self.t;
+            if ev.hit {
+                if self.low_stimulation || !(self.look.fits(Peak) && self.look.fits(Drive)) {
+                    self.choose_strike();
+                }
+            } else if ev.drop && !self.low_stimulation {
+                self.choose(Peak, 1.2);
                 if self.t - self.pal_at > 180. {
-                    self.choose_palette(0.25, false)
+                    self.choose_palette(1.2, false)
                 }
             } else if ev.changed && kind != Idle && !self.look.fits(kind) {
                 self.choose(
@@ -968,23 +993,40 @@ impl Conductor {
             Some(u) if u < 48. => 0.75,
             _ => 1.,
         };
-        self.lift = ema(self.lift, 0., dt, 8.);
-        self.bloom = ema(self.bloom, 0., dt, 5.);
-        let mut target = match level(kind) {
+        let base = if kind == Peak { None } else { level(kind) };
+        let mut target = match base {
             Some(base) => base * mix(0.85, 1.1, self.sec.e),
             None => mix(HEAT[0], HEAT[1], self.sec.heat),
         };
+        let peak = level(Peak).unwrap_or(1.) * mix(0.85, 1.1, self.sec.e);
+        target = mix(target, peak, power);
 
-        target = (target * self.bias * wave * (1. + 0.35 * self.lift)).min(1.);
+        target = (target * self.bias * wave).min(1.);
         if kind == Idle && self.gate.ever {
             target = self.level;
         }
-        let tau = if ev.drop > 0.45 || kind == Peak && target > self.level {
+        if power > 0. {
+            self.settled = self.t;
+        }
+        // Music quieter than the strongest passages does not keep the afterglow.
+        let [from, to] = tier::THIN;
+        let thin = smooth((self.sec.hi - self.sec.avg3 - from) / (to - from));
+        let tau = if power > self.tier {
+            0.09
+        } else {
+            mix(tier::FALL, 2.2, thin)
+        };
+        self.tier = ema(self.tier, power, dt, tau);
+        let tau = if strike || power > 0. && target > self.level {
             0.09
         } else if target > self.level {
             1.4
-        } else {
+        } else if matches!(kind, Idle | Quiet | Break) {
             2.2
+        } else {
+            // Come down from a peak slowly while the music stays strong.
+            let late = smooth((self.t - self.settled - 8.) / 6.);
+            mix(tier::SLOW, 2.2, thin.max(late))
         };
         self.level = self
             .fixed
@@ -992,7 +1034,7 @@ impl Conductor {
         if self.gate.woke {
             self.dim = self.dim.max(dim::WOKE);
         }
-        let tau = if ev.drop > 0.45 {
+        let tau = if strike {
             dim::DROP
         } else if self.sec.dim > self.dim {
             dim::RISE
@@ -1037,6 +1079,12 @@ impl Conductor {
         if c.cued || flow {
             self.aim = Aim {
                 level: self.level,
+                tier: self.tier,
+                firm: if matches!(self.sec.kind, Groove | Drive | Peak) {
+                    smooth((self.sec.heat - tier::FROM) / (tier::TO - tier::FROM))
+                } else {
+                    0.
+                },
                 rest: self.rest,
                 fine: self.fine,
                 tension: self.sec.tension,
@@ -1071,6 +1119,8 @@ impl Conductor {
                 pick: self.pick,
                 accent: self.accent,
                 level: glide(|p| p.level, self.aim.level),
+                tier: glide(|p| p.tier, self.aim.tier),
+                firm: glide(|p| p.firm, self.aim.firm),
                 dim: match &self.now {
                     Some(p) if !c.cued && !flow => p.dim,
                     _ => self.dim,
@@ -1090,10 +1140,15 @@ impl Conductor {
         n.dim = n.dim.min(self.dim);
         let n = &*n;
         let live = |d| c.amp * if far { tail(c.run, span, d) } else { hit(k, d) };
-        let spark = if self.sec.kind == Peak && !self.low_stimulation {
-            SPARK * live(7.) * (1. - self.still)
-        } else {
+        let spark = if self.low_stimulation {
             0.
+        } else {
+            SPARK * n.tier * live(7.) * (1. - self.still)
+        };
+        let firm = if self.low_stimulation {
+            0.
+        } else {
+            n.firm * (1. - n.tier)
         };
         let white = tint((60., 0.12));
         for (i, l) in self.lamps.iter().enumerate() {
@@ -1110,6 +1165,11 @@ impl Conductor {
                             }
                         }
                     }
+                    b[0] *= if l.lead {
+                        1. - (1. - tier::LOW) * firm * (1. - live(3.))
+                    } else {
+                        1. - (1. - tier::BULB) * firm
+                    };
                     let (base, depth) = if l.lead { (0.42, 0.4) } else { (0.5, 0.55) };
                     b[0] = mix(
                         mix(
