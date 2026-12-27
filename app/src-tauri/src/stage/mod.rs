@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::time;
 pub mod desk;
@@ -69,7 +69,7 @@ struct State {
     preview: bool,
     emitting: Option<String>,
     shown_cap: Option<u8>,
-    releasing: bool,
+    release_by: Option<Instant>,
     black_revision: u64,
     saving_cue: bool,
 }
@@ -203,7 +203,7 @@ impl Stage {
                 preview: false,
                 emitting: None,
                 shown_cap: None,
-                releasing: false,
+                release_by: None,
                 black_revision: 0,
                 saving_cue: false,
             }),
@@ -278,7 +278,9 @@ impl Stage {
     fn begin_black(&self, force: bool) -> bool {
         let mut s = self.inner.lock().unwrap();
         let now = self.clock.now_ms();
-        if s.invalid || (s.prefs.blackout && !force && now.saturating_sub(s.last_black) < 400) {
+        // While a release is pending, another toggle requests darkness again.
+        let release = !force && s.prefs.blackout && s.release_by.is_none();
+        if s.invalid || (release && now.saturating_sub(s.last_black) < 400) {
             return false;
         }
         s.last_black = now;
@@ -286,7 +288,7 @@ impl Stage {
         s.view.blackout_at_start = false;
         s.desk.release(now);
         s.desk.panel = false;
-        s.releasing = !force && s.prefs.blackout;
+        s.release_by = release.then(|| Instant::now() + Duration::from_millis(200));
         s.prefs.blackout = true;
         s.emitting = None;
         s.shown_cap = None;
@@ -323,11 +325,19 @@ impl Stage {
         self.persist_with(|| {})
     }
     fn persist_with(&self, after_snapshot: impl FnOnce()) -> Result<(), ()> {
+        self.persist_using(after_snapshot, |path| std::fs::remove_file(path))
+    }
+    fn persist_using(
+        &self,
+        after_snapshot: impl FnOnce(),
+        mut remove: impl FnMut(&Path) -> std::io::Result<()>,
+    ) -> Result<(), ()> {
         let _write = self.writer.lock().unwrap();
-        let (mut prefs, release, revision) = {
+        let (mut prefs, release_by, revision) = {
             let s = self.inner.lock().unwrap();
-            (s.prefs.clone(), s.releasing, s.black_revision)
+            (s.prefs.clone(), s.release_by, s.black_revision)
         };
+        let release = release_by.is_some();
         after_snapshot();
         let marker = self.dir.join("blackout.pending");
         let mark_black = || crate::settings::write_atomic(&marker, b"black");
@@ -344,36 +354,65 @@ impl Stage {
             };
             let mut s = self.inner.lock().unwrap();
             if s.black_revision == revision {
-                s.releasing = false;
+                s.release_by = None;
             }
             return result.map_err(|_| ());
         }
         // A release can overtake the first blackout writer. Keep a durable
         // fallback until the release has been saved and is still current.
-        let save = || -> std::io::Result<()> {
+        let mut save = || -> std::io::Result<()> {
             if release {
                 mark_black()?;
             }
             prefs.save(&self.dir)?;
-            if release && self.inner.lock().unwrap().black_revision != revision {
-                return Ok(());
-            }
-            if marker.try_exists()? {
-                std::fs::remove_file(&marker)?;
+            if let Some(deadline) = release_by {
+                // Only deletion is retryable. Never sleep with the frame lock held.
+                let mut waits = [5, 10, 15].into_iter();
+                loop {
+                    if self.inner.lock().unwrap().black_revision != revision {
+                        return Ok(());
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(std::io::ErrorKind::TimedOut.into());
+                    }
+                    match remove(&marker) {
+                        Ok(()) => break,
+                        Err(e) => {
+                            let Some(ms) = waits.next() else {
+                                return Err(e);
+                            };
+                            let delay = Duration::from_millis(ms);
+                            if Instant::now() + delay >= deadline {
+                                return Err(e);
+                            }
+                            std::thread::sleep(delay);
+                        }
+                    }
+                }
+            } else if marker.try_exists()? {
+                remove(&marker)?;
             }
             Ok(())
         };
-        let failed = save().is_err();
+        let mut failed = save().is_err();
         let recording_blackout = prefs.blackout || release;
-        if failed && recording_blackout {
-            let _ = mark_black();
-        }
         let mut s = self.inner.lock().unwrap();
+        // A filesystem call can outlast the deadline or race a new blackout.
+        // Restore the marker before handing the writer to the next request.
+        let superseded = release && s.black_revision != revision;
+        if !superseded && release_by.is_some_and(|d| Instant::now() >= d) {
+            failed = true;
+        }
+        if (failed && recording_blackout) || superseded {
+            drop(s);
+            let _ = mark_black();
+            s = self.inner.lock().unwrap();
+        }
         if s.black_revision == revision {
             if release && !failed {
                 s.prefs.blackout = false;
             }
-            s.releasing = false;
+            s.release_by = None;
         }
         s.trouble.save_failed = failed;
         if !failed {
