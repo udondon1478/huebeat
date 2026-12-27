@@ -109,6 +109,76 @@ fn all_rates_and_channel_counts() {
     }
 }
 #[test]
+fn offline_inference_keeps_one_second_steps_even_when_slow() {
+    struct Slow;
+    impl Model for Slow {
+        fn predict(&mut self, _: &[f32]) -> Result<Output, Error> {
+            Ok(pulse(5.))
+        }
+        fn timed_predict(&mut self, mel: &[f32]) -> (Result<Output, Error>, f64) {
+            (self.predict(mel), 900.)
+        }
+    }
+    let mut n = Neural::offline(Slow);
+    for hop in 1_u64..=501 {
+        n.push(&[0.002; 441], 0.);
+        assert_eq!(n.stats().calls, hop.saturating_sub(251) / 50);
+        assert!(!n.stats().slow);
+    }
+    assert_eq!(n.stats().last_ms, 900.);
+}
+
+#[test]
+fn neural_delayed_updates_hold_confidence_and_hide_pre_gap_results() {
+    // Release each result exactly 45 hops (900 ms) after its window ends.
+    // Synchronize with the worker instead of depending on wall-clock sleeps.
+    struct Delayed(std::sync::mpsc::Receiver<()>);
+    impl Model for Delayed {
+        fn predict(&mut self, _: &[f32]) -> Result<Output, Error> {
+            self.0.recv()?;
+            Ok(pulse(5.))
+        }
+        fn timed_predict(&mut self, mel: &[f32]) -> (Result<Output, Error>, f64) {
+            (self.predict(mel), 900.)
+        }
+    }
+    let (release, wait) = std::sync::mpsc::channel();
+    let (published, ready) = std::sync::mpsc::channel();
+    let mut n = Neural::live_notifying(Delayed(wait), move || {
+        let _ = published.send(());
+    })
+    .unwrap();
+    let mut last = None;
+    for hop in 1..=546 {
+        let update = matches!(hop, 345 | 395 | 445 | 545);
+        if update {
+            release.send(()).unwrap();
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        // The fourth window ends at 500, before this gap.
+        let sample = if (501..=525).contains(&hop) {
+            0.
+        } else {
+            0.002
+        };
+        n.push(&[sample; 441], 0.);
+        if hop >= 526 {
+            assert!(n.latest().is_none(), "hop {hop}");
+        } else if hop >= 345 {
+            let confidence = n.latest().unwrap().confidence;
+            if update {
+                assert_eq!(n.stats().last_ms, 900.);
+                assert_eq!(n.stats().slow, hop >= 445);
+                assert!(confidence > 0.89);
+                last = Some(confidence);
+            }
+            assert_eq!(Some(confidence), last, "hop {hop}");
+        }
+    }
+    assert_eq!(n.stats().calls, 4);
+}
+
+#[test]
 fn stalled_worker_never_blocks_or_preserves_old_confidence() {
     struct Block(std::sync::mpsc::Receiver<()>);
     impl Model for Block {
@@ -130,7 +200,7 @@ fn stalled_worker_never_blocks_or_preserves_old_confidence() {
         if i == 300 {
             tx.send(()).unwrap();
         }
-        let mut x = [0.; 1920];
+        let mut x = [0.002; 1920];
         if i % 25 == 0 {
             x[0] = 1.;
             x[1] = 1.;

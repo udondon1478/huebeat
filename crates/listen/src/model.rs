@@ -11,6 +11,85 @@ use std::{
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub trait Model: Send {
     fn predict(&mut self, mel: &[f32]) -> Result<Output, Error>;
+    /// Shared models delegate this call after acquiring their lock.
+    fn timed_predict(&mut self, mel: &[f32]) -> (Result<Output, Error>, f64) {
+        let start = Instant::now();
+        let result = self.predict(mel);
+        (result, start.elapsed().as_secs_f64() * 1000.)
+    }
+}
+
+// design/v2/prototype/live.js. All positions and intervals are 20 ms hops.
+struct Pace {
+    slow: bool,
+    run: u32,
+    need: u32,
+    left: Option<u64>,
+}
+impl Default for Pace {
+    fn default() -> Self {
+        Self {
+            slow: false,
+            run: 0,
+            need: 5,
+            left: None,
+        }
+    }
+}
+impl Pace {
+    fn done(&mut self, ms: f64, end: u64) -> u64 {
+        if !self.slow {
+            self.run = if ms > 800. { self.run + 1 } else { 0 };
+            if self.run >= 3 {
+                self.need = if self.left.is_some_and(|left| end - left <= 15000) {
+                    (self.need * 2).min(40)
+                } else {
+                    5
+                };
+                self.slow = true;
+                self.run = 0;
+            }
+        } else {
+            self.run = if ms < 600. { self.run + 1 } else { 0 };
+            if self.run >= self.need {
+                self.slow = false;
+                self.run = 0;
+                self.left = Some(end);
+            }
+        }
+        if self.slow {
+            100
+        } else {
+            50
+        }
+    }
+}
+
+fn fresh(age: u64, step: u64, lag: u64) -> f32 {
+    ((step + lag + 25 + 85).saturating_sub(age) as f32 / 85.).min(1.)
+}
+
+#[derive(Default)]
+struct Hush {
+    run: u64,
+    cut: Option<u64>,
+    hush: u64,
+}
+impl Hush {
+    fn step(&mut self, hop: u64, peak: f32) {
+        if peak < 0.001 {
+            self.run += 1;
+        } else {
+            if self.run > 15 {
+                self.cut = Some(hop - 1);
+                self.hush = self.run;
+            }
+            self.run = 0;
+        }
+    }
+    fn hides(&self, end: u64) -> bool {
+        self.hush > 20 && self.cut.is_some_and(|cut| end <= cut)
+    }
 }
 pub struct Final0(Session);
 impl Final0 {
@@ -57,18 +136,20 @@ pub struct Stats {
 }
 struct Estimate {
     end: u64,
+    step: u64,
     grid: Option<BeatGrid>,
     stats: Stats,
 }
 struct Engine<M> {
     model: M,
+    pace: Pace,
     tracker: Tracker,
     stats: Stats,
 }
 impl<M: Model> Engine<M> {
     fn run(&mut self, j: Job, live: bool) -> Estimate {
-        let start = Instant::now();
-        let mut grid = match self.model.predict(&j.mel) {
+        let (result, ms) = self.model.timed_predict(&j.mel);
+        let grid = match result {
             Ok(out) => self.tracker.update(j.end, out),
             Err(_) => {
                 self.stats.errors += 1;
@@ -77,17 +158,12 @@ impl<M: Model> Engine<M> {
             }
         };
         self.stats.calls += 1;
-        self.stats.last_ms = start.elapsed().as_secs_f64() * 1000.;
-        if live && self.stats.last_ms > 800. {
-            self.stats.slow = true
-        }
-        if self.stats.slow {
-            if let Some(g) = &mut grid {
-                g.confidence *= 0.85
-            }
-        }
+        self.stats.last_ms = ms;
+        let step = if live { self.pace.done(ms, j.end) } else { 50 };
+        self.stats.slow = self.pace.slow;
         Estimate {
             end: j.end,
+            step,
             grid,
             stats: self.stats,
         }
@@ -103,6 +179,8 @@ pub struct Neural {
     frames: VecDeque<Frame>,
     partial: Vec<f32>,
     hops: u64,
+    hush: Hush,
+    lag: u64,
     origin: Option<f64>,
     next: u64,
     estimate: Estimate,
@@ -125,6 +203,7 @@ impl Neural {
                 crate::scheduling::background();
                 let mut engine = Engine {
                     model,
+                    pace: Pace::default(),
                     tracker: Tracker::default(),
                     stats: Stats::default(),
                 };
@@ -141,6 +220,7 @@ impl Neural {
     pub fn offline<M: Model + 'static>(model: M) -> Self {
         let mut engine = Engine {
             model,
+            pace: Pace::default(),
             tracker: Tracker::default(),
             stats: Stats::default(),
         };
@@ -153,10 +233,13 @@ impl Neural {
             frames: VecDeque::with_capacity(400),
             partial: Vec::with_capacity(441),
             hops: 0,
+            hush: Hush::default(),
+            lag: 0,
             origin: None,
             next: 300,
             estimate: Estimate {
                 end: 0,
+                step: 50,
                 grid: None,
                 stats: Stats::default(),
             },
@@ -167,8 +250,10 @@ impl Neural {
     }
     fn hop(&mut self) {
         let frame = self.front.push(self.partial.as_slice().try_into().unwrap());
-        self.partial.clear();
         self.hops += 1;
+        let peak = self.partial.iter().map(|x| x.abs()).fold(0., f32::max);
+        self.hush.step(self.hops, peak);
+        self.partial.clear();
         if self.hops == 1 {
             return;
         }
@@ -180,7 +265,8 @@ impl Neural {
         if let Backend::Live(_, rx, busy) = &mut self.backend {
             if let Ok(e) = rx.try_recv() {
                 *busy = false;
-                self.next = e.end + if e.stats.slow { 100 } else { 50 };
+                self.next = e.end + e.step;
+                self.lag = self.hops - e.end;
                 self.estimate = e;
             }
             if *busy {
@@ -205,6 +291,7 @@ impl Neural {
             }
             Backend::Offline(run) => {
                 self.estimate = run(job);
+                self.lag = self.hops - end;
                 self.next = end + 50
             }
         }
@@ -225,18 +312,106 @@ impl BeatSource for Neural {
     fn latest(&self) -> Option<BeatGrid> {
         let mut g = self.estimate.grid?;
         let age = self.hops - self.estimate.end;
-        if age >= 150 {
+        if self.hush.hides(self.estimate.end) {
             return None;
         }
-        let grace = if self.stats().slow { 110 } else { 65 };
-        if age > grace {
-            g.confidence *= (150 - age) as f32 / (150 - grace) as f32
+        let factor = fresh(age, self.estimate.step, self.lag);
+        if factor == 0. {
+            return None;
         }
+        g.confidence *= factor;
         let beats = ((self.hops as f64 * 20. - g.anchor_ms) / g.period_ms).round();
         g.anchor_ms += self.origin? + beats * g.period_ms;
         g.downbeat = g
             .downbeat
             .map(|v| (v as i64 + beats as i64).rem_euclid(4) as u8);
         Some(g)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pace_contract() {
+        let mut pace = Pace::default();
+        let mut count = 0;
+        for line in include_str!("../../../design/v2/contract/expected-pace.csv")
+            .lines()
+            .skip(1)
+        {
+            let mut fields = line.split(',');
+            let ms = fields.next().unwrap().parse().unwrap();
+            let end = fields.next().unwrap().parse().unwrap();
+            let step: u64 = fields.next().unwrap().parse().unwrap();
+            assert_eq!(pace.done(ms, end), step, "{line}");
+            assert_eq!(pace.slow, fields.next() == Some("1"), "{line}");
+            count += 1;
+        }
+        assert_eq!(count, 238);
+    }
+
+    #[test]
+    fn fresh_contract() {
+        let mut count = 0;
+        for line in include_str!("../../../design/v2/contract/expected-fresh.csv")
+            .lines()
+            .skip(1)
+        {
+            let mut fields = line.split(',');
+            let age = fields.next().unwrap().parse().unwrap();
+            let step = fields.next().unwrap().parse().unwrap();
+            let lag = fields.next().unwrap().parse().unwrap();
+            let expected: f32 = fields.next().unwrap().parse().unwrap();
+            assert!((fresh(age, step, lag) - expected).abs() < 1e-6, "{line}");
+            count += 1;
+        }
+        assert_eq!(count, 110);
+    }
+
+    #[test]
+    fn hush_contract() {
+        let mut h = Hush::default();
+        let mut count = 0;
+        for line in include_str!("../../../design/v2/contract/expected-hush.csv")
+            .lines()
+            .skip(1)
+        {
+            let mut fields = line.split(',');
+            let hop: u64 = fields.next().unwrap().parse().unwrap();
+            let peak = fields.next().unwrap().parse().unwrap();
+            h.step(hop, peak);
+            let cut = fields.next().unwrap();
+            assert_eq!(
+                h.cut,
+                (!cut.is_empty()).then(|| cut.parse().unwrap()),
+                "{line}"
+            );
+            assert_eq!(
+                h.hush,
+                fields.next().unwrap().parse::<u64>().unwrap(),
+                "{line}"
+            );
+            for d in [1, 0, 30] {
+                assert_eq!(
+                    h.hides(hop.saturating_sub(d)),
+                    fields.next() == Some("1"),
+                    "{line}"
+                );
+            }
+            count += 1;
+        }
+        assert_eq!(count, 360);
+    }
+
+    #[test]
+    fn hush_counts_first_hop_and_absolute_peak_of_last_sample() {
+        let mut n = Neural::new(Backend::Offline(Box::new(|_| unreachable!())));
+        n.push(&[0.; 441 * 16], 0.);
+        let mut x = [0.; 441];
+        x[440] = -0.001;
+        n.push(&x, 320.);
+        assert_eq!((n.hush.cut, n.hush.hush), (Some(16), 16));
     }
 }

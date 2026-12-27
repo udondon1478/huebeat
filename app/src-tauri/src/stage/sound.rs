@@ -8,10 +8,13 @@ use listen::{Final0, Listener, Neural};
 struct SharedModel(Arc<Mutex<Final0>>);
 impl listen::Model for SharedModel {
     fn predict(&mut self, mel: &[f32]) -> Result<listen::Output, listen::Error> {
-        self.0
-            .lock()
-            .map_err(|_| "inference worker stopped")?
-            .predict(mel)
+        self.timed_predict(mel).0
+    }
+    fn timed_predict(&mut self, mel: &[f32]) -> (Result<listen::Output, listen::Error>, f64) {
+        match self.0.lock() {
+            Ok(mut model) => model.timed_predict(mel),
+            Err(_) => (Err("inference worker stopped".into()), 0.),
+        }
     }
 }
 struct Beats(Option<Neural>);
