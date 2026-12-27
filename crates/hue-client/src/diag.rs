@@ -8,6 +8,15 @@ static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 static LOG: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 pub fn record(line: String) {
     let mut log = LOG.lock().unwrap();
+    append(&mut log, line);
+}
+/// Best effort on the frame path, even while diagnostics are being exported.
+pub fn try_record(line: String) {
+    if let Ok(mut log) = LOG.try_lock() {
+        append(&mut log, line);
+    }
+}
+fn append(log: &mut VecDeque<String>, line: String) {
     if log.len() >= 1024 {
         log.pop_front();
     }
