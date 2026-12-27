@@ -1,4 +1,12 @@
 at_ms,op,value
+61240,look,heart
+64660,look,swap
+67380,look,pass
+70120,look,call
+73340,look,full
+76060,look,tide
+78900,look,drift
+81000,next,
 90000,master,0.6
 96000,master,1
 130000,blackout,
@@ -21,4 +29,4 @@ at_ms,op,value
 480000,cue,sound
 495000,cue,beat
 500000,low,1
-512000,low,0
+505000,low,0
