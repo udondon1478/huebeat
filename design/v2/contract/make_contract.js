@@ -1,7 +1,7 @@
 // 移植の答え合わせ用の入力と期待値を作る。   node make_contract.js         作り直す
 //                                             node make_contract.js --check  今のファイルと同じ結果になるかだけ見る
 // 期待値は、書き出した入力ファイルを読み直して計算する。移植側も同じファイルだけで同じ答えになる。
-const fs = require('fs'), path = require('path'), H = require('../prototype/conductor.js'), { Guard, Desk } = require('../prototype/guard.js'), { Onset } = require('../prototype/onset.js')
+const fs = require('fs'), path = require('path'), H = require('../prototype/conductor.js'), { Guard, Desk } = require('../prototype/guard.js'), { Onset } = require('../prototype/onset.js'), { Tracker } = require('../prototype/grid.js')
 const CHECK = process.argv.includes('--check'), RUST = !process.argv.includes('--no-rust'); let bad = 0 // --no-rust: 移植前に試作と答えだけを直す時。Rust の定数は書かない
 const put = (name, text) => {
   const p = path.join(__dirname, name)
@@ -95,7 +95,9 @@ const TRY = ['drift', 'rest', 'tide', 'pass', 'swap', 'heart', 'call', 'full', '
     // 格子が無い時と「音に反応」。低音の間隔から長さを決める。強い立ち上がりだけを待つ。途中で 4 → 2 → 1、すぐ光る
     [14, 126, 0, 0, 1], [12, 126, 0, 0, 1, 'sound e4'], [12, 100, 0, 0, 2], [9, 100, 0, 0, 2, 'e2'], [7, 126, 0, 0, 1, 'e1'], [9, 126, 0, 0, 1, 'e4'], [5.2, 126, 0, 0, 1, 'e2 swift'], [6, 126, 0, 0, 0, 'e4'], [12, 126, 0, .95, 1, 'beat e4'],
     // テンポが替わり、推定が30秒より長く途切れる。覚えていた拍の長さは30秒で忘れ、低音の間隔を使う
-    [14, 100, 0, .95, 1], [38, 126, 0, 0, 1]]
+    [14, 100, 0, .95, 1], [38, 126, 0, 0, 1],
+    // 推定が自分で怪しいと言う(確信度.5未満)格子は、立ち上がりに合っていても2秒で手放し、新しくも使わない。.5以上なら、合っていれば早めに使う
+    [9, 120, 0, .95, 1], [3, 120, 0, .45, 1], [1, 120, 0, .95, 1], [1, 120, 0, .45, 1], [9, 120, 0, .95, 1], [7, 120, 0, .45, 1], [7, 120, 0, .55, 1]]
   for (const [sec, bpm, off, conf, on, op, say, again, bar] of seg) { if (op) for (const x of op.split(' ')) ops.push([at, x]); for (let i = 0; i < Math.round(sec * 50); i++) { const q = bpm * (1 + .004 * Math.sin(at / 3000)); if (say) told += say / 3000; else told = b + off; if (at % 1000 === 0) { const w = Math.floor(told), z = say || q; g.push(conf ? [at, (60000 / z).toFixed(3), (at - (told - w) * 60000 / z).toFixed(2), bar === 1 ? '' : (((w + (bar === 2 ? 2 : bar === 3 ? 1 : 0)) % 4) + 4) % 4, conf] : [at, '', '', '', 0]) }
     const was = Math.floor(b * 2); b += q / 3000; at += 20; const now = Math.floor(b * 2); if (now !== was && on && op !== 'stop') { const hit = Math.round(at - (b * 2 - now) / 2 * 60000 / q), found = (Math.floor((hit + (again === 2 ? 115 : 25)) / 20) + 1) * 20; if (now % 2 === 0 || on === 2) hs.push([found, 0, hit, now % 2 ? .6 : .9]); if (now % 4 === 2) hs.push([found, 1, hit + 4, .7]); if (again === 1 && now % 16 === 8) for (let z = 0; z < 5; z++) hs.push([found + 200 + 20 * z, 0, hit + 180 + z, .95]) } } }
   const Q = read(put('clock-grids.csv', csv('at_ms,period_ms,anchor_ms,downbeat,confidence', g))), H2 = follow(read(put('clock-hits.csv', csv(HITS, hs.sort((a, b) => a[0] - b[0] || a[1] - b[1]))))), P = read(put('clock-ops.csv', csv('at_ms,op', ops))), k = new H.BeatClock(); let j = -1, n = 0, o = { cue: 'beat' }; const e = []
@@ -104,6 +106,22 @@ const TRY = ['drift', 'rest', 'tide', 'pass', 'swap', 'heart', 'call', 'full', '
     k.step({ at_ms: u, hits: H2(u), grid: Q[j].period_ms ? Q[j] : null }, u + 50, o); if (o.swift) o = { ...o, swift: false }; if (u % 100 === 0) { const bar = k.bar(); e.push([u, k.K.toFixed(5), k.half, k.src, k.why, bar === null ? '' : bar.toFixed(5), k.every, k.span, k.run.toFixed(5)]) } }
   let back = 0, jump = 0; for (let i = 1; i < e.length; i++) { const d = e[i][1] - e[i - 1][1]; if (d < 0) back++; jump = Math.max(jump, d) } if (back || jump > 4.2) { bad++; console.log('時計が逆走か飛び', back, jump) }
   put('expected-clock.csv', csv('at_ms,k,half,src,why,bar,every,span,run', e)); if (!CHECK) console.log('時計', [...new Set(e.map(x => x[3] + '/' + x[4]))].join(' '), '1コマ5つ分の最大', jump.toFixed(2)) }
+
+// ---- 2b. 拍のモデルの出力から格子を決める所だけ ---- 合成の出力(logit×1000 の i16、窓ごとに拍300個+小節の頭300個)。式と乱数だけで作る。grid-windows.csv の n 行目が n 番目の窓の終わりのコマ
+{ let q = 9176; const u = () => (q = q * 48271 % 2147483647) / 2147483647, B = [], D = []; let b = 0, prev = -1; const peak = (A, x, h) => { for (let j = Math.max(0, Math.ceil(x) - 4); j <= x + 4; j++) A[j] = Math.max(A[j] ?? -7, h - 1.6 * (j - x) ** 2) }
+  // [秒, BPM(終わりのBPM), 拍のずらし, 山の高さ, {miss: 抜ける割合, extra: 余分な山の割合, weak: 1つおきの弱い拍の高さ, bar: 小節の頭を出すか, shift: 小節の頭を何拍ずらすか}]
+  const seg = [[9, 120, 0, null], [24, 124, 0, 5, { bar: 1 }], [26, 200, 0, 4, { weak: -3, bar: 1 }], [14, 200, 0, 4, { weak: 3, bar: 1 }], [26, 182, .3, 2, { miss: .3, extra: .25 }], [22, 137, .2, 5, { bar: 1 }], [5, 137, .5, 1.2, {}], [14, 137, .5, 4, {}], [24, 137, .5, 5, { bar: 1 }], [16, 205.5, 0, 1.5, { miss: .2 }],
+    [26, 128, 0, 4, { bar: 1 }], [22, [128, 134], 0, 4, { bar: 1 }], [20, 150, .4, -.4, {}], [12, 150, 0, null], [16, 112, 0, 3, { bar: 1 }], [16, 216, 0, 3, { bar: 1 }], [14, 174, .37, 5, { bar: 1 }], [9, 174, 0, -3, {}], [18, 116, .1, 5, { bar: 1 }],
+    [14, 204, .3, 4, { weak: -3 }], [16, 204, 0, 4, { weak: .7 }], [8, 204, 0, 4, { weak: 3 }], [26, 150, .2, 4, { bar: 1 }], [30, 150, 0, 4, { bar: 1, shift: 1 }], [8, 150, .5, 4, {}], [9, 141, .2, 4, {}], [9, 158, .2, 4, {}]]
+  for (const [sec, bpm, off, h, o = {}] of seg) { const n = Math.round(sec * 50), at = B.length; b = Math.ceil(b) + off - 1e-6; prev = Math.floor(b)
+    for (let i = 0; i < n; i++) { const w = Array.isArray(bpm) ? bpm[0] + (bpm[1] - bpm[0]) * i / n : bpm, was = b; b += w / 3000; B[at + i] ??= -7; D[at + i] ??= -8
+      if (h !== null && Math.floor(b) !== Math.floor(was)) { const k = Math.floor(b), x = at + i - (b - k) * 3000 / w + 1; if (u() >= (o.miss ?? 0)) peak(B, x, (k % 2 && o.weak !== undefined ? o.weak : h) + 1.2 * u() - .6); if (o.bar && k % 4 === (o.shift ?? 0)) peak(D, x, 2.5 + u()) } else if (h !== null && o.extra && u() < o.extra * w / 3000) peak(B, at + i, h - 1.5 * u()) } }
+  const ends = []; for (let e = 300; e <= B.length; e += 50) if (!(e > 8000 && e < 8160)) ends.push(e) // 途中で3秒より長く途切れる: はじめからやり直す
+  const raw = Buffer.alloc(ends.length * 1200), jitter = (e, j) => .15 * Math.sin(e * .7 + j * 1.3) - (j > 285 ? .08 * (j - 285) : 0) // 窓ごとに少し違い、端は弱い
+  ends.forEach((e, i) => { for (let j = 0; j < 300; j++) { raw.writeInt16LE(Math.round(1000 * ((B[e - 300 + j] ?? -7) + jitter(e, j))), (i * 600 + j) * 2); raw.writeInt16LE(Math.round(1000 * ((D[e - 300 + j] ?? -8) + jitter(e, j + 50))), (i * 600 + 300 + j) * 2) } })
+  const L = put('grid-logits.pcm', raw), W = read(put('grid-windows.csv', csv('end', ends.map(e => [e])))), tr = new Tracker(), e = []
+  W.forEach(({ end }, i) => { const g = tr.update(end, Float64Array.from({ length: 600 }, (_, j) => L.readInt16LE((i * 600 + j) * 2) / 1000)); e.push(g ? [end, g.period_ms.toFixed(4), g.anchor_ms.toFixed(3), g.downbeat ?? '', g.confidence.toFixed(5)] : [end, '', '', '', 0]) })
+  put('expected-grid.csv', csv('end,period_ms,anchor_ms,downbeat,confidence', e)) }
 
 // ---- 2a. 間隔の決め方だけ ---- 流れ、強さ、盛り上がり、光り方、ひかえめ・つよめ、1つだけ見る時から、何拍ごとかを決める。0.1秒ずつ。clock.every には前の答えを入れる。拍は120BPM
 { const e = [], c = new H.Conductor(LAMPS, 7); c.t = 0; c.clock.P = 500; c.clock.half = 1; let at = 0
