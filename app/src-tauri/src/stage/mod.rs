@@ -42,7 +42,11 @@ pub struct Stage {
     capture_slots: Arc<tokio::sync::Semaphore>,
     archive: Mutex<desk::Archive>,
     writer: Mutex<()>,
+    csv_slot: Arc<tokio::sync::Semaphore>,
+    csv_dropped: std::sync::atomic::AtomicU64,
     wake: tokio::sync::Notify,
+    #[cfg(test)]
+    pub(crate) pause_csv: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
     pub(crate) delay_candidate: Mutex<Option<tokio::sync::oneshot::Sender<bool>>>,
 }
@@ -200,9 +204,13 @@ impl Stage {
             }),
             wake: Default::default(),
             #[cfg(test)]
+            pause_csv: Default::default(),
+            #[cfg(test)]
             delay_candidate: Default::default(),
             capture_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             archive: Default::default(),
+            csv_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+            csv_dropped: Default::default(),
             writer: Mutex::new(()),
         })
     }

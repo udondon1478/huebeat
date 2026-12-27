@@ -852,3 +852,48 @@ async fn pending_restart_with_bad_registration_archives_both_only_after_confirma
     }
     assert!(!restart_fixture(&f).start());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recording_and_view_stalls_do_not_pause_frames() {
+    let mut maxima = Vec::new();
+    for mode in ["normal", "csv", "view"] {
+        let f = Fixture::new().await;
+        let stage = f.performance().await;
+        f.frame_after(0, Some(false)).await;
+        if mode == "csv" {
+            stage.pause_csv.store(true, Ordering::Relaxed);
+        }
+        sleep(Duration::from_millis(1000)).await;
+        if mode == "view" {
+            let reader = stage.clone();
+            tokio::task::spawn_blocking(move || reader.pause_view()).await.unwrap();
+        } else {
+            sleep(Duration::from_millis(1500)).await;
+        }
+        sleep(Duration::from_millis(600)).await;
+        assert!(!stage.pause_csv.load(Ordering::Relaxed));
+        stage.stop().await;
+        let csv = fs::read_dir(f.dir.join("performances")).unwrap()
+            .flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "csv")).unwrap();
+        let data = fs::read_to_string(csv).unwrap();
+        let mut lines = data.lines();
+        assert_eq!(lines.next().unwrap(), "ms,flow,look,palette,beat,held,send_ms,reconnect,black,flashes,master");
+        let sent: Vec<u64> = lines.map(|line| {
+            assert_eq!(line.split(',').count(), 11);
+            line.split_once(',').unwrap().0.parse().unwrap()
+        }).collect();
+        let received: Vec<_> = f.frames.lock().unwrap().iter().map(|(at, _)| *at).collect();
+        let stats = |times: &[u64]| {
+            let mut gaps: Vec<_> = times.windows(2).map(|w| w[1] - w[0]).collect();
+            (summarize(&mut gaps), *gaps.last().unwrap())
+        };
+        let (tx, rx) = (stats(&sent), stats(&received));
+        println!("{mode}: csv={} frames={} send={tx:?} receive={rx:?}", sent.len(), received.len());
+        assert_eq!(sent.len(), received.len());
+        stage.save_diagnostics().unwrap();
+        let log = fs::read_to_string(f.dir.join("performances/diagnostics.txt")).unwrap();
+        assert!(log.lines().any(|line| line == "csv_dropped_rows=0"));
+        maxima.push(tx.1.max(rx.1));
+    }
+    assert!(maxima.iter().all(|&gap| gap < 250), "{maxima:?}");
+}

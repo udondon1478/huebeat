@@ -51,7 +51,9 @@ impl Stage {
         }
         s.view.diagnostics_saved = false;
         let dir = self.dir.join("performances");
-        let data = sanitized(&hue_client::diag::export());
+        let mut data = sanitized(&hue_client::diag::export());
+        let dropped = self.csv_dropped.load(std::sync::atomic::Ordering::Relaxed);
+        data.push_str(&format!("csv_dropped_rows={dropped}\n"));
         const FAILURE: &str = "診断記録を保存できません。保存先を確認してください";
         if std::fs::create_dir_all(&dir)
             .and_then(|_| {

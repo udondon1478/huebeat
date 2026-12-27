@@ -51,18 +51,9 @@ impl Desk {
             self.cooldown = now + 10000;
         }
     }
-    pub fn tick(
-        &mut self,
-        now: u64,
-        show: &mut conductor::Conductor,
-        allowed: bool,
-    ) -> (bool, Vec<Hand>) {
+    pub fn tick(&mut self, now: u64, allowed: bool) -> (bool, Vec<Hand>) {
         let mut actions = std::mem::take(&mut self.pending);
-        for &action in &actions {
-            show.hand(action)
-        }
         if self.until != 0 && now >= self.until {
-            show.hand(Hand::Auto);
             actions.push(Hand::Auto);
             self.strength = 1.;
             self.panel = false;
@@ -276,25 +267,24 @@ fn interrupted_bucket_does_not_paint_across_outage() {
 #[test]
 fn permission_and_strobe_deadlines_are_enforced_without_the_window() {
     let mut d = Desk::default();
-    let mut c = conductor::Conductor::new(&[], 1, None);
     for (low, allowed) in [(true, true), (false, false)] {
         d.apply(Control::Strobe(true), 0, low, allowed, false)
             .unwrap();
-        assert!(!d.tick(0, &mut c, true).0);
+        assert!(!d.tick(0, true).0);
     }
     d.apply(Control::Strobe(true), 0, false, true, false)
         .unwrap();
     for now in (0..5000).step_by(100) {
         d.apply(Control::Sustain, now, false, true, false).unwrap();
-        assert!(d.tick(now, &mut c, true).0);
+        assert!(d.tick(now, true).0);
     }
-    assert!(!d.tick(5000, &mut c, true).0);
+    assert!(!d.tick(5000, true).0);
     for now in [5001, 14999, 15000] {
         d.apply(Control::Strobe(true), now, false, true, false)
             .unwrap();
-        assert_eq!(d.tick(now, &mut c, true).0, now == 15000);
+        assert_eq!(d.tick(now, true).0, now == 15000);
     }
-    assert!(!d.tick(15001, &mut c, false).0);
+    assert!(!d.tick(15001, false).0);
     assert_eq!(d.cooldown, 25001);
 }
 
@@ -313,17 +303,23 @@ fn bounded_history_and_deadlines() {
     d.apply(Control::Panel, 1, false, false, false).unwrap();
     d.apply(Control::Strobe(true), 2, false, true, false)
         .unwrap();
-    assert!(d.tick(3, &mut c, true).0);
-    assert!(!d.tick(252, &mut c, true).0);
+    let (held, actions) = d.tick(3, true);
+    assert!(held);
+    for action in actions {
+        c.hand(action);
+    }
+    assert!(!d.tick(252, true).0);
     d.apply(Control::Sustain, 11000, false, true, false)
         .unwrap();
-    assert!(!d.tick(11000, &mut c, true).0);
+    assert!(!d.tick(11000, true).0);
     assert!(d.apply(Control::Look(3), 11000, true, true, false).is_err());
     d.apply(Control::Adjust(-5), 11000, true, true, false)
         .unwrap();
     assert_eq!(d.master, 95);
-    d.tick(119999, &mut c, true);
+    d.tick(119999, true);
     assert!(d.panel);
-    d.tick(120000, &mut c, true);
+    for action in d.tick(120000, true).1 {
+        c.hand(action);
+    }
     assert!(!d.panel && c.view().remaining_s == 0.);
 }
