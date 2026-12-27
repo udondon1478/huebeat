@@ -131,7 +131,7 @@ const TRY = ['drift', 'rest', 'tide', 'pass', 'swap', 'heart', 'call', 'full', '
     [45, ...B, -6], [15, ...G, -14], [15, ...G]]) // 低音なしの長い静けさは数えない
   night('dim-start.csv', [[20.4, -22, -10, -16, 0], [30, -60, -30, -36, 0], [10, -22, -10, -16, 0], [15, -60, -30, -36, 0], [20, ...G], [12, ...B]]) }
 
-// ---- 2a-3. 山場の見分けだけ ---- 50msごと。拍と立ち上がりは無し。入力と答えを1つのファイルに。hit: 入り、drop: 山場に決めた、at から since: 決めた時の手がかり(決めたコマだけ)、level と tier: 明るさと山場の度合い、want: 静かな所で引く目標
+// ---- 2a-3. 山場の見分けと、入りの光り方 ---- 50msごと。拍の格子はずっと period 470、anchor 0、小節の頭は不明、確信度 .95。立ち上がりは無し。入力と答えを1つのファイルに。hit: 入り、drop: 山場に決めた、at から since: 決めた時の手がかり(決めたコマだけ)、level と tier: 明るさと山場の度合い、want: 静かな所で引く目標、every から cued: 拍の時計
 { let s6 = 97; const q = () => (s6 = s6 * 48271 % 2147483647) / 2147483647 - .5
   // [秒, 低, 中, 高, 打の深さ, 全体に足すdB(終わりのdB)]  G 強い所  W 弱い低音  I 低音の無い始まり  B 休み  X 強さは同じで鳴り方の違う所
   const G = [-6, -12, -18, 14], W = [-10, -17, -23, 14], I = [-40, -18, -26, 0], B = [-40, -20, -30, 0], X = [-6, -20, -30, 14], N = [-90, -90, -90, 0]
@@ -152,9 +152,9 @@ const TRY = ['drift', 'rest', 'tide', 'pass', 'swap', 'heart', 'call', 'full', '
   const c = new H.Conductor(LAMPS, 7), rows = []; let at = 0, was = null
   for (const [sec, low, mid, high, kick, gain = 0] of plan) for (let i = 0, n = Math.round(sec * 20); i < n; i++) { const p = (at % 470) / 470, l = low + gain - (p < .25 ? 0 : kick * Math.min(1, (p - .25) * 4)), m = mid + gain + q(), h = high + gain + 2 * q()
     const row = [at, l.toFixed(2), m.toFixed(2), h.toFixed(2), (10 * Math.log10(10 ** (l / 10) + 10 ** (m / 10) + 10 ** (h / 10))).toFixed(2)], v = row.map(Number), S = c.sec, d0 = S.lastDrop, l0 = S.lastLit
-    c.step({ at_ms: v[0], low: v[1], mid: v[2], high: v[3], loud: v[4], signal: v[4] > -60, hits: NONE(), grid: null }, at + LEAD); const V = S.verdict !== was && S.verdict; was = S.verdict
-    rows.push([...row, v[4] > -60 ? 1 : 0, S.kind, S.lastLit !== l0 && S.trial?.lit ? 1 : 0, S.lastDrop !== d0 ? 1 : 0, f4(S.hole), ...(V ? [V.at, V.hole, V.lev, V.rise, V.same, V.rest, V.going, V.age, V.since].map(f4) : Array(9).fill('')), f4(c.level), f4(c.tier), f4(S.dim)]); at += 50 }
-  put(name, csv('at_ms,low,mid,high,loud,signal,kind,hit,drop,out,at,hole,lev,rise,same,rest,going,age,since,level,tier,want', rows)) } }
+    c.step({ at_ms: v[0], low: v[1], mid: v[2], high: v[3], loud: v[4], signal: v[4] > -60, hits: NONE(), grid: { period_ms: 470, anchor_ms: 0, downbeat: null, confidence: .95 } }, at + LEAD); const V = S.verdict !== was && S.verdict; was = S.verdict
+    rows.push([...row, v[4] > -60 ? 1 : 0, S.kind, S.lastLit !== l0 && S.trial?.lit ? 1 : 0, S.lastDrop !== d0 ? 1 : 0, f4(S.hole), ...(V ? [V.at, V.hole, V.lev, V.rise, V.same, V.rest, V.going, V.age, V.since].map(f4) : Array(9).fill('')), f4(c.level), f4(c.tier), f4(S.dim), c.look, c.clock.every, c.clock.span, c.clock.cued ? 1 : 0]); at += 50 }
+  put(name, csv('at_ms,low,mid,high,loud,signal,kind,hit,drop,out,at,hole,lev,rise,same,rest,going,age,since,level,tier,want,look,every,span,cued', rows)) } }
 
 // ---- 2b. 無音の門だけ ---- 入力と答えを1つのファイルに。曲の前の雑音、曲、無音、雑音、短い間、小さい曲、ハム。gate-noise は、準備で測った雑音が -45dB の時
 { let s3 = 5; const q = () => (s3 = s3 * 48271 % 2147483647) / 2147483647 - .5, N4 = [[null, 'gate.csv'], [-45, 'gate-noise.csv']]; for (const [floor, file] of N4) { s3 = 5; const G = new H.Gate(floor), rows = []; let at = 0
