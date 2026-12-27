@@ -130,6 +130,20 @@ async fn reconnect_never_stops_another_owner_and_can_be_cancelled() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn blackout_survives_short_silence_and_resume() {
+    let f = Fixture::new().await;
+    let stage = f.with_signal("short_pause").await;
+    wait(|| stage.view().play.filter(|p| p.signal)).await;
+    wait(|| stage.view().play.filter(|p| !p.signal)).await;
+    stage.black(true);
+    assert!(dark(&f.frame_after(f.clock.now_ms() + 1, None).await.1));
+    wait(|| stage.view().play.filter(|p| p.signal)).await;
+    assert!(stage.view().blackout);
+    assert!(dark(&f.frame_after(f.clock.now_ms() + 1, None).await.1));
+    stage.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restart_after_crash_and_input_reopen() {
     let f = Fixture::new().await;
     let stage = f.with_signal("unplug").await;

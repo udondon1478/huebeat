@@ -70,6 +70,7 @@ impl AudioSource for Signal {
                 b.captured_at_ms = real;
             }
             if self.fixture == "silence" && elapsed < 300000
+                || self.fixture == "short_pause" && (1500..3000).contains(&elapsed)
                 || self.fixture == "pause" && (3000..7000).contains(&elapsed)
             {
                 return Ok(AudioRead::Silent {
