@@ -26,20 +26,20 @@ class Pace {
 function fresh(age, step, lag) { return Math.max(0, Math.min(1, (step + lag + L.margin + L.fade - age) / L.fade)) }
 // 音の無いコマを数え、途切れの後で音が戻った所を覚える。推定へは最新の cut と hush を渡す
 class Hush {
-  constructor() { this.run = 0; this.cut = null; this.hush = 0 }
+  constructor() { this.run = 0; this.cut = null; this.hush = 0; this.veil = -Infinity }
   // hop: 何コマ目か(はじめのコマが1)。peak: そのコマの標本の絶対値の最大
-  step(hop, peak) { if (peak < L.floor) this.run++; else { if (this.run > G.brief) { this.cut = hop - 1; this.hush = this.run } this.run = 0 } }
+  step(hop, peak) { if (peak < L.floor) this.run++; else { if (this.run > G.brief) { this.cut = hop - 1; this.hush = this.run; if (this.run > G.blank) this.veil = this.cut } this.run = 0 } }
   // 長い途切れの後は、途切れより前の窓だけから出した格子を使わない。別の曲かもしれないため。end: その格子の窓の終わり
-  hides(end) { return this.cut !== null && this.hush > G.blank && end <= this.cut }
+  hides(end) { return end <= this.veil } // veil: 長い途切れから音が戻った最後のコマ。続けて短い途切れが来ても忘れない
 }
 // 音の途切れ。取り込みの標本の位置だけで決める。短い途切れは、同じ長さの無音を足して聴き続ける。足している間に出る Heard は使わず、灯へは今までどおり無音と伝える
 class Bridge {
-  constructor() { this.next = null; this.quiet = 0 }
+  constructor() { this.next = null }
   // 音が来た。first: その標本の位置、frames: 長さ、same: レートとチャンネル数が前と同じか。返り値: 先に足す無音の標本数。null なら聴き手を作り直す
-  block(first, frames, rate, same = true) { const n = same ? this.pad(first, rate) : null; this.next = first + frames; this.quiet = 0; return n }
-  // 無音。next: 無音がここまで続いた。返り値: 今足す無音の標本数。null なら聴き手を捨てる
-  silent(next, rate) { const n = this.next === null ? null : this.pad(Math.max(next, this.next), rate); if (n === null) this.next = null; else { this.next += n; this.quiet += n } return n }
-  pad(to, rate) { const n = this.next === null ? -1 : to - this.next; return n >= 0 && (this.quiet + n) * 50 <= L.bridge * rate ? n : null }
+  block(first, frames, rate, same = true) { const n = same ? this.pad(first, rate) : null; this.next = first + frames; return n }
+  // 無音。next: 無音がここまで続いた。返り値: 聴き手を残すか。長さだけを見て、無音はまだ足さない。音が遅れて届いただけのことがあり、足すと後から来た本物の音が前へ戻って見えるため
+  silent(next, rate) { if (this.next !== null && (next - this.next) * 50 > L.bridge * rate) this.next = null; return this.next !== null }
+  pad(to, rate) { const n = this.next === null ? -1 : to - this.next; return n >= 0 && n * 50 <= L.bridge * rate ? n : null }
 }
 root.HuebeatLive = { L, Pace, Hush, Bridge, fresh }
 if (typeof module !== 'undefined') module.exports = root.HuebeatLive
