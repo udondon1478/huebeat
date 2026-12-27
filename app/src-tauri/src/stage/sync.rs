@@ -102,6 +102,16 @@ fn two_hours_of_drift_and_callback_jitter() {
             }
             let at = nominal + 10;
             let mut h = conductor::audition_heard(at);
+            // This clock runs at 120 BPM. The audition's 126 BPM onsets
+            // would deliberately knock the tracker off this grid.
+            h.hits = [
+                (at >= 500).then_some(core_types::Hit {
+                    at_ms: (at / 500 * 500) as f64,
+                    strength: 1.,
+                }),
+                None,
+                None,
+            ];
             h.signal = true;
             h.grid = Some(BeatGrid {
                 period_ms: 500.,
@@ -124,7 +134,12 @@ fn two_hours_of_drift_and_callback_jitter() {
                 assert_ne!(v.kind, conductor::Kind::Idle);
             }
             if let Some(prev) = k {
-                assert!((0.0..0.1).contains(&(v.k - prev)));
+                assert!(
+                    (0.0..0.1).contains(&(v.k - prev)),
+                    "{at} {prev} {} {:?}",
+                    v.k,
+                    v.src
+                );
             }
             k = Some(v.k);
             last = corrected.at_ms;
