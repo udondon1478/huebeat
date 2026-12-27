@@ -587,10 +587,16 @@ impl Stage {
         next.setup.omitted.clear();
         next.target = None;
         next.confirmed = false;
-        let mut written = false;
+        let path = self.dir.join("performance.json");
+        let mut rollback = None;
         let prepare = || {
+            let before = match std::fs::read(&path) {
+                Ok(bytes) => Some(bytes),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            };
             next.save(&self.dir)?;
-            written = true;
+            rollback = Some(before);
             Ok(())
         };
         let result = match recovery {
@@ -598,10 +604,16 @@ impl Stage {
             Recovery::Restore => self.hue.archive_restore(prepare),
         };
         if result.is_err() {
-            if written {
-                let _ = s.prefs.save(&self.dir);
-            }
-            s.trouble.bridge = Some(if self.hue.registry_unreadable() {
+            let restored = match rollback {
+                Some(Some(bytes)) => crate::settings::write_atomic(&path, &bytes),
+                Some(None) => std::fs::remove_file(&path),
+                None => Ok(()),
+            };
+            s.trouble.bridge = Some(if restored.is_err() {
+                "準備の設定を元に戻せません。保存先を確認してください"
+            } else if matches!(recovery, Recovery::Registry) && self.hue.registry_readable() {
+                "登録を読めるようになりました。アプリを開き直してください"
+            } else if self.hue.registry_unreadable() {
                 "登録を退避できません。保存先を確認してください"
             } else {
                 "記録を退避できません。保存先を確認してください"

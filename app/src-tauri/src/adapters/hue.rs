@@ -806,12 +806,16 @@ impl Service {
         if !self.registry_unreadable()
             || self.read_journal()?.is_some()
             || !self.registry_path().is_file()
-            || read_json::<BTreeMap<Id, Entry>>(&self.registry_path()).is_ok()
+            || self.registry_readable()
         {
             return Err(save_fault());
         }
         prepare().map_err(|_| save_fault())?;
         self.archive_bad_registry()
+    }
+
+    pub(crate) fn registry_readable(&self) -> bool {
+        read_json::<BTreeMap<Id, Entry>>(&self.registry_path()).is_ok()
     }
 
     fn archive_bad_registry(&self) -> Result<(), Fault> {

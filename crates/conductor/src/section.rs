@@ -1,4 +1,4 @@
-use super::{ema, mix, smooth, Heard};
+use super::{dim, ema, mix, smooth, Heard};
 use Kind::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Kind {
@@ -18,7 +18,7 @@ pub struct Events {
     pub track: bool,
     pub changed: bool,
 }
-type Sample = [f64; 5];
+type Sample = [f64; 6];
 fn quant(rows: &[Sample], idx: usize, p: f64) -> f64 {
     let mut a: Vec<_> = rows.iter().map(|x| x[idx]).collect();
     let i = (p * (a.len() - 1) as f64) as usize;
@@ -71,6 +71,11 @@ pub struct Section {
     moved: Option<(f64, f64, f64, f64)>,
     thin: bool,
     thin_for: f64,
+    pub env: f64,
+    pub top: Option<f64>,
+    pub base: Option<f64>,
+    pub still_for: f64,
+    pub dim: f64,
 }
 impl Section {
     pub fn new() -> Self {
@@ -95,6 +100,8 @@ impl Section {
             peak_until: -1.,
             last_drop: -99.,
             mood: [0.5, 0.3],
+            env: -40.,
+            dim: 1.,
             ..Default::default()
         }
     }
@@ -119,7 +126,11 @@ impl Section {
         for x in &mut h[..upto] {
             x[0] += dl;
             x[2] += dl;
+            x[5] += dl;
             x[1] += db
+        }
+        if self.top.is_some() {
+            self.top = Some(quant(h, 5, 0.9));
         }
         self.hi = quant(h, 0, 0.95);
         self.lo = quant(h, 0, 0.08).min(self.hi - 9.);
@@ -147,12 +158,14 @@ impl Section {
         if h.len() == 1200 {
             h.remove(0);
         }
-        h.push([loud, low, m, mid, high]);
+        h.push([loud, low, m, mid, high, self.env]);
         if h.len() > 40 && h.len().is_multiple_of(4) {
             let hi = quant(h, 0, 0.95);
             self.hi = ema(self.hi, hi, 2., 12.);
             self.lo = ema(self.lo, quant(h, 0, 0.08).min(hi - 9.), 2., 12.);
             self.low_hi = ema(self.low_hi, quant(h, 1, 0.85), 2., 8.);
+            let top = quant(h, 5, 0.9);
+            self.top = Some(ema(self.top.unwrap_or(top), top, 2., 12.));
             let mut rel: Vec<_> = h.iter().map(|x| x[1] - x[0]).collect();
             let idx = (0.85 * (rel.len() - 1) as f64) as usize;
             self.rel_hi = *rel.select_nth_unstable_by(idx, f64::total_cmp).1;
@@ -224,6 +237,34 @@ impl Section {
                 Some((dl, db, at, n))
             }
         }
+    }
+    // The reference follows only passages that carry bass, so a long break never becomes normal.
+    fn dynamics(&mut self, t: f64, dt: f64) {
+        use dim::*;
+        let bassy = smooth((self.low_slow - self.avg3 - self.rel_hi + 9.) / 4.);
+        let deep = self.top.is_some_and(|top| top - self.env >= STILL);
+        self.still_for = if bassy > 0.5 && deep {
+            self.still_for + dt
+        } else {
+            (self.still_for - if deep { 0.5 } else { 2. } * dt).max(0.)
+        };
+        // Bass that stays this quiet for long means the volume was turned down.
+        if bassy > 0.5 && (!deep || self.still_for > STAY) {
+            let base = self.base.unwrap_or(self.env);
+            let tau = if self.env > base { UP } else { FOLLOW };
+            self.base = Some(ema(base, self.env, dt, tau));
+        }
+        self.dim = self.top.map_or(1., |top| {
+            let peak = if t < self.peak_until {
+                PEAK * mix(0.3, 1., bassy)
+            } else {
+                0.
+            };
+            let normal = top.min(self.base.unwrap_or(0.) + NEAR);
+            let under = (normal - self.env - FROM - peak).max(0.);
+            let hold = HOLD * bassy * (1. - smooth((top - self.env - REACH) / 6.));
+            LEAST.max(10_f64.powf(-under / PER)).max(hold)
+        });
     }
     fn bass_event(&mut self, ev: &mut Events, t: f64, dt: f64, low: f64, high: f64) {
         if self.bass {
@@ -361,11 +402,13 @@ impl Section {
             self.avg3 = loud;
             self.fast = loud;
             self.avg12 = Some(loud);
+            self.env = loud;
             self.last_back = t;
             self.kind = Groove;
             self.since = t;
             ev.changed = true;
         }
+        self.env = loud.max(self.env - dim::DOWN * dt);
         if t >= self.next {
             self.learn(t, loud, low, mid, high)
         }
@@ -381,6 +424,7 @@ impl Section {
         self.mid = mid.max(self.mid - 26. * dt);
         self.h_fast = ema(self.h_fast, high, dt, 1.);
         self.h_slow = ema(self.h_slow, high, dt, 7.);
+        self.dynamics(t, dt);
         self.bass_event(&mut ev, t, dt, low, high);
         let v = [low - loud, mid - loud, high - loud];
         let (short, long) = self.tones.get_or_insert((v, v));

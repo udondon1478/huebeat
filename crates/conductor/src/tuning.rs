@@ -18,7 +18,9 @@ mod cue {
     pub(super) const OTHER: f64 = 2.0;
     pub(super) const FIRM: f64 = 0.55;
     pub(super) const TURN: f64 = 0.13;
-    pub(super) const EARLY: f64 = 0.25;
+    pub(super) const EARLY: f64 = 0.5;
+    pub(super) const WEAK: f64 = 0.5;
+    pub(super) const FAINT: f64 = 2.0;
     pub(super) const FAST: f64 = 0.35;
     pub(super) const GAP: f64 = 400.0;
     pub(super) const WAIT: f64 = 0.92;
@@ -35,6 +37,26 @@ mod soft {
 mod ramp {
     pub(super) const BARS: f64 = 1.5;
     pub(super) const TENSION: f64 = 0.6;
+}
+mod dim {
+    pub(super) const FROM: f64 = 5.0;
+    pub(super) const PER: f64 = 14.0;
+    pub(super) const LEAST: f64 = 0.12;
+    pub(super) const PEAK: f64 = 6.0;
+    pub(super) const HOLD: f64 = 0.7;
+    pub(super) const NEAR: f64 = 1.5;
+    pub(super) const REACH: f64 = 8.0;
+    pub(super) const STILL: f64 = 12.0;
+    pub(super) const STAY: f64 = 20.0;
+    pub(super) const UP: f64 = 3.0;
+    pub(super) const FOLLOW: f64 = 12.0;
+    pub(super) const DOWN: f64 = 12.0;
+    pub(super) const FALL: f64 = 0.5;
+    pub(super) const RISE: f64 = 0.4;
+    pub(super) const DROP: f64 = 0.09;
+    pub(super) const CALM: f64 = 8.0;
+    pub(super) const BULB: f64 = 0.5;
+    pub(super) const WOKE: f64 = 0.6;
 }
 mod breath {
     pub(super) const BASE: f64 = 0.42;
@@ -196,6 +218,7 @@ const EVENLY: f64 = 4.5;
 const BAR: f64 = 4.0;
 const WAIT: f64 = 4.0;
 const GLIDE: f64 = 0.12;
+const SEEN: f64 = 0.008;
 const CALM: [f64; 2] = [0.0, 0.7];
 const HEAT: [f64; 2] = [0.3, 0.78];
 /// 何拍ごとに光らせるか。
@@ -236,7 +259,7 @@ fn slow(id: LookId) -> Option<f64> {
 fn level(k: Kind) -> Option<f64> {
     match k {
         Idle => Some(0.07),
-        Quiet => Some(0.11),
+        Quiet => Some(0.14),
         Break => Some(0.17),
         Build => Some(0.26),
         Peak => Some(1.0),

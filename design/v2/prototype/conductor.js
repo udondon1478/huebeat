@@ -52,20 +52,26 @@ class Gate {
 const quant = (rows, i, p) => { const s = rows.map(x => x[i]).sort((x, y) => x - y); return s[Math.floor(p * (s.length - 1))] }
 const APART = 4 // 秒。門が閉じてからこれより長い無音(鳴り止んでから約5.7秒)だけ、曲の流れを初めからにする
 const EVENLY = 4.5 // dB。音量を下げた時の、低中高の下がり方の差はこれより小さい
+// 曲の強弱を、判定の区切りを待たずに明るさへ掛ける。env: 打と打の間で下がらない強さ。top: 今夜(10分)の強い所の env。その差(dB)が from を超えた分だけ、per dBごとに1/10へ
+// peak: 山場は、さらにこれだけ小さくても明るいまま(2回目のドロップが1回目より小さい曲)
+// hold: 低音と全体の釣り合いがふつうの間は、ここより暗くしない。曲の中のブレイクは低音が抜け、音量を下げた時や録音の小さい曲は低音が残る
+const DIM = { from: 5, per: 14, least: .12, peak: 6, hold: .7, near: 1.5, reach: 8, still: 12, stay: 20, up: 3, follow: 12, down: 12, fall: .5, rise: .4, drop: .09, calm: 8, bulb: .5, woke: .6 }
 class Section {
   constructor() { this.midEnv = -60; this.t = 0; this.hist = []; this.next = 0; this.lo = -34; this.hi = -14; this.lowHi = -16; this.e = .3; this.fast = -40; this.avg3 = -40; this.low = -60; this.lowSlow = -60
-    this.bass = true; this.out = 0; this.offFor = 0; this.tension = 0; this.hSlow = -50; this.hFast = -50; this.kind = 'quiet'; this.since = 0; this.peakUntil = -1; this.long = null; this.short = null; this.far = 0; this.lastTrack = 0; this.quietFor = 0; this.heat = .5; this.relHi = -3; this.avg1 = -40; this.surge = 0; this.lastSurge = -99; this.lastBack = -99 }
+    this.bass = true; this.out = 0; this.offFor = 0; this.tension = 0; this.hSlow = -50; this.hFast = -50; this.kind = 'quiet'; this.since = 0; this.peakUntil = -1; this.long = null; this.short = null; this.far = 0; this.lastTrack = 0; this.quietFor = 0; this.heat = .5; this.relHi = -3; this.avg1 = -40; this.surge = 0; this.lastSurge = -99; this.lastBack = -99; this.env = -40; this.top = null; this.base = null; this.dim = 1; this.stillFor = 0 }
   rank(m) { return this.hist.reduce((a, x) => a + clamp(.5 + (m - x[2]) / 6), 0) / this.hist.length } // 今夜(10分)の中での強さ 0..1。3dB以内の差は少しだけ効く
-  shift(dl, db, upto) { const H = this.hist; for (const x of H.slice(0, upto)) { x[0] += dl; x[2] += dl; x[1] += db }
+  shift(dl, db, upto) { const H = this.hist; for (const x of H.slice(0, upto)) { x[0] += dl; x[2] += dl; x[5] += dl; x[1] += db }
+    if (this.top !== null) this.top = quant(H, 5, .9)
     this.hi = quant(H, 0, .95); this.lo = Math.min(quant(H, 0, .08), this.hi - 9); this.lowHi = quant(db < 0 ? H.slice(-80) : H, 1, .85); if (!this.bass) { this.bass = true; this.out = this.offFor = this.inFor = 0 } }
   step(f, dt) {
     this.t += dt; const t = this.t, ev = {} // f.signal は門が決める。音が無い間は時間だけ進め、曲の記憶は止めておく
     if (!f.signal) { if (f.closed && this.kind !== 'idle') { ev.section = [this.kind, 'idle']; this.kind = 'idle'; this.since = t; this.peakUntil = -1 } return ev }
-    if (f.woke) { this.bass = true; this.out = this.offFor = this.inFor = this.quietFor = this.surge = 0; this.e = .4; this.low = this.lowSlow = f.low; this.avg1 = this.avg3 = this.fast = this.avg12 = f.loud; this.lastBack = t; this.kind = 'groove'; this.since = t; ev.section = ['idle', 'groove'] } // 無音明けを、低音が戻った山場と取り違えない
+    if (f.woke) { this.bass = true; this.out = this.offFor = this.inFor = this.quietFor = this.surge = 0; this.e = .4; this.low = this.lowSlow = f.low; this.avg1 = this.avg3 = this.fast = this.avg12 = this.env = f.loud; this.lastBack = t; this.kind = 'groove'; this.since = t; ev.section = ['idle', 'groove'] } // 無音明けを、低音が戻った山場と取り違えない
+    this.env = Math.max(f.loud, this.env - DIM.down * dt)
     {
-      if (t >= this.next) { this.next = t + .5; this.hist.push([f.loud, f.low, this.avg12 ?? f.loud, f.mid, f.high]); if (this.hist.length > 1200) this.hist.shift()
+      if (t >= this.next) { this.next = t + .5; this.hist.push([f.loud, f.low, this.avg12 ?? f.loud, f.mid, f.high, this.env]); if (this.hist.length > 1200) this.hist.shift()
         if (this.hist.length > 40 && this.hist.length % 4 === 0) { const q = (i, p) => { const a = this.hist.map(x => x[i]).sort((x, y) => x - y); return a[Math.floor(p * (a.length - 1))] }
-          const hi = q(0, .95), lo = Math.min(q(0, .08), hi - 9); this.hi = ema(this.hi, hi, 2, 12); this.lo = ema(this.lo, lo, 2, 12); this.lowHi = ema(this.lowHi, q(1, .85), 2, 8); const rel = this.hist.map(x => x[1] - x[0]).sort((x, y) => x - y); this.relHi = rel[Math.floor(.85 * (rel.length - 1))] }
+          const hi = q(0, .95), lo = Math.min(q(0, .08), hi - 9); this.hi = ema(this.hi, hi, 2, 12); this.lo = ema(this.lo, lo, 2, 12); this.lowHi = ema(this.lowHi, q(1, .85), 2, 8); this.top = ema(this.top ?? q(5, .9), q(5, .9), 2, 12); const rel = this.hist.map(x => x[1] - x[0]).sort((x, y) => x - y); this.relHi = rel[Math.floor(.85 * (rel.length - 1))] }
         this.heat = this.hist.length < 60 ? .5 : this.rank(this.avg3); this.strong = this.strong ? this.heat > .45 : this.heat > .58 }
     }
     // 低音と全体の釣り合いはふつうなのに小さい音が続き、低中高がそろって下がった: 音量を下げた。過去の側をずらして、今の音をふつうとみなす。ばらばらに下がったのは弱い曲や場面なので、ずらさない。拍の確信は使わない
@@ -83,6 +89,14 @@ class Section {
     this.fast = Math.max(f.loud, this.fast - 26 * dt); this.avg3 = ema(this.avg3, f.loud, dt, 3); this.avg1 = ema(this.avg1, f.loud, dt, 1); this.avg12 = ema(this.avg12 ?? f.loud, f.loud, dt, 8)
     this.low = Math.max(f.low, this.low - 26 * dt); this.lowSlow = ema(this.lowSlow, this.low, dt, .5)
     this.midEnv = Math.max(f.mid, this.midEnv - 26 * dt); this.hFast = ema(this.hFast, f.high, dt, 1); this.hSlow = ema(this.hSlow, f.high, dt, 7)
+    // 比べる相手 base は、低音が鳴っている間の強さ。低音のある所だけで動くので、音量を下げた曲には十数秒で追いつき、ブレイクの間は止まったまま(長く続いても慣れない)
+    const bassy = smooth(this.lowSlow - this.avg3, this.relHi - 9, this.relHi - 5)
+    // still: 強い所よりこれ以上小さければ、低音があっても静かな場面とみなして止める。それが stay 秒続いたら、音量を下げたとみなして動かす
+    const deep = this.top !== null && this.top - this.env >= DIM.still
+    this.stillFor = bassy > .5 && deep ? this.stillFor + dt : Math.max(0, this.stillFor - (deep ? .5 : 2) * dt)
+    if (bassy > .5 && (!deep || this.stillFor > DIM.stay)) this.base = ema(this.base ?? this.env, this.env, dt, this.env > (this.base ?? this.env) ? DIM.up : DIM.follow)
+    const under = this.top === null ? 0 : Math.max(0, Math.min(this.top, (this.base ?? 0) + DIM.near) - this.env - DIM.from - (t < this.peakUntil ? DIM.peak * mix(.3, 1, bassy) : 0))
+    this.dim = Math.max(DIM.least, 10 ** (-under / DIM.per), DIM.hold * bassy * (1 - smooth(this.top - this.env, DIM.reach, DIM.reach + 6)))
     // 低音の有無。切る判定は遅く、入る判定は速い。
     if (this.bass) { this.offFor = this.lowSlow < this.lowHi - 11 && (this.hist.length < 60 || this.lowSlow - this.avg3 < this.relHi - 5) ? this.offFor + dt : 0; if (this.offFor > 1.1) { this.bass = false; this.out = 1.1; this.outLow = this.lowSlow; this.midOut = [this.midEnv, this.hFast] } }
     else { this.out += dt; this.outLow = ema(this.outLow ?? f.low, Math.min(f.low, this.lowHi - 6), dt, 1.5); this.midOut = [ema(this.midOut[0], this.midEnv, dt, 8), ema(this.midOut[1], this.hFast, dt, 8)]
@@ -253,7 +267,7 @@ const LOOKS = {
 // solo: 試し画面で1つだけ見る時の間隔。SLOW: 「流れ」の強さが slow 未満の時だけ、既定と違う間隔の光り方
 const EVERY = { idle: 4, quiet: 4, break: 4, build: 2, groove: 2, drive: 1, peak: 1 }, SOFT = { low: .22, high: .38, slow: .5 }, WAIT = 4, RISE = { bars: 1.5, tension: .6 }
 const SOLO = { drift: 4, rest: 4, tide: 2, pass: 2, swap: 2, heart: 1, call: 1, full: 1, rise: 2 }, SLOW = { drift: 4, rest: 4 }
-const LEVEL = { idle: .07, quiet: .11, break: .17, build: .26, peak: 1 }, HEAT = [.3, .78] // 流れ・力強く: 今夜の中での強さに比例
+const LEVEL = { idle: .07, quiet: .14, break: .17, build: .26, peak: 1 }, HEAT = [.3, .78] // 流れ・力強く: 今夜の中での強さに比例
 // 光り方ごとの平均の明るさの差をならす。試し画面では使わない
 // 山場の拍の頭だけ白を混ぜる割合、細かい音で電球の色を広げる幅、スネアで隣の色へ寄せる幅
 const SPARK = .3, FINE = .22, SNARE = .4
@@ -261,13 +275,15 @@ const GLIDE = .12 // 秒×拍
 const CALM = [0, .7] // 間を空けている時は、休みの浅さをこれだけに減らす(主役、ほかの灯)。間も空け、動きも浅くすると、二重に弱くなる
 const EVEN = { drift: .85, rest: 1.12, tide: 1.17, pass: .92, swap: 1, heart: 1.04, call: 1.38, full: 1, rise: 1.18 }
 
+const SEEN = .008 // 音がある間の、一番明るい灯の下限
+
 class Conductor {
   constructor(lamps, seed = 7, noiseFloor = null) {
     const S = lamps.filter(l => l.strip), B = lamps.filter(l => !l.strip).sort((a, b) => a.x - b.x), M = S.length ? S : B.slice(0, 1), R = S.length ? B : B.slice(1)
     const order = lamps.slice().sort((a, b) => a.x - b.x)
     this.lamps = lamps.map(l => { const lead = M.includes(l), g = lead ? M : R; return { ...l, lead, i: g.indexOf(l), n: g.length, all: order.indexOf(l), N: lamps.length } })
     this.gate = new Gate(noiseFloor); this.sec = new Section(); this.clock = new BeatClock(); this.prevOff = 0; this.lastAt = null; this.waveAt = null; this.lift = 0; this.lastBar = null; this.seed = seed; this.t = 0; this.pal = PALETTES[11]; this.palFrom = this.pal; this.palT = 1; this.palDur = 1; this.palHist = ['candle']; this.palAt = 0
-    this.look = 'drift'; this.prev = 'drift'; this.lookAt = 0; this.x = 1; this.xDur = 2; this.lookHist = []; this.dwell = 30; this.level = .05; this.out = lamps.map(() => [0, 0, 0]); this.pick = 0; this.accent = false; this.keep = false; this.bias = 1; this.manualUntil = -1; this.bloom = 0; this.rest = 0; this.dropAt = -9; this.anim = 0; this.started = false; this.log = []; this.cue = 'beat'; this.low = false; this.ahead = false; this.still = 1; this.fine = 0; this.fineN = 0; this.back = [0, 0, 0, 0]; this.slot = 0; this.now = null; this.soft = false; this.tight = false; this.snap = 0; this.widen = 0; this.built = -99
+    this.look = 'drift'; this.prev = 'drift'; this.lookAt = 0; this.x = 1; this.xDur = 2; this.lookHist = []; this.dwell = 30; this.level = .05; this.out = lamps.map(() => [0, 0, 0]); this.pick = 0; this.accent = false; this.keep = false; this.bias = 1; this.manualUntil = -1; this.bloom = 0; this.rest = 0; this.dropAt = -9; this.anim = 0; this.started = false; this.log = []; this.cue = 'beat'; this.low = false; this.ahead = false; this.still = 1; this.fine = 0; this.fineN = 0; this.back = [0, 0, 0, 0]; this.slot = 0; this.now = null; this.soft = false; this.tight = false; this.snap = 0; this.widen = 0; this.built = -99; this.dim = 1
     for (let i = 0; i < 3; i++) this.rnd() } // 種は 1〜2147483646。演奏ごとに変える
   // 動き方の切り替え。光り方、配色、流れ、時計の位置は続くので、暗転も飛びも無い
   setCue(cue) { if (cue === this.cue) return; this.cue = cue; this.log.push([this.t, 'cue', cue, 'hand']) }
@@ -342,7 +358,8 @@ class Conductor {
     let target = LEVEL[kind] ? LEVEL[kind] * mix(.85, 1.1, this.sec.e) : mix(...HEAT, this.sec.heat); target = Math.min(1, target * this.bias * swell2 * (1 + .35 * this.lift))
     if (kind === 'idle' && G.ever) target = this.level // 無音で消える間は、門の余韻だけで下げる
     this.level = ema(this.level, target, dt, ev.drop > .45 || (kind === 'peak' && target > this.level) ? .09 : target > this.level ? 1.4 : 2.2)
-    if (fixed) this.level = this.fixed
+    if (G.woke) this.dim = Math.max(this.dim, DIM.woke); this.dim = ema(this.dim, this.sec.dim, dt, (this.low ? DIM.calm : 1) * (ev.drop > .45 ? DIM.drop : this.sec.dim > this.dim ? DIM.rise : DIM.fall)) // おだやか出力は明滅の上限が1回なので、ゆっくり動かす
+    if (fixed) { this.level = this.fixed; this.dim = 1 }
     this.x = clamp(this.x + dt / this.xDur); this.palT = clamp(this.palT + dt / this.palDur)
     const open = 1 - smooth(this.t - this.dropAt, .7, 1.5) // 山場の入りは、開いたまま約1秒保ってから拍を刻む。続けて刻むと点滅の上限に当たって止まる
     // 合図の瞬間にだけ新しくなる値(latch)。なめらかさは最後の灯の追従だけで付ける。ここで長く移すと、リボンが下がり始めた後も電球が上がり、部屋の平均が1拍に2回上下する。立ち上がりが無い間と、開いている間は、毎回新しくする
@@ -353,9 +370,10 @@ class Conductor {
     if (C.cued) this.snap = snap
     const A = this.aim, m = this.now, glide = key => far && m && !flow ? ema(m[key], A[key], dt, GLIDE * E) : A[key]
     if (C.cued || flow || far)
-      this.now = { span: E, n: Math.floor((kn + 1e-6) / E), np: Math.floor((kp + 1e-6) / E), low: this.low, t: this.anim, k: Math.floor(kn + 1e-6), kp: Math.floor(kp + 1e-6), still: this.still, tension: glide('tension'), pick: this.pick, accent: this.accent, level: glide('level'), rest: glide('rest'), fine: glide('fine'), snap: far && m ? ema(m.snap, this.snap, dt, GLIDE * E) : snap, X, look: this.look, prev: this.prev, held: this.hold,
+      this.now = { span: E, n: Math.floor((kn + 1e-6) / E), np: Math.floor((kp + 1e-6) / E), low: this.low, t: this.anim, k: Math.floor(kn + 1e-6), kp: Math.floor(kp + 1e-6), still: this.still, tension: glide('tension'), pick: this.pick, accent: this.accent, level: glide('level'), dim: C.cued || flow ? this.dim : m.dim, rest: glide('rest'), fine: glide('fine'), snap: far && m ? ema(m.snap, this.snap, dt, GLIDE * E) : snap, X, look: this.look, prev: this.prev, held: this.hold,
         cols: [0, 1, 2].map(i => { const a = tint(this.palFrom.c[i]), b = tint(this.pal.c[i]); return a.map((v, j) => mix(v, b[j], PT)) }) }
     const n = this.now, ph = far ? tail.bind(null, C.run, E) : hit.bind(null, k), amp = C.amp, live = d => amp * ph(d)
+    const dim = n.dim = Math.min(n.dim, this.dim) // 合図の間は、暗くなる方だけ動く。明るくなるのは合図から。行き来すると関所が止める
     const air = fixed ? 1 : G.air, spark = kind === 'peak' && !this.low ? SPARK * live(7) * (1 - this.still) : 0
     const pose = (L, i) => { const s = { ...n, hit: live }
       const one = (id, k, m) => { s.k = k; s.n = m; const b = LOOKS[id].f(L, s)
@@ -364,11 +382,11 @@ class Conductor {
       const b = one(n.look, n.k, n.n); if (n.X >= 1) return b; const a = n.held ? n.held[i] : one(n.prev, n.kp, n.np); return a.map((x, j) => mix(x, b[j], n.X)) }
     const val = []; this.frame = this.lamps.map((L, i) => {
       const v = val[i] = pose(L, i), c = n.cols[0].map((x, j) => mix(mix(mix(x, n.cols[1][j], v[1]), n.cols[2][j], v[2]), 1, spark))
-      const y = clamp(n.level * v[0]), warm = smooth(.05 - y, 0, .05) * .5, w0 = tint([60, .12]), o = this.out[i]
+      const y = clamp(n.level * dim * (L.lead ? 1 : dim ** DIM.bulb) * v[0]), warm = smooth(.02 - y, 0, .02) * .5, w0 = tint([60, .12]), o = this.out[i]
       return this.out[i] = o.map((p, j) => { const x = mix(c[j], w0[j], warm) * y; return ema(p, x, dt, x > p ? .02 : .07) }) }); this.val = val // 灯具より速い変化を作らない
     if (!fixed && this.bias > 0) { // 音がある間と、最初の音を待つ間は、見える下限を保つ。無音なら門が消す
       const max = Math.max(...this.out.flat())
-      if (max > 0 && max < .021) for (const rgb of this.out) for (let j = 0; j < 3; j++) rgb[j] *= .021 / max
+      if (max > 0 && max < SEEN) for (const rgb of this.out) for (let j = 0; j < 3; j++) rgb[j] *= SEEN / max
       if (air < 1) this.frame = this.frame.map(rgb => rgb.map(v => v * air)) }
     return this.frame }
 }
@@ -381,6 +399,6 @@ class Flash { constructor() { this.lo = this.hi = 0; this.dir = 0; this.edge = f
     else { this.lo = Math.min(this.lo, v); this.hi = Math.max(this.hi, v) } return this.done.length } }
 // 旧い評価用の入力(連続した拍番号)を契約の形に直す
 function heard(f) { const g = f.grid; return { hits: f.hits, at_ms: f.t * 1000, low: f.low, mid: f.mid, high: f.high, loud: f.loud, signal: f.signal, grid: g && g.conf > 0 && g.bpm > 0 ? { period_ms: 60000 / g.bpm, anchor_ms: f.t * 1000 - (g.beat - Math.floor(g.beat)) * 60000 / g.bpm, downbeat: g.bar == null ? null : ((Math.floor(g.beat) % 4) + 4) % 4, confidence: g.conf } : null } }
-root.Huebeat = { heard, BAR, EVERY, SOFT, RISE, WAIT, SOLO, SLOW, CALM, GLIDE, APART, EVENLY, Gate, BeatClock, GATE, CUE, SPARK, FINE, SNARE, Conductor, Section, Flash, T, LOOKS, PALETTES, LEVEL, HEAT, EVEN, tint, clamp, mix, smooth }
+root.Huebeat = { heard, BAR, EVERY, SOFT, RISE, WAIT, SOLO, SLOW, CALM, GLIDE, DIM, SEEN, APART, EVENLY, Gate, BeatClock, GATE, CUE, SPARK, FINE, SNARE, Conductor, Section, Flash, T, LOOKS, PALETTES, LEVEL, HEAT, EVEN, tint, clamp, mix, smooth }
 if (typeof module !== 'undefined') module.exports = root.Huebeat
 })(typeof globalThis !== 'undefined' ? globalThis : this)

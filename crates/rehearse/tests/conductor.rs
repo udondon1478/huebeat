@@ -22,7 +22,7 @@ fn check(values: impl IntoIterator<Item = f64>, expected: &[&str], at: u64) {
     assert_eq!(values.len(), expected.len());
     for (v, x) in values.iter().zip(expected) {
         assert!(
-            (v - x.parse::<f64>().unwrap()).abs() < 0.01,
+            (v - x.parse::<f64>().unwrap()).abs() < 0.0005,
             "{at} {v} expected {x}"
         )
     }

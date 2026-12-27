@@ -403,15 +403,30 @@ impl Stage {
             if delayed.is_some() {
                 time::sleep(Duration::from_millis(35)).await;
             }
-            if discard(
-                black,
-                self.clock.now_ms().saturating_sub(now),
-                crate::platform::suspend_state().0,
-                op.cancellation.is_cancelled(),
-            ) {
+            let age = self.clock.now_ms().saturating_sub(now);
+            let suspended = crate::platform::suspend_state().0;
+            let cancelled = op.cancellation.is_cancelled();
+            let note = |reason: &str, elapsed: u64| {
+                hue_client::diag::try_record(format!(
+                    "show_ms={} frame={reason} elapsed_ms={elapsed} black={black}",
+                    now - start
+                ));
+            };
+            if discard(black, age, suspended, cancelled) {
+                note(
+                    if cancelled {
+                        "cancelled"
+                    } else if suspended {
+                        "suspended"
+                    } else {
+                        "stale"
+                    },
+                    age,
+                );
                 continue;
             }
             if !black && matches!(status, Ok(SinkHealth::Ready)) && !sink.can_submit(now) {
+                note("rate_limit", age);
                 continue;
             }
             let result = if matches!(status, Ok(SinkHealth::Ready)) || stopping {
@@ -424,6 +439,20 @@ impl Stage {
                 None
             };
             let done = self.clock.now_ms();
+            let elapsed = done - now;
+            if elapsed > 50 {
+                note("slow", elapsed);
+            }
+            match result.as_ref().map(|r| &r.delivery) {
+                Some(Delivery::NotSent) => note("not_sent", elapsed),
+                Some(Delivery::Unknown) => note("unknown", elapsed),
+                None if op.cancellation.is_cancelled() => note("cancelled", elapsed),
+                None if !stopping && !matches!(status, Ok(SinkHealth::Ready)) => {
+                    note("unavailable", elapsed)
+                }
+                None => note("failed", elapsed),
+                _ => {}
+            }
             if result.is_some_and(|r| {
                 matches!(r.delivery, Delivery::SentUnconfirmed | Delivery::Simulated)
             }) {
