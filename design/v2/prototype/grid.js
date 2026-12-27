@@ -16,7 +16,7 @@ const G = {
   turn: .2, ratio: .3,                            // 起きにくい乗り換え(半拍ずれ、3対2など)の割引
   keep: .1,                                       // 当てはめに混ぜる、今までの格子の拍の重さ
   hole: 300,                                      // 窓の終わりがこのコマ数(窓の長さ)より長く空いたら、間を聴いていないので、はじめからやり直す
-  brief: 15, blank: 20, since: 100, few: 2, apart: .45, settle: 200, // 音が途切れた後。brief コマ以下の途切れは疑わない。それより長ければ、続きの音が since コマ、山の強さの和が few たまった時に、格子を外れる割合が apart を超えれば別の曲とみなす。blank コマより長い途切れの後は、見分けるまで使わない。別の曲なら、settle コマ聴くまで使わない
+  brief: 15, blank: 20, since: 100, few: 2, apart: .45, settle: 200, regret: 750, // 音が途切れた後。brief コマ以下の途切れは疑わない。それより長ければ、続きの音が since コマ、山の強さの和が few たまった時に、格子を外れる割合が apart を超えれば別の曲とみなす。blank コマより長い途切れの後は、見分けるまで使わない。別の曲なら、settle コマ聴くまで使わない。同じ曲とみなした後も、regret コマの間に外れが times 回続けば、別の曲だったとみなす
   young: .1, old: .25, wary: .3, forget: 5, faint: [.5, .6], // 確信度: できたばかりの引き算、10秒続いた時の足し算、起きにくい乗り換えの後の引き算(はっきりするか、別の格子に負けずに forget 秒続くまで)、使わない山の高さとふつうに使う高さ
   astray: .55, times: 2, cap: .3,                 // 最近の山がこの割合より格子を外れた回が続いたら(回数)、確信度をここまで下げて早く手放す。曲が替わった直後のため
   half: .35, full: .6,                            // 弱い拍が強い拍のこの割合を下回れば半分の速さ、上回れば戻す
@@ -25,7 +25,7 @@ const G = {
 const sig = x => 1 / (1 + Math.exp(-x)), mod = (a, n) => ((a % n) + n) % n
 class Tracker {
   constructor() { this.reset() }
-  reset() { this.windows = []; this.cur = null; this.rival = null; this.votes = new Float64Array(8); this.half = null; this.low = 0; this.lag = 0; this.off = 0; this.dt = 1; this.from = -Infinity; this.cut = null; this.seen = -Infinity }
+  reset() { this.windows = []; this.cur = null; this.rival = null; this.votes = new Float64Array(8); this.half = null; this.low = 0; this.lag = 0; this.off = 0; this.dt = 1; this.from = -Infinity; this.cut = null; this.past = null; this.seen = -Infinity }
   // 窓の重なりを、端を軽くして平均する(今までと同じ)
   stitch(end) {
     const start = Math.max(0, end - KEEP), n = end - start, b = new Float64Array(n), d = new Float64Array(n), w = new Float64Array(n)
@@ -54,8 +54,9 @@ class Tracker {
     let off = 0, all = 0; if (p) { if (this.n - from < G.since) return
       for (const [t, , k] of this.peaks) if (t > from + 5) { const z = (t + start - was) / p; all += k; if (Math.abs(z - Math.round(z)) * p > 2) off += k }
       if (all < G.few) return }
-    this.cut = null; if (p && off <= G.apart * all) return // 同じ曲の続き
-    this.from = at; this.cur = this.rival = null; this.lo = Math.max(this.lo, from); this.weigh(G.tau) }
+    this.cut = null; if (p && off <= G.apart * all) { this.past = { at, until: start + this.n + G.regret }; return } // 同じ曲の続き
+    this.forget(at, start) }
+  forget(at, start) { this.from = at; this.cur = this.rival = this.past = null; this.lo = Math.max(this.lo, at - start); this.weigh(G.tau) }
   // 山の時刻に直線を当て、周期と位置を細かく直す。old: 今までの格子。その直近の拍も弱い山として混ぜ、山の少ない所で流されないようにする
   refine(g, old) { let { p, a } = g; const m = old ? Array.from({ length: 12 }, (_, i) => [old.a - i * old.p, G.keep]) : []
     for (const tol of [2.6, 2]) { let n = 0, sx = 0, sy = 0, xx = 0, xy = 0
@@ -73,6 +74,7 @@ class Tracker {
     const { start, n, b, d } = this.stitch(end); this.n = n; this.lo = Math.max(1, n - G.span * 50, this.from - start)
     this.near = new Float64Array(n); this.b = b; for (let i = this.lo; i < n; i++) this.near[i] = Math.max(b[i - 1], b[i], b[i + 1] ?? 0)
     this.weigh(G.tau); if (this.cut) this.judge(start)
+    else if (this.past) { if (end > this.past.until) this.past = null; else if (this.off >= G.times) this.forget(this.past.at, start) } // 同じ曲とみなしたのが見誤りだった
     this.heard = end - this.from
     let best = this.best(), cur = this.cur, odd = false
     if (cur) { const a = cur.at - start, back = a + Math.round((n - 1 - a) / cur.p) * cur.p; let q = { p: cur.p, a: back, e: 0 } // 今の格子のまわりだけを試す
