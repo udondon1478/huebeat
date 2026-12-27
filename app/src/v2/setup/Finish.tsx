@@ -1,3 +1,4 @@
+import { restoreTitle } from './restore'
 import { useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { drawNight, layout, type Sample } from '../play/draw'
@@ -37,7 +38,8 @@ export function Finish({view,send,warning}:{view:AppView,send:(a:Action)=>void,w
   const resume=screen==='resume', ending=screen==='ending', failed=screen==='endfail'
   const elapsed=p?Math.max(0,p.at_ms-p.started_ms):0
   const start=new Date((view.ended_at||Date.now())-elapsed).toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'})
-  const names=view.failed_lamps.map(v=>s.lamps.find(l=>l.id===v.lamp_id)?label(s,v.lamp_id):v.name).join('、')
+  const title=restoreTitle(view.failed_lamps.map(v=>v.lamp_id),id=>
+    s.lamps.some(l=>l.id===id)?label(s,id):undefined)
   const rest=Math.max(0,s.lamps.length-view.pending)
   const done=<button onClick={()=>send('done')}>今日は準備からやり直す</button>
   const close=<button onClick={()=>send('close')}>閉じる</button>
@@ -47,15 +49,15 @@ export function Finish({view,send,warning}:{view:AppView,send:(a:Action)=>void,w
   </div>
   const broken=screen==='error'
   return <main lang="ja" className="stage finish">
-    {broken||failed?<><h1>{broken?'復元記録を読めません':names?names+' だけ元に戻せていません':'灯を元に戻せていません'}</h1>
-    {warning?.includes('診断記録')||warning?.includes('退避')||warning?.includes('操作を反映')?<p className="warning" role="status">{warning}</p>:
+    {broken||failed?<><h1>{broken?'復元記録を読めません':title}</h1>
+    {warning?<p className="warning" role="status">{warning}</p>:
       <p>{broken?'記録を保護しています。保存先を確認してください。':<>{rest>0&&`ほかの${rest}灯は戻りました。`}接続と電源を確かめて、もう一度戻してください。</>}</p>}
     <div className="options">{!broken&&<button className="go" onClick={()=>send('restore')}>もう一度戻す</button>}
       <button onClick={()=>setConfirm(true)}>戻すのをあきらめて準備へ</button>{close}</div>
     {records}
     {confirm&&<dialog className="prepareConfirm" ref={el=>{if(el&&!el.open)el.showModal()}} onCancel={()=>setConfirm(false)}>
       <h2>灯を元に戻すのをあきらめますか？</h2>
-      <p>記録を別名で残し、自動で戻すのをやめます。<br/>使う灯を Hue アプリで普段の明かりに戻してから進んでください。</p>
+      <p>復元記録と、読めない登録ファイルがあればそのファイルも別名で残し、自動で戻すのをやめます。<br/>使う灯を Hue アプリで普段の明かりに戻してから進んでください。</p>
       <button onClick={()=>setConfirm(false)}>やめる</button>
       <button onClick={()=>{setConfirm(false);send({archive_restore:{reset_lights:true}})}}>普段の明かりに戻したので準備へ</button>
     </dialog>}</>:resume?<><h1>前回の用意で始めます</h1>

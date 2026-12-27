@@ -515,16 +515,24 @@ impl Stage {
             }
             s.page("ending");
         }
+        let mut reason = "接続と電源を確かめて、もう一度戻してください";
         if let Ok(Some(old)) = self.hue.pending() {
-            let _ = self
+            if let Err(error) = self
                 .hue
                 .retry(&old, &self.op(&Cancellation::default(), 10000))
-                .await;
+                .await
+            {
+                reason = lifecycle::restore_reason(error.kind);
+            }
         }
         let pending = self.hue.pending();
         let mut s = self.inner.lock().unwrap();
         s.view.restored = matches!(pending, Ok(None));
-        s.trouble.bridge = None;
+        s.trouble.bridge = (!s.view.restored).then_some(if self.hue.registry_unreadable() {
+            "登録を読めません。保存先を確認してください"
+        } else {
+            reason
+        });
         s.view.failed_lamps = pending.ok().flatten().map_or_else(Vec::new, |r| r.pending);
         s.view.pending = s.view.failed_lamps.len();
         s.view.screen = if s.view.restored { "ended" } else { "endfail" };
@@ -554,7 +562,7 @@ impl Stage {
         next.target = None;
         next.confirmed = false;
         let mut written = false;
-        if self.unreadable_registry || self.hue.archive_restore(|| {
+        if self.hue.archive_restore(|| {
             next.save(&self.dir)?;
             written = true;
             Ok(())
@@ -562,7 +570,11 @@ impl Stage {
             if written {
                 let _ = s.prefs.save(&self.dir);
             }
-            s.trouble.bridge = Some("記録を退避できません。保存先を確認してください");
+            s.trouble.bridge = Some(if self.hue.registry_unreadable() {
+                "登録を退避できません。保存先を確認してください"
+            } else {
+                "記録を退避できません。保存先を確認してください"
+            });
             return Err(());
         }
         s.trouble.bridge = None;

@@ -1,7 +1,9 @@
 use super::*;
+mod recording;
 use conductor::{Conductor, Kind, LookId, PaletteId};
 use core_types::{Delivery, LightChannel, LightFrame, OutputLamp, SinkHealth};
 use guard::{Guard, Policy};
+use recording::{Recording, Row};
 use std::io::{BufWriter, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 fn seed() -> u64 {
@@ -134,6 +136,46 @@ fn retention_excludes_current_and_unrelated_files() {
     assert!(active.exists() && dir.join("my.csv").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
+// Only the controls needed by a frame. Keep the cancellation token live
+// even if a window snapshot temporarily prevents us reading fresh controls.
+struct Controls {
+    frame: Cancellation,
+    blackout: bool,
+    low: bool,
+    cap: u8,
+    ahead_ms: u64,
+    brightness: u8,
+    panel: bool,
+    strength: f32,
+    allowed: bool,
+    cooldown: u64,
+    identify: Option<String>,
+    dark_test: bool,
+}
+
+impl Controls {
+    fn strobe_allowed(s: &State) -> bool {
+        !s.preview && s.prefs.setup.strobe_allowed && s.prefs.confirmed && !s.prefs.low
+    }
+
+    fn read(s: &State) -> Self {
+        Self {
+            frame: s.frame.clone(),
+            blackout: s.prefs.blackout,
+            low: s.prefs.low,
+            cap: s.prefs.cap,
+            ahead_ms: s.prefs.ahead_ms,
+            brightness: s.desk.master,
+            panel: s.desk.panel,
+            strength: s.desk.strength,
+            allowed: Self::strobe_allowed(s),
+            cooldown: s.desk.cooldown,
+            identify: s.view.setup.identifying.clone(),
+            dark_test: s.view.screen == "setup-dark",
+        }
+    }
+}
+
 impl Stage {
     pub(super) async fn play(
         &self,
@@ -145,18 +187,26 @@ impl Stage {
     ) {
         let places = crate::adapters::places(lamps);
         let seed = seed();
-        let mut out = (!self.inner.lock().unwrap().preview)
-            .then(|| record(&self.dir, seed).ok())
-            .flatten();
-        let noise = self.inner.lock().unwrap().prefs.noise_floor_db;
+        let (previewing, noise) = {
+            let s = self.inner.lock().unwrap();
+            (s.preview, s.prefs.noise_floor_db)
+        };
+        let out = if previewing {
+            None
+        } else {
+            self.csv_dropped.store(0, Ordering::Relaxed);
+            Recording::start(self, seed)
+        };
+        let mut record_failed = !previewing && out.is_none();
         let mut conductor = Conductor::new(&places, seed, noise);
-        {
+        let mut p = {
             let mut s = self.inner.lock().unwrap();
             s.desk.release(self.clock.now_ms());
             let cooldown = s.desk.cooldown;
             s.desk = Default::default();
             s.desk.cooldown = cooldown;
-        }
+            Controls::read(&s)
+        };
         let mail = {
             let mut archive = self.archive.lock().unwrap();
             *archive = Default::default();
@@ -167,7 +217,7 @@ impl Stage {
         let mut since = 0;
         let mut preview = conductor.clone();
         let mut guard = Guard::new(lamps.len());
-        let sound = (!self.inner.lock().unwrap().preview).then(|| sound::start(self, input));
+        let sound = (!previewing).then(|| sound::start(self, input));
         let mut osc = sound
             .as_ref()
             .and(self.osc_target.as_deref())
@@ -177,7 +227,6 @@ impl Stage {
         let mut stopping_frames = 0;
         let mut reconnected = None;
         let start = self.clock.now_ms();
-        let mut last_flush = start;
         let mut pending =
             std::collections::VecDeque::<(u64, u64, guard::Light, &'static str)>::with_capacity(8);
         let mut playing_since = None;
@@ -189,44 +238,31 @@ impl Stage {
             }
             let now = self.clock.now_ms();
             due = now + 20;
-            let (
-                p,
-                op,
-                brightness,
-                panel,
-                strength,
-                allowed,
-                strobe,
-                cooldown,
-                actions,
-                previewing,
-                identify,
-                dark_test,
-            ) = {
-                let mut s = self.inner.lock().unwrap();
-                s.frame = Cancellation::default();
-                let allowed =
-                    !s.preview && s.prefs.setup.strobe_allowed && s.prefs.confirmed && !s.prefs.low;
-                let enabled = allowed && !s.prefs.blackout && !c.is_cancelled();
-                conductor.set_low_stimulation(s.prefs.low);
-                let (strobe, actions) = s.desk.tick(now, &mut conductor, enabled);
-                (
-                    s.prefs.clone(),
-                    self.op(&s.frame, 250),
-                    s.desk.master,
-                    s.desk.panel,
-                    s.desk.strength,
-                    allowed,
-                    strobe,
-                    s.desk.cooldown.saturating_sub(now),
-                    actions,
-                    s.preview,
-                    s.view.setup.identifying.clone(),
-                    s.view.screen == "setup-dark",
-                )
+            let (strobe, actions) = match self.inner.try_lock() {
+                Ok(mut s) => {
+                    s.frame = Cancellation::default();
+                    let enabled =
+                        Controls::strobe_allowed(&s) && !s.prefs.blackout && !c.is_cancelled();
+                    let tick = s.desk.tick(now, enabled);
+                    p = Controls::read(&s);
+                    tick
+                }
+                // Never extend a strobe lease from cached state.
+                Err(std::sync::TryLockError::WouldBlock) => (false, Vec::new()),
+                Err(std::sync::TryLockError::Poisoned(_)) => panic!("stage state poisoned"),
             };
+            conductor.set_low_stimulation(p.low);
+            for &action in &actions {
+                conductor.hand(action);
+            }
             let stopping = c.is_cancelled();
-            let black = p.blackout || stopping || dark_test;
+            let black = p.blackout || stopping || p.dark_test || p.frame.is_cancelled();
+            let op = if black {
+                self.op(&Cancellation::default(), 250)
+            } else {
+                self.op(&p.frame, 250)
+            };
+            let identify = p.identify.clone();
             let (mut h, lost, missing) = sound
                 .as_ref()
                 .map_or((sound::quiet(now), false, false), |rx| *rx.borrow());
@@ -240,8 +276,8 @@ impl Stage {
             let policy = Policy {
                 blackout: black,
                 cap: p.cap as f64 / 100.,
-                master: master(now, reconnected, black) * f64::from(brightness) / 100.,
-                strobe_allowed: allowed,
+                master: master(now, reconnected, black) * f64::from(p.brightness) / 100.,
+                strobe_allowed: p.allowed,
                 strobe_held: strobe,
                 low_stimulation: p.low,
                 ..Default::default()
@@ -261,7 +297,7 @@ impl Stage {
             let mut light = show.step(&h, now + p.ahead_ms);
             if let Some(id) = &identify {
                 for (lamp, rgb) in lamps.iter().zip(&mut light) {
-                    *rgb = if !dark_test && &lamp.id == id {
+                    *rgb = if !p.dark_test && &lamp.id == id {
                         [0.45, 0.38, 0.30]
                     } else {
                         [0.; 3]
@@ -337,33 +373,20 @@ impl Stage {
                     .max()
                     .unwrap_or(0);
                 let dark = sent.iter().flatten().all(|x| *x == 0.);
-                if let Some(log) = &mut out {
-                    let result = writeln!(
-                        log,
-                        "{},{:?},{:?},{:?},{},{},{},{},{},{},{}",
-                        done - start,
-                        v.kind,
-                        v.look,
-                        v.palette,
-                        h.grid.is_some(),
+                if let Some(log) = &out {
+                    record_failed |= !log.push(Row {
+                        ms: done - start,
+                        flow: v.kind,
+                        look: v.look,
+                        palette: v.palette,
+                        beat: h.grid.is_some(),
                         held,
-                        done - now,
-                        resumed,
-                        dark,
+                        send_ms: done - now,
+                        reconnect: resumed,
+                        black: dark,
                         flashes,
-                        policy.master
-                    )
-                    .and_then(|_| {
-                        if done - last_flush >= 1000 {
-                            last_flush = done;
-                            log.flush()
-                        } else {
-                            Ok(())
-                        }
+                        master: policy.master,
                     });
-                    if result.is_err() {
-                        out = None
-                    }
                 }
                 if !previewing {
                     let origin = *playing_since.get_or_insert(done);
@@ -386,34 +409,7 @@ impl Stage {
                     }
                 }
                 resumed = false;
-                let mut s = self.inner.lock().unwrap();
-                s.desk.disconnected = None;
-                if s.view.screen == "resume" && !stopping {
-                    s.view.screen = "play";
-                }
-                if previewing && !black && !s.prefs.blackout && !dark && !held {
-                    if s.view.screen == "setup-lamps"
-                        && identify == s.view.setup.identifying
-                        && lamps.iter().zip(&sent).any(|(l, rgb)| {
-                            Some(&l.id) == identify.as_ref() && rgb.iter().any(|v| *v > 0.)
-                        })
-                    {
-                        s.emitting = identify;
-                    }
-                    if s.view.screen == "setup-bright" {
-                        s.shown_cap = Some(p.cap);
-                    }
-                }
-                s.trouble.record = !previewing && out.is_none();
-                s.trouble.model = !previewing && missing;
-                s.trouble.lost = !previewing && lost;
-                s.trouble.audio_stopped = audio_stopped;
-                if h.signal && v.kind == Kind::Idle {
-                    s.trouble.waiting.get_or_insert(now);
-                } else {
-                    s.trouble.waiting = None
-                }
-                s.view.play = Some(PlayView {
+                let play = PlayView {
                     flow: flow(v.kind),
                     look: format!("{:?}", v.look),
                     palette: format!("{:?}", v.palette),
@@ -427,11 +423,11 @@ impl Stage {
                     anchor_ms: h.grid.map(|g| g.anchor_ms),
                     remaining_s: v.remaining_s,
                     keep: v.keep,
-                    strength,
-                    brightness,
-                    hand: panel,
+                    strength: p.strength,
+                    brightness: p.brightness,
+                    hand: p.panel,
                     strobe_held: flashing,
-                    strobe_cooldown_ms: cooldown,
+                    strobe_cooldown_ms: p.cooldown.saturating_sub(now),
                     master: policy.master,
                     sent,
                     at_ms: done,
@@ -439,7 +435,37 @@ impl Stage {
                     held,
                     streaming: true,
                     ..Default::default()
-                });
+                };
+                // A missed display update is replaced by the next delivered frame.
+                if let Ok(mut s) = self.inner.try_lock() {
+                    s.desk.disconnected = None;
+                    if s.view.screen == "resume" && !stopping {
+                        s.view.screen = "play";
+                    }
+                    if previewing && !black && !s.prefs.blackout && !dark && !held {
+                        if s.view.screen == "setup-lamps"
+                            && identify == s.view.setup.identifying
+                            && lamps.iter().zip(&play.sent).any(|(l, rgb)| {
+                                Some(&l.id) == identify.as_ref() && rgb.iter().any(|v| *v > 0.)
+                            })
+                        {
+                            s.emitting = identify;
+                        }
+                        if s.view.screen == "setup-bright" {
+                            s.shown_cap = Some(p.cap);
+                        }
+                    }
+                    s.trouble.record = record_failed;
+                    s.trouble.model = !previewing && missing;
+                    s.trouble.lost = !previewing && lost;
+                    s.trouble.audio_stopped = audio_stopped;
+                    if h.signal && v.kind == Kind::Idle {
+                        s.trouble.waiting.get_or_insert(now);
+                    } else {
+                        s.trouble.waiting = None
+                    }
+                    s.view.play = Some(play);
+                }
             } else if !stopping && !op.cancellation.is_cancelled() {
                 {
                     let mut s = self.inner.lock().unwrap();
@@ -462,6 +488,14 @@ impl Stage {
                     break;
                 }
             }
+        }
+        // Black frames have already gone out. Close the producer first so the
+        // writer can drain the tail even when no periodic flush was due.
+        if let Some(log) = out {
+            record_failed |= !log.finish().await;
+        }
+        if record_failed {
+            self.inner.lock().unwrap().trouble.record = true;
         }
     }
 }

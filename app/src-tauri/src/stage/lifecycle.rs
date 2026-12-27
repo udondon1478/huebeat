@@ -1,5 +1,19 @@
 use super::*;
 use core_types::{OutputRecovery, PortErrorKind};
+const UNAVAILABLE: &str = "照明に届きません。つなぎ直しています";
+
+pub(super) fn restore_reason(kind: PortErrorKind) -> &'static str {
+    match kind {
+        PortErrorKind::Authentication | PortErrorKind::TrustRequired => {
+            "ブリッジの登録を確認してください"
+        }
+        PortErrorKind::TrustChanged => "証明書が変わりました。登録を確認してください",
+        PortErrorKind::AreaBusy => "ほかのアプリの配信を止めてから、もう一度戻してください",
+        PortErrorKind::AreaMissing => "エリアがありません。準備で選び直してください",
+        _ => "接続と電源を確かめて、もう一度戻してください",
+    }
+}
+
 pub fn delay(n: u32) -> Duration {
     Duration::from_secs(1u64.checked_shl(n.min(4)).unwrap().min(15))
 }
@@ -88,8 +102,11 @@ impl Stage {
             s.trouble.model = false;
             s.trouble.waiting = None;
             s.trouble.excluded = 0;
-            s.trouble.bridge =
-                (!s.view.restored).then_some("戻せなかった灯があります。次回も復元を試みます");
+            if s.view.restored {
+                s.trouble.bridge = None;
+            } else if s.trouble.bridge.is_none() || s.trouble.bridge == Some(UNAVAILABLE) {
+                s.trouble.bridge = Some("接続と電源を確かめて、もう一度戻してください");
+            }
             if failed && s.view.restored {
                 s.trouble.bridge = Some("演奏が中断されました。灯を元に戻しました");
             }
@@ -135,6 +152,9 @@ impl Stage {
             let mut sink = HueSink::new(self.hue.clone(), bridge_id.clone(), area_id.clone());
             let result = sink.prepare(&target, &self.op(&c, 10000)).await;
             let started = result.is_ok();
+            let transient = matches!(&result, Err(e) if matches!(
+                e.kind, PortErrorKind::BridgeUnavailable | PortErrorKind::Stream
+            ));
             match result {
                 Ok(mut lamps) => {
                     let identifying = self.inner.lock().unwrap().view.screen == "setup-lamps";
@@ -192,19 +212,26 @@ impl Stage {
                             "すべての灯が復元待ちです"
                         }
                         PortErrorKind::RestorePending => "前のエリアに戻せていない灯があります",
-                        PortErrorKind::Authentication => "登録を確認してください",
-                        _ => "照明に届きません。つなぎ直しています",
+                        PortErrorKind::Authentication | PortErrorKind::TrustRequired => {
+                            restore_reason(e.kind)
+                        }
+                        _ => UNAVAILABLE,
                     });
                 }
             }
             if started || c.is_cancelled() {
                 self.inner.lock().unwrap().view.screen = "ending";
             }
-            let _ = sink
+            if let Err(error) = sink
                 .stop_restore(&self.op(&Cancellation::default(), 10000))
-                .await;
+                .await
+            {
+                self.inner.lock().unwrap().trouble.bridge = Some(restore_reason(error.kind));
+            }
             drop(sink);
-            if started || !matches!(self.hue.pending(), Ok(None)) {
+            // Give a briefly offline bridge three more attempts before showing
+            // manual recovery. Permanent registration errors need user action.
+            if started || (!matches!(self.hue.pending(), Ok(None)) && (retry >= 3 || !transient)) {
                 break;
             }
             self.pause(&c, retry).await;

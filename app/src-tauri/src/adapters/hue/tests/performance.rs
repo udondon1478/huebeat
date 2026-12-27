@@ -716,6 +716,9 @@ async fn archive_failed_restore_then_set_up_and_play() {
             f.clip.reject_old_key.store(reason == "revoked", Ordering::Relaxed);
             assert_eq!(stage.view().screen, "endfail");
             operate(&stage, Action::Restore).await.unwrap();
+            if reason == "revoked" {
+                assert!(stage.view().trouble.unwrap().contains("登録"));
+            }
             assert_eq!(stage.view().screen, "endfail");
             stage
         };
@@ -772,4 +775,125 @@ async fn archive_failed_restore_then_set_up_and_play() {
             assert!(!log.contains(value));
         }
     }
+}
+
+fn restart_fixture(f: &Fixture) -> Arc<crate::stage::Stage> {
+    let mut service = Service::new(f.dir.clone(), f.clock.clone());
+    service.fixture_keys = f.service.fixture_keys.clone();
+    service.dtls_port = f.service.dtls_port;
+    service.fixture_endpoint = f.service.fixture_endpoint;
+    service.fixture_discovery = Some(vec![]);
+    let mut old = crate::settings::defaults().settings;
+    old.target = Some(Target::Hue {
+        bridge_id: f.service.list().unwrap()[0].bridge.id.clone(),
+        area_id: AREA.into(),
+    });
+    crate::stage::Stage::new(
+        f.clock.clone(),
+        Arc::new(service),
+        f.dir.clone(),
+        PathBuf::new(),
+        &old,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pending_restart_recovers_after_short_outage() {
+    let f = Fixture::new().await;
+    let stage = f.performance().await;
+    f.frame_after(0, Some(false)).await;
+    f.clip.refuse_restore.store(true, Ordering::Relaxed);
+    stage.stop().await;
+    assert_eq!(stage.view().screen, "endfail");
+    drop(stage);
+    f.clip.refuse_restore.store(false, Ordering::Relaxed);
+    f.clip.offline.store(true, Ordering::Relaxed);
+    let stage = restart_fixture(&f);
+    assert!(stage.start());
+    sleep(Duration::from_secs(6)).await;
+    assert!(stage.active());
+    assert!(f.service.pending().unwrap().is_some());
+    f.clip.offline.store(false, Ordering::Relaxed);
+    timeout(Duration::from_secs(10), async {
+        while stage.view().screen != "play" {
+            sleep(Duration::from_millis(50)).await;
+        }
+    }).await.unwrap();
+    stage.stop().await;
+    assert!(f.service.pending().unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pending_restart_with_bad_registration_archives_both_only_after_confirmation() {
+    let f = Fixture::new().await;
+    let stage = f.performance().await;
+    f.frame_after(0, Some(false)).await;
+    f.clip.refuse_restore.store(true, Ordering::Relaxed);
+    stage.stop().await;
+    drop(stage);
+    let journal = f.service.journal_path();
+    let original = fs::read(&journal).unwrap();
+    let registry = f.service.registry_path();
+    fs::write(&registry, b"{broken").unwrap();
+    let stage = restart_fixture(&f);
+    stage.retry_restore().await.unwrap();
+    assert!(stage.view().trouble.unwrap().contains("登録を読めません"));
+    assert!(stage.archive_restore(false).is_err());
+    assert_eq!(fs::read(&journal).unwrap(), original);
+    assert_eq!(fs::read(&registry).unwrap(), b"{broken");
+    stage.archive_restore(true).unwrap();
+    assert_eq!(stage.view().screen, "setup-find");
+    assert!(!journal.exists() && !registry.exists());
+    for bytes in [original, b"{broken".to_vec()] {
+        let backup = fs::read_dir(&f.dir).unwrap().flatten()
+            .find(|file| fs::read(file.path()).is_ok_and(|data| data == bytes))
+            .unwrap();
+        fs::remove_file(backup.path()).unwrap();
+    }
+    assert!(!restart_fixture(&f).start());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recording_and_view_stalls_do_not_pause_frames() {
+    let mut maxima = Vec::new();
+    for mode in ["normal", "csv", "view"] {
+        let f = Fixture::new().await;
+        let stage = f.performance().await;
+        f.frame_after(0, Some(false)).await;
+        if mode == "csv" {
+            stage.pause_csv.store(true, Ordering::Relaxed);
+        }
+        sleep(Duration::from_millis(1000)).await;
+        if mode == "view" {
+            let reader = stage.clone();
+            tokio::task::spawn_blocking(move || reader.pause_view()).await.unwrap();
+        } else {
+            sleep(Duration::from_millis(1500)).await;
+        }
+        sleep(Duration::from_millis(600)).await;
+        assert!(!stage.pause_csv.load(Ordering::Relaxed));
+        stage.stop().await;
+        let csv = fs::read_dir(f.dir.join("performances")).unwrap()
+            .flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "csv")).unwrap();
+        let data = fs::read_to_string(csv).unwrap();
+        let mut lines = data.lines();
+        assert_eq!(lines.next().unwrap(), "ms,flow,look,palette,beat,held,send_ms,reconnect,black,flashes,master");
+        let sent: Vec<u64> = lines.map(|line| {
+            assert_eq!(line.split(',').count(), 11);
+            line.split_once(',').unwrap().0.parse().unwrap()
+        }).collect();
+        let received: Vec<_> = f.frames.lock().unwrap().iter().map(|(at, _)| *at).collect();
+        let stats = |times: &[u64]| {
+            let mut gaps: Vec<_> = times.windows(2).map(|w| w[1] - w[0]).collect();
+            (summarize(&mut gaps), *gaps.last().unwrap())
+        };
+        let (tx, rx) = (stats(&sent), stats(&received));
+        println!("{mode}: csv={} frames={} send={tx:?} receive={rx:?}", sent.len(), received.len());
+        assert_eq!(sent.len(), received.len());
+        stage.save_diagnostics().unwrap();
+        let log = fs::read_to_string(f.dir.join("performances/diagnostics.txt")).unwrap();
+        assert!(log.lines().any(|line| line == "csv_dropped_rows=0"));
+        maxima.push(tx.1.max(rx.1));
+    }
+    assert!(maxima.iter().all(|&gap| gap < 250), "{maxima:?}");
 }

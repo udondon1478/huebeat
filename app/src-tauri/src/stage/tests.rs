@@ -343,3 +343,10 @@ impl Stage {
         s.prefs.setup.positions = ids.iter().map(|id| (id.to_string(), 0.)).collect();
     }
 }
+
+impl Stage {
+    pub(crate) fn pause_view(&self) {
+        let _view = self.inner.lock().unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+}

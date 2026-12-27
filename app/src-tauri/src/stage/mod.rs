@@ -38,12 +38,15 @@ pub struct Stage {
     pub dir: PathBuf,
     model: PathBuf,
     osc_target: Option<String>,
-    unreadable_registry: bool,
     inner: Mutex<State>,
     capture_slots: Arc<tokio::sync::Semaphore>,
     archive: Mutex<desk::Archive>,
     writer: Mutex<()>,
+    csv_slot: Arc<tokio::sync::Semaphore>,
+    csv_dropped: std::sync::atomic::AtomicU64,
     wake: tokio::sync::Notify,
+    #[cfg(test)]
+    pub(crate) pause_csv: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
     pub(crate) delay_candidate: Mutex<Option<tokio::sync::oneshot::Sender<bool>>>,
 }
@@ -163,7 +166,6 @@ impl Stage {
             dir,
             model,
             osc_target: old.osc.target.clone(),
-            unreadable_registry: bad_registry,
             inner: Mutex::new(State {
                 closing: false,
                 task: None,
@@ -202,9 +204,13 @@ impl Stage {
             }),
             wake: Default::default(),
             #[cfg(test)]
+            pause_csv: Default::default(),
+            #[cfg(test)]
             delay_candidate: Default::default(),
             capture_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             archive: Default::default(),
+            csv_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+            csv_dropped: Default::default(),
             writer: Mutex::new(()),
         })
     }
@@ -290,7 +296,7 @@ impl Stage {
         }
         // The incomplete setup is only a display fallback while the registry
         // is unreadable. Persist blackout independently of the progress marks.
-        if self.unreadable_registry {
+        if self.hue.registry_unreadable() {
             let result = if prefs.blackout {
                 std::fs::create_dir_all(&self.dir)
                     .and_then(|_| std::fs::write(&marker, b"black"))
