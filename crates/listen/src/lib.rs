@@ -14,6 +14,7 @@ mod model;
 pub use grid::{peaks, Output, Tracker};
 pub use model::{Error, Final0, Model, Neural, Stats};
 mod input;
+mod onset;
 pub use input::{wav, wav_csv, Listener};
 #[cfg(windows)]
 mod scheduling;

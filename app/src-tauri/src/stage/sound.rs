@@ -27,6 +27,7 @@ impl BeatSource for Beats {
 }
 pub fn quiet(now: u64) -> Heard {
     Heard {
+        hits: [None; 3],
         at_ms: now,
         low: -100.,
         mid: -100.,

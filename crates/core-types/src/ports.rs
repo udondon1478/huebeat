@@ -13,6 +13,12 @@ use crate::Color;
 pub type MonotonicMs = u64;
 pub type LinearRgb = [f32; 3];
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hit {
+    pub at_ms: f64,
+    pub strength: f32,
+}
+
 /// Audio snapshot for the performance thread, updated every 20 ms.
 /// Low, mid, high and overall loudness are in dBFS.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -24,6 +30,8 @@ pub struct Heard {
     pub high: f32,
     pub loud: f32,
     pub signal: bool,
+    /// Last onset in each band (low, mid, high), retained across frames.
+    pub hits: [Option<Hit>; 3],
     /// None when the beat is unknown.
     pub grid: Option<BeatGrid>,
 }

@@ -59,6 +59,7 @@ fn noise_and_first_frame() {
         assert_ne!(c.view().kind, Idle);
         for i in 1500..=2050 {
             let f = Heard {
+                hits: [None; 3],
                 at_ms: i * 20,
                 loud: db,
                 low: db,

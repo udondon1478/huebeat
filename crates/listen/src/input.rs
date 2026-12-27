@@ -14,6 +14,7 @@ pub struct Listener<B> {
     at: u64,
     mono: Vec<f32>,
     levels: Levels,
+    onset: crate::onset::Onset,
     resampler: Resampler,
 }
 impl<B: BeatSource> Listener<B> {
@@ -29,6 +30,7 @@ impl<B: BeatSource> Listener<B> {
             at: first_ms,
             mono: Vec::with_capacity(rate / 50),
             levels: Levels::new(rate),
+            onset: crate::onset::Onset::new(rate, first_ms),
             resampler: Resampler::new(rate),
         })
     }
@@ -44,6 +46,7 @@ impl<B: BeatSource> Listener<B> {
             self.mono.push(v.clamp(-1., 1.));
             if self.mono.len() == self.rate / 50 {
                 let [low, mid, high, loud, _] = self.levels.push(&self.mono);
+                let hits = self.onset.push(&self.mono);
                 self.source.push(
                     &self.resampler.convert(&self.mono),
                     self.at as f64 - 48000. / self.rate as f64,
@@ -51,6 +54,7 @@ impl<B: BeatSource> Listener<B> {
                 self.at += 20;
                 emit(Heard {
                     at_ms: self.at,
+                    hits,
                     low,
                     mid,
                     high,

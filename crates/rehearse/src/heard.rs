@@ -54,6 +54,7 @@ pub fn read_heard(input: impl BufRead, grids: impl BufRead) -> Result<Vec<Heard>
             grid = update
         }
         frames.push(Heard {
+            hits: [None; 3],
             at_ms,
             low: low.parse()?,
             mid: mid.parse()?,

@@ -1,4 +1,10 @@
 //! Deterministic musical direction. Only the beat clock uses output time.
+// Standalone v3 contracts until the conductor switches clocks.
+#[cfg(test)]
+mod clock;
+#[cfg(test)]
+#[path = "gate.rs"]
+mod silence;
 mod section;
 pub use section::Kind;
 use section::Section;
@@ -52,6 +58,7 @@ pub type Light = Vec<[f64; 3]>;
 pub fn audition_heard(at_ms: u64) -> Heard {
     let b = at_ms as f64 / (60000.0 / 126.0);
     Heard {
+        hits: [None; 3],
         at_ms,
         low: if b.fract() < 0.25 { -13. } else { -20. },
         mid: -20.,
