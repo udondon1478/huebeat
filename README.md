@@ -65,6 +65,7 @@ Windows の `%APPDATA%\pw.hue2.app` に保存します。登録や設定のフ�
 |---|---|
 |`performance.json`|準備の進み具合、入力、灯の位置、明るさ、消灯状態など|
 |`bridges-v1.json`|ブリッジの登録と接続先|
+|`bridges-v1.corrupt-*`|読めなくなった登録の退避ファイル（機器情報を含む）|
 |`settings-v1.json`、`config.toml`|以前の版から引き継ぐ設定と登録。古いファイルには鍵が含まれることがあります|
 |`forgotten-legacy-v1.json`|削除した古い登録を再び取り込まないための印|
 |`hue-restore-v1.json`|開始前の状態と、まだ戻していない灯|

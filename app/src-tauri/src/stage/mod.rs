@@ -70,6 +70,7 @@ struct State {
     emitting: Option<String>,
     shown_cap: Option<u8>,
     releasing: bool,
+    black_revision: u64,
     saving_cue: bool,
 }
 impl Stage {
@@ -203,6 +204,7 @@ impl Stage {
                 emitting: None,
                 shown_cap: None,
                 releasing: false,
+                black_revision: 0,
                 saving_cue: false,
             }),
             wake: Default::default(),
@@ -280,6 +282,7 @@ impl Stage {
             return false;
         }
         s.last_black = now;
+        s.black_revision += 1;
         s.view.blackout_at_start = false;
         s.desk.release(now);
         s.desk.panel = false;
@@ -317,38 +320,61 @@ impl Stage {
     }
     // Serialize disk writes, but never hold the performance lock over fsync.
     fn persist(&self) -> Result<(), ()> {
+        self.persist_with(|| {})
+    }
+    fn persist_with(&self, after_snapshot: impl FnOnce()) -> Result<(), ()> {
         let _write = self.writer.lock().unwrap();
-        let (mut prefs, release) = {
+        let (mut prefs, release, revision) = {
             let s = self.inner.lock().unwrap();
-            (s.prefs.clone(), s.releasing)
+            (s.prefs.clone(), s.releasing, s.black_revision)
         };
+        after_snapshot();
         let marker = self.dir.join("blackout.pending");
+        let mark_black = || crate::settings::write_atomic(&marker, b"black");
         if release {
             prefs.blackout = false;
         }
         // The incomplete setup is only a display fallback while the registry
         // is unreadable. Persist blackout independently of the progress marks.
         if self.hue.registry_unreadable() {
-            let result = if prefs.blackout {
-                std::fs::create_dir_all(&self.dir).and_then(|_| std::fs::write(&marker, b"black"))
+            let result = if prefs.blackout || release {
+                mark_black()
             } else {
                 Ok(())
             };
             let mut s = self.inner.lock().unwrap();
-            s.releasing = false;
+            if s.black_revision == revision {
+                s.releasing = false;
+            }
             return result.map_err(|_| ());
         }
-        let failed = prefs.save(&self.dir).is_err()
-            || (marker.exists() && std::fs::remove_file(&marker).is_err());
+        // A release can overtake the first blackout writer. Keep a durable
+        // fallback until the release has been saved and is still current.
+        let save = || -> std::io::Result<()> {
+            if release {
+                mark_black()?;
+            }
+            prefs.save(&self.dir)?;
+            if release && self.inner.lock().unwrap().black_revision != revision {
+                return Ok(());
+            }
+            if marker.try_exists()? {
+                std::fs::remove_file(&marker)?;
+            }
+            Ok(())
+        };
+        let failed = save().is_err();
         let recording_blackout = prefs.blackout || release;
         if failed && recording_blackout {
-            let _ = std::fs::write(marker, b"black");
+            let _ = mark_black();
         }
         let mut s = self.inner.lock().unwrap();
-        if release && s.releasing && !failed {
-            s.prefs.blackout = false;
+        if s.black_revision == revision {
+            if release && !failed {
+                s.prefs.blackout = false;
+            }
+            s.releasing = false;
         }
-        s.releasing = false;
         s.trouble.save_failed = failed;
         if !failed {
             s.trouble.cue_save_failed = false;
