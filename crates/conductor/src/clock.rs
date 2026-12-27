@@ -74,6 +74,7 @@ pub struct BeatClock {
     pub last_hit: f64,
     bad_for: f64,
     other: f64,
+    weak_for: f64,
     pub every: f64,
     pub span: f64,
     pub run: f64,
@@ -111,6 +112,7 @@ impl BeatClock {
             last_hit: NEVER,
             bad_for: 0.,
             other: 0.,
+            weak_for: 0.,
             every: 1.,
             span: 1.,
             run: 0.,
@@ -192,6 +194,11 @@ impl BeatClock {
                     && (g.period_ms / h.period_ms - 1.).abs() < 0.02
             });
             let confidence = g.confidence;
+            self.weak_for = if self.held.is_some() && confidence < WEAK as f32 {
+                self.weak_for + dt
+            } else {
+                0.
+            };
             self.other = if self.held.is_some() && !same && confidence >= 0.2 {
                 self.other + dt
             } else {
@@ -242,10 +249,12 @@ impl BeatClock {
         if age > timeout
             || self.bad_for > if age > 0.1 { 0.4 } else { 1. }
             || (self.other > OTHER && score.is_none_or(|s| s < 0.3))
+            || self.weak_for > FAINT
         {
             self.held = None;
             self.bad_for = 0.;
             self.other = 0.;
+            self.weak_for = 0.;
             self.slip.clear();
         }
         self.held
