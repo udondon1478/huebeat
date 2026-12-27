@@ -2,6 +2,7 @@ use super::{ema, gate::*, smooth};
 use core_types::Heard;
 use std::collections::VecDeque;
 
+#[derive(Clone)]
 pub(super) struct Gate {
     floor: f64,
     pub open: bool,
@@ -99,28 +100,33 @@ impl Gate {
 }
 #[test]
 fn gate_contract() {
-    let mut gate = Gate::new(None);
-    for line in include_str!("../../../design/v2/contract/gate.csv")
-        .lines()
-        .skip(1)
-    {
-        let v: Vec<f64> = line.split(',').map(|s| s.parse().unwrap()).collect();
-        let f = Heard {
-            at_ms: v[0] as u64,
-            low: v[1] as f32,
-            mid: v[2] as f32,
-            high: v[3] as f32,
-            loud: v[4] as f32,
-            signal: v[5] != 0.,
-            hits: [None; 3],
-            grid: None,
-        };
-        assert_eq!(
-            (gate.step(&f, 0.02, v[6] != 0.), gate.open),
-            (v[7] != 0., v[8] != 0.),
-            "{line}"
-        );
-        assert!((gate.air - v[9]).abs() <= 0.00001, "{line}");
+    for (floor, data) in [
+        (None, include_str!("../../../design/v2/contract/gate.csv")),
+        (
+            Some(-45.),
+            include_str!("../../../design/v2/contract/gate-noise.csv"),
+        ),
+    ] {
+        let mut gate = Gate::new(floor);
+        for line in data.lines().skip(1) {
+            let v: Vec<f64> = line.split(',').map(|s| s.parse().unwrap()).collect();
+            let f = Heard {
+                at_ms: v[0] as u64,
+                low: v[1] as f32,
+                mid: v[2] as f32,
+                high: v[3] as f32,
+                loud: v[4] as f32,
+                signal: v[5] != 0.,
+                hits: [None; 3],
+                grid: None,
+            };
+            assert_eq!(
+                (gate.step(&f, 0.02, v[6] != 0.), gate.open),
+                (v[7] != 0., v[8] != 0.),
+                "{line}"
+            );
+            assert!((gate.air - v[9]).abs() <= 0.00001, "{line}");
+        }
     }
 }
 #[test]

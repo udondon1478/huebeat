@@ -1,11 +1,11 @@
 //! Deterministic musical direction. Only the beat clock uses output time.
-// Standalone v3 contracts until the conductor switches clocks.
-#[cfg(test)]
 mod clock;
-#[cfg(test)]
+use clock::BeatClock;
+pub use clock::{Source, Why};
+pub use core_types::Cue;
+mod section;
 #[path = "gate.rs"]
 mod silence;
-mod section;
 pub use section::Kind;
 use section::Section;
 use Kind::*;
@@ -58,7 +58,21 @@ pub type Light = Vec<[f64; 3]>;
 pub fn audition_heard(at_ms: u64) -> Heard {
     let b = at_ms as f64 / (60000.0 / 126.0);
     Heard {
-        hits: [None; 3],
+        hits: {
+            let p = 476.1904762;
+            let t = at_ms as f64 - 30.;
+            let times = [
+                (t / p).floor() * p,
+                (((t / p - 1.) / 2.).floor() * 2. + 1.) * p,
+                (t / (p / 2.)).floor() * (p / 2.),
+            ];
+            std::array::from_fn(|i| {
+                (times[i] >= 0.).then_some(core_types::Hit {
+                    at_ms: (times[i] * 100.).round() / 100.,
+                    strength: [0.9, 0.7, 0.5][i],
+                })
+            })
+        },
         at_ms,
         low: if b.fract() < 0.25 { -13. } else { -20. },
         mid: -20.,
@@ -113,176 +127,188 @@ fn tint((h, mut c): (f64, f64)) -> [f64; 3] {
     }
 }
 #[derive(Clone)]
-struct BeatClock {
-    at: Option<u64>,
-    k: f64,
-    p: f64,
-    half: f64,
-}
-impl BeatClock {
-    fn step(&mut self, g: Option<BeatGrid>, at: u64) -> f64 {
-        let dt = at
-            .saturating_sub(self.at.replace(at).unwrap_or(at))
-            .min(100) as f64;
-        if let Some(g) = g {
-            self.p = g.period_ms;
-            let bpm = 60000. / self.p;
-            if bpm > 143. {
-                self.half = 2.
-            } else if bpm < 137. {
-                self.half = 1.
-            }
-        }
-        let adv = dt / (self.p * self.half);
-        let fix = g.filter(|g| g.confidence > 0.).map_or(0., |g| {
-            let x = (at as f64 - g.anchor_ms) / self.p - self.k * self.half;
-            ((x - (x + 0.5).floor()) / self.half * (1. - (-dt / 150.).exp()))
-                .clamp(-0.6 * adv, 3. * adv)
-        });
-        self.k += adv + fix;
-        self.k
-    }
-}
-impl BeatClock {
-    fn bar(&self, g: Option<BeatGrid>) -> Option<f64> {
-        let g = g?;
-        Some(((self.at? as f64 - g.anchor_ms) / g.period_ms + g.downbeat? as f64).rem_euclid(4.))
-    }
-    fn origin(&self, g: Option<BeatGrid>) -> f64 {
-        let round = |x: f64| (x + 0.5).floor();
-        let Some(bar) = self.bar(g) else {
-            return -round(self.k);
-        };
-        let n = 4. / self.half;
-        let want = bar / self.half;
-        let off = round((want - self.k) * self.half) / self.half;
-        off - n * round((self.k + off - want) / n)
-    }
-}
-#[derive(Clone)]
 struct Lamp {
-    strip: bool,
-    none: bool,
+    lead: bool,
     i: f64,
     n: f64,
     all: f64,
     total: f64,
 }
-fn distance(p: f64, i: f64, n: f64) -> f64 {
-    let d = (p - i).abs();
-    d.min(n - d)
+#[derive(Clone)]
+struct Pose {
+    low: bool,
+    t: f64,
+    k: f64,
+    kp: f64,
+    still: f64,
+    tension: f64,
+    pick: f64,
+    accent: bool,
+    level: f64,
+    rest: f64,
+    fine: f64,
+    snap: f64,
+    x: f64,
+    look: LookId,
+    prev: LookId,
+    held: Option<Light>,
+    cols: [[f64; 3]; 3],
 }
 impl Lamp {
-    fn values(&self, look: LookId, s: &Conductor, k: f64) -> [f64; 3] {
-        let Self {
-            strip,
-            none,
-            i,
-            n,
-            all,
-            total,
-        } = *self;
-        let t = s.anim;
-        let accent = s.accent && i == s.pick % n;
-        match look {
-            Drift => [
-                drift::BASE + drift::DEPTH * noise(t / drift::PERIOD, all * drift::SPREAD),
-                noise(
-                    t / drift::COLOR_PERIOD + drift::OFFSET,
-                    all * drift::COLOR_SPREAD,
+    fn values(&self, id: LookId, s: &Pose, k: f64, live: impl Fn(f64) -> f64) -> [f64; 3] {
+        let turn = |a: &[f64]| a[k.rem_euclid(a.len() as f64) as usize];
+        let lead = |base: f64, depth: f64, decay: f64, key: f64, accent: f64| {
+            [
+                mix(
+                    base + depth * live(decay),
+                    breath::BASE
+                        + breath::DEPTH
+                            * wave(s.t / if s.low { breath::LOW } else { breath::PERIOD }),
+                    s.still,
                 ),
-                0.,
-            ],
+                key,
+                accent,
+            ]
+        };
+        let tint = if s.low { breath::TINT } else { 1. };
+        match id {
+            Drift => {
+                use drift::*;
+                let c = noise(s.t / COLOR_PERIOD + OFFSET, self.all * COLOR_SPREAD);
+                if self.lead {
+                    lead(LEAD, LEAD_DEPTH, DECAY, LEAD_KEY + LEAD_TINT * c * tint, 0.)
+                } else {
+                    [BASE + DEPTH * noise(s.t / PERIOD, self.all * SPREAD), c, 0.]
+                }
+            }
             Rest => {
-                let u = smooth(rest::WIDTH - distance(t / rest::PERIOD % total, all, total));
-                [rest::BASE + rest::DEPTH * u, rest::KEY + rest::TINT * u, 0.]
+                use rest::*;
+                if self.lead {
+                    return lead(LEAD, LEAD_DEPTH * turn(&BEAT), DECAY, LEAD_KEY, 0.);
+                }
+                let d = (s.t / PERIOD % self.n - self.i).abs();
+                let a = smooth(WIDTH - d.min(self.n - d));
+                [BASE + DEPTH * a, KEY + TINT * a, 0.]
             }
             Tide => {
-                // Ribbons and bulbs fill together from the left, then recede in reverse.
-                let u = (t / tide::PERIOD).fract();
-                let groups = tide::STEPS.min(total);
-                let h = (u.min(2. * tide::MOVE + tide::HIGH - u) / tide::MOVE).clamp(0., 1.);
-                let group = (all * groups / total).floor();
-                let a = smooth((h * (groups - 1. + tide::OVERLAP) - group) / tide::OVERLAP);
-                [tide::BASE + tide::DEPTH * a, tide::KEY + tide::TINT * a, 0.]
+                use tide::*;
+                let u = s.t / PERIOD % 1.;
+                let g = STEPS.min(self.total);
+                let h = (u.min(2. * MOVE + HIGH - u) / MOVE).clamp(0., 1.);
+                let a = smooth(
+                    (h * (g - 1. + OVERLAP) - (self.all * g / self.total).floor()) / OVERLAP,
+                );
+                if self.lead {
+                    lead(
+                        LEAD + LEAD_RISE * a,
+                        LEAD_DEPTH,
+                        DECAY,
+                        LEAD_KEY + LEAD_TINT * a * tint,
+                        0.,
+                    )
+                } else {
+                    [BASE + DEPTH * a, KEY + TINT * a, 0.]
+                }
             }
-            Pass if strip => [
-                pass::RIBBON + pass::DEPTH * wave(k / pass::PERIOD),
-                pass::KEY,
-                0.,
-            ],
             Pass => {
-                let n = n.max(2.);
-                let u = k / pass::BEATS;
-                let p = (u.floor() + smooth((u.fract() - pass::FADE) / (1. - pass::FADE)))
-                    .rem_euclid(n);
-                let d = distance(p, i, n);
-                [
-                    pass::BASE + pass::PEAK * smooth(1. - d),
-                    (pass::BULB_KEY + pass::TINT * (1. - d)).clamp(0., 1.),
-                    if self.n > 2. && accent {
-                        pass::ACCENT
-                    } else {
-                        0.
-                    },
-                ]
+                use pass::*;
+                let n = if self.lead {
+                    self.total - self.n
+                } else {
+                    self.n
+                };
+                let m = if n > 0. { n.min(3.) } else { 3. };
+                let at = k.rem_euclid(m + 1.);
+                if self.lead {
+                    lead(
+                        LEAD,
+                        LEAD_DEPTH * if at != 0. { AWAY } else { 1. },
+                        DECAY,
+                        LEAD_KEY,
+                        if at == 0. { BALL } else { 0. },
+                    )
+                } else if at == self.i % m + 1. {
+                    [BASE + PEAK, BULB_KEY, BALL]
+                } else {
+                    [BASE, BULB_KEY, 0.]
+                }
             }
             Swap => {
-                let u = k / swap::BEATS;
-                let a = wave(
-                    (u.floor() + smooth((u.fract() - swap::FADE) / (1. - swap::FADE)) + all % 2.)
-                        / 2.,
-                );
-                [
-                    swap::BASE + swap::DEPTH * a + swap::PULSE * hit(k / swap::PERIOD, swap::DECAY),
-                    a,
-                    0.,
-                ]
+                use swap::*;
+                let a = ((k / BEATS).floor() + if self.lead { 0. } else { 1. }).rem_euclid(2.);
+                if self.lead {
+                    lead(LEAD, LEAD_DEPTH, DECAY, a, 0.)
+                } else {
+                    [BASE + DEPTH * a, a, 0.]
+                }
             }
-            Heart if strip || none && i == 0. => [
-                heart::BASE + heart::DEPTH * hit(k, heart::DECAY),
-                heart::KEY,
-                0.,
-            ],
-            Heart => [
-                heart::BULB + heart::WAVE * wave(k / heart::PERIOD + i / n),
-                heart::BULB_KEY,
-                if accent { heart::ACCENT } else { 0. },
-            ],
-            Call => {
-                let on = (strip || none && i % 2. == 0.) == ((k / call::BEATS).fract() < 0.5);
-                [
-                    call::BASE
-                        + if on {
-                            call::DEPTH * hit(k, call::DECAY) + call::ANSWER
+            Heart => {
+                use heart::*;
+                if self.lead {
+                    lead(BASE, DEPTH, DECAY, KEY, 0.)
+                } else {
+                    [
+                        BULB + WAVE * wave(k / PERIOD + self.i / self.n),
+                        BULB_KEY,
+                        if self.i == s.pick % self.n && s.accent {
+                            ACCENT
                         } else {
                             0.
                         },
-                    if strip { call::KEY } else { call::BULB_KEY },
-                    0.,
-                ]
+                    ]
+                }
             }
-            Full => [
-                full::BASE + full::DEPTH * hit(k, full::DECAY),
-                if strip { full::KEY } else { full::BULB_KEY },
-                if !strip && n > 1. && i == (k / full::BEATS).floor() % n {
-                    full::ACCENT
+            Call => {
+                use call::*;
+                if self.lead {
+                    lead(LEAD, LEAD_DEPTH * turn(&BEAT), DECAY, turn(&HUE), 0.)
                 } else {
-                    0.
-                },
-            ],
-            Rise => [
-                rise::BASE
-                    + rise::SLOPE * s.sec.tension
-                    + rise::DEPTH * noise(t / rise::PERIOD, all * rise::SPREAD),
-                mix(rise::KEY, rise::TINT, s.sec.tension),
-                0.,
-            ],
+                    [
+                        BASE + if k.rem_euclid(BEATS) < BEATS / 2. {
+                            0.
+                        } else {
+                            REPLY * live(DECAY)
+                        },
+                        BULB_KEY,
+                        ACCENT,
+                    ]
+                }
+            }
+            Full => {
+                use full::*;
+                if self.lead {
+                    lead(LEAD, LEAD_DEPTH, DECAY, KEY, turn(&FLASH))
+                } else {
+                    [
+                        BASE + DEPTH * live(DECAY),
+                        BULB_KEY,
+                        if self.n > 1. && self.i == (k / BEATS).floor().rem_euclid(self.n) {
+                            ACCENT
+                        } else {
+                            0.
+                        },
+                    ]
+                }
+            }
+            Rise => {
+                use rise::*;
+                let c = mix(KEY, TINT, s.tension);
+                if self.lead {
+                    lead(LEAD + LEAD_SLOPE * s.tension, LEAD_DEPTH, DECAY, c, 0.)
+                } else {
+                    [
+                        BASE + SLOPE * s.tension + DEPTH * noise(s.t / PERIOD, self.all * SPREAD),
+                        c,
+                        0.,
+                    ]
+                }
+            }
         }
     }
 }
 #[derive(Clone, Copy, Debug)]
 pub enum Hand {
+    Cue(Cue),
     Keep(bool),
     Next,
     Strength(f32),
@@ -295,7 +321,18 @@ pub struct ConductorView {
     pub kind: Kind,
     pub look: LookId,
     pub palette: PaletteId,
-    pub w: f64,
+    pub src: Source,
+    pub why: Why,
+    pub cue: Cue,
+    pub cued: bool,
+    pub fresh_hits: [bool; 3],
+    pub open: bool,
+    pub ever: bool,
+    pub air: f64,
+    pub period_ms: Option<f64>,
+    pub anchor_ms: Option<f64>,
+    pub downbeat: Option<u8>,
+    pub confidence: f32,
     pub k: f64,
     pub remaining_s: f64,
     pub keep: bool,
@@ -306,13 +343,21 @@ pub struct Conductor {
     lamps: Vec<Lamp>,
     sec: Section,
     clock: BeatClock,
-    grid: Option<BeatGrid>,
+    gate: silence::Gate,
+    cue: Cue,
+    ahead: bool,
+    still: f64,
+    fine: f64,
+    fine_n: f64,
+    slot: usize,
+    back: [f64; 4],
+    heard_mid: bool,
+    now: Option<Pose>,
     last: Option<u64>,
     last_bar: Option<f64>,
     seed: u64,
     t: f64,
-    free: f64,
-    w: f64,
+
     wave_at: Option<f64>,
     lift: f64,
     bloom: f64,
@@ -322,7 +367,6 @@ pub struct Conductor {
     started: bool,
     look: LookId,
     prev: LookId,
-    off: f64,
     prev_off: f64,
     look_at: f64,
     dwell: f64,
@@ -355,20 +399,21 @@ impl Conductor {
         let lamps = places
             .iter()
             .enumerate()
-            .map(|(idx, p)| {
-                let strip = p.kind == LampKind::Ribbon;
+            .map(|(idx, _)| {
+                let is_lead =
+                    |j: usize| places[j].kind == LampKind::Ribbon || (none && j == order[0]);
+                let lead = is_lead(idx);
                 let mut group: Vec<_> = order
                     .iter()
                     .copied()
-                    .filter(|&j| places[j].kind == p.kind)
+                    .filter(|&j| is_lead(j) == lead)
                     .collect();
-                if strip {
+                if lead {
                     group.sort_unstable()
                 }
                 let rank = |list: &[usize]| list.iter().position(|&j| j == idx).unwrap() as f64;
                 Lamp {
-                    strip,
-                    none,
+                    lead,
                     i: rank(&group),
                     n: group.len() as f64,
                     all: rank(&order),
@@ -378,21 +423,23 @@ impl Conductor {
             .collect();
         let mut conductor = Self {
             lamps,
-            clock: BeatClock {
-                at: None,
-                k: 0.,
-                p: 500.,
-                half: 1.,
-            },
-
-            sec: Section::new(noise_floor_db),
-            grid: None,
+            clock: BeatClock::new(),
+            sec: Section::new(),
+            gate: silence::Gate::new(noise_floor_db.map(f64::from)),
+            cue: Cue::Beat,
+            ahead: false,
+            still: 1.,
+            fine: 0.,
+            fine_n: 0.,
+            slot: 0,
+            back: [0.; 4],
+            heard_mid: false,
+            now: None,
             last: None,
             last_bar: None,
             seed: (seed % 2147483647).max(1),
             t: 0.,
-            free: 0.,
-            w: 0.,
+
             wave_at: None,
             lift: 0.,
             bloom: 0.,
@@ -402,7 +449,6 @@ impl Conductor {
             started: false,
             look: Drift,
             prev: Drift,
-            off: 0.,
             prev_off: 0.,
             look_at: 0.,
             dwell: 30.,
@@ -475,9 +521,7 @@ impl Conductor {
                 continue;
             }
             let calm_peak = self.low_stimulation && kind == Peak && id == Tide;
-            if !calm_peak && !id.fits(kind)
-                || (id.uses_beat() && !id.free() && self.w <= 0.35 && kind != Peak)
-            {
+            if !calm_peak && !id.fits(kind) {
                 continue;
             }
             let recent = self
@@ -506,9 +550,9 @@ impl Conductor {
     fn enter(&mut self, id: LookId, dur: f64) {
         self.snap = (self.x < 1.).then(|| self.val.clone());
         self.prev = self.look;
-        self.prev_off = self.off;
+        self.prev_off = self.clock.off;
         self.look = id;
-        self.off = self.clock.origin(self.grid);
+        self.clock.off = self.clock.origin();
         self.x = 0.;
         self.duration = dur;
     }
@@ -522,7 +566,7 @@ impl Conductor {
         self.look = look;
         self.prev = look;
         self.x = 1.;
-        self.w = if self.low_stimulation { 0. } else { 1. };
+
         self.fixed = Some(level);
         self.level = level;
         self.pal = palette;
@@ -537,9 +581,9 @@ impl Conductor {
         }
         self.low_stimulation = on;
         if on {
-            self.grid = None;
+            self.clock.held = None;
             self.last_bar = None;
-            self.w = 0.;
+            self.now = None;
             if self.look.uses_beat() {
                 self.look = if matches!(self.sec.kind, Peak | Drive) {
                     Tide
@@ -555,6 +599,7 @@ impl Conductor {
     }
     pub fn hand(&mut self, h: Hand) {
         match h {
+            Hand::Cue(cue) => self.cue = cue,
             Hand::Keep(v) => self.keep = v,
             Hand::Next => {
                 self.keep = false;
@@ -590,11 +635,30 @@ impl Conductor {
             kind: self.sec.kind,
             look: self.look,
             palette: self.pal,
-            w: self.w,
+            src: self.clock.src,
+            why: self.clock.why,
+            cue: self.cue,
+            cued: self.clock.cued,
+            fresh_hits: self.clock.fresh_hits,
+            open: self.gate.open,
+            ever: self.gate.ever,
+            air: self.gate.air,
+            period_ms: self.clock.held.map(|g| g.period_ms),
+            anchor_ms: self.clock.held.map(|g| g.anchor_ms),
+            downbeat: self.clock.held.and_then(|g| g.downbeat),
+            confidence: self.clock.held.map_or(0., |g| g.confidence),
             k: self.clock.k,
             remaining_s: (self.manual_until - self.t).max(0.),
             keep: self.keep,
             level: self.level,
+        }
+    }
+    fn foresee(&mut self) {
+        self.ahead = true;
+        self.gate.woke = false;
+        if self.gate.open {
+            self.gate.calm = 0.;
+            self.gate.air = 1.;
         }
     }
     pub fn ahead(&self, heard: &Heard, seconds: f32) -> Vec<Light> {
@@ -602,10 +666,12 @@ impl Conductor {
             return Vec::new();
         }
         let mut c = self.clone();
+        c.foresee();
         let mut f = *heard;
         let lead = self
             .clock
             .at
+            .map(|x| x as u64)
             .unwrap_or(f.at_ms)
             .saturating_sub(self.last.unwrap_or(f.at_ms));
         (0..(seconds * 50.) as usize)
@@ -624,12 +690,49 @@ impl Conductor {
             f.at_ms.saturating_sub(at).min(100) as f64 / 1000.
         });
         self.t += dt;
-        self.grid = f.grid;
-        self.clock.step(f.grid, output_at_ms);
-        let ev = self.sec.step(f, self.t, dt);
+        let first = !self.gate.ever;
+        let fixed = self.fixed.is_some();
+        let sound = fixed
+            || if self.ahead {
+                self.gate.open && f.signal
+            } else {
+                self.gate.step(
+                    f,
+                    dt,
+                    f.hits
+                        .iter()
+                        .flatten()
+                        .any(|h| h.at_ms > f.at_ms as f64 - 60. && h.strength > 0.3),
+                )
+            };
+        let away = first || self.gate.shut > APART;
+        let ev = self.sec.step(
+            &Heard {
+                signal: sound,
+                ..*f
+            },
+            self.t,
+            dt,
+            !self.gate.open && away,
+            self.gate.woke && away,
+        );
+        if self.gate.woke {
+            self.level = self.level.max(0.45);
+        }
+        let quiet = |after| !fixed && (!self.gate.open || self.gate.calm > after);
+        self.clock.step(
+            f,
+            output_at_ms as f64,
+            clock::Options {
+                cue: self.cue,
+                ahead: self.ahead,
+                still: self.low_stimulation || (!fixed && !self.gate.ever),
+                quiet: quiet(0.12),
+                hush: quiet(0.3),
+                gone: quiet(0.5),
+            },
+        );
         let kind = self.sec.kind;
-        let trust = smooth((f.grid.map_or(0., |g| g.confidence as f64) - 0.72) / 0.18);
-        self.w = ema(self.w, trust, dt, if trust > self.w { 1.6 } else { 0.5 });
         self.rest = if self.fixed.is_some() {
             0.
         } else {
@@ -645,15 +748,52 @@ impl Conductor {
                 if calm > self.rest { 2.5 } else { 0.8 },
             )
         };
-        let pace = 1. - 0.6 * self.rest;
-        self.anim += dt * pace;
-        self.free += dt * pace / 2.6;
-        // Both phases are sampled before this frame's automatic transitions.
-        let (prev_off, off) = (self.prev_off, self.off);
-        let bar = self.clock.bar(f.grid);
-        let boundary = self.w <= 0.4
-            || bar.is_none()
-            || bar.zip(self.last_bar).is_some_and(|(b, l)| b < l - 2.);
+        let c = &self.clock;
+        let free = c.src == Source::Free;
+        self.still = ema(
+            self.still,
+            if free { 1. } else { 0. },
+            dt,
+            if free { 0.5 } else { 0.06 },
+        );
+        if !self.ahead {
+            self.fine_n =
+                self.fine_n * (-dt / 1.5).exp() + if c.fresh_hits[2] { 1. / 1.5 } else { 0. };
+        }
+        self.fine = ema(
+            self.fine,
+            if self.low_stimulation {
+                0.
+            } else {
+                smooth((self.fine_n - 3.) / 5.)
+            },
+            dt,
+            2.,
+        );
+        let mid = f.hits[1].filter(|h| h.strength > 0.55);
+        if c.fresh_hits[1] && mid.is_some_and(|h| (h.at_ms - c.last_cue).abs() < 120.) {
+            self.heard_mid = true;
+        }
+        if c.cued {
+            if !self.ahead {
+                self.back[self.slot] +=
+                    0.4 * ((self.heard_mid as u8 as f64) - self.back[self.slot]);
+            }
+            self.slot = (c.k + c.off + 1e-6).floor().rem_euclid(4.) as usize;
+            self.heard_mid = false;
+        }
+        let snap = if self.low_stimulation {
+            0.
+        } else if c.src == Source::Grid {
+            smooth((self.back[self.slot] - 0.45) / 0.3)
+        } else if c.src == Source::Sound && mid.is_some_and(|h| f.at_ms as f64 - h.at_ms < 90.) {
+            1.
+        } else {
+            0.
+        };
+        self.anim += dt * (1. - 0.6 * self.rest);
+        let bar = self.clock.bar();
+        let boundary = bar.is_none() || bar.zip(self.last_bar).is_some_and(|(b, l)| b < l - 2.);
         self.last_bar = bar;
         let auto = !self.keep && self.t > self.manual_until;
         if ev.back {
@@ -669,7 +809,7 @@ impl Conductor {
                 if self.t - self.pal_at > 180. {
                     self.choose_palette(0.25, false)
                 }
-            } else if ev.changed && !self.look.fits(kind) {
+            } else if ev.changed && kind != Idle && !self.look.fits(kind) {
                 self.choose(
                     kind,
                     if matches!(kind, Groove | Drive) {
@@ -678,12 +818,12 @@ impl Conductor {
                         3.
                     },
                 )
-            } else if self.t - self.look_at > self.dwell && boundary {
+            } else if self.t - self.look_at > self.dwell && boundary && kind != Idle {
                 self.choose(kind, 2.);
                 self.pick = (self.rnd() * 99.).floor();
                 self.accent = kind != Quiet && self.rnd() < 0.45
             }
-            if !self.started && !self.sec.idle() {
+            if !self.started && self.gate.open {
                 self.started = true;
                 self.choose_palette(3., true)
             } else if ev.track && self.t - self.pal_at > 90. {
@@ -718,10 +858,11 @@ impl Conductor {
             Some(base) => base * mix(0.85, 1.1, self.sec.e),
             None => mix(HEAT[0], HEAT[1], self.sec.heat),
         };
-        if kind == Peak {
-            target *= mix(0.9, 1., smooth(self.bloom / 0.5))
-        }
+
         target = (target * self.bias * wave * (1. + 0.35 * self.lift)).min(1.);
+        if kind == Idle && self.gate.ever {
+            target = self.level;
+        }
         let tau = if ev.drop > 0.45 || kind == Peak && target > self.level {
             0.09
         } else if target > self.level {
@@ -734,9 +875,9 @@ impl Conductor {
             .unwrap_or_else(|| ema(self.level, target, dt, tau));
         self.x = (self.x + dt / self.duration).min(1.);
         self.pal_t = (self.pal_t + dt / self.pal_dur).min(1.);
-        self.render(dt, prev_off, off);
+        self.render(dt, snap);
         // Lift only the entire-room minimum, preserving hue and lamp ratios.
-        if f.signal && self.fixed.is_none() && self.bias > 0. {
+        if self.fixed.is_none() && self.bias > 0. {
             let max = self.out.iter().flatten().copied().fold(0., f64::max);
             if max > 0. && max < 0.021 {
                 for v in self.out.iter_mut().flatten() {
@@ -744,49 +885,94 @@ impl Conductor {
                 }
             }
         }
-        self.out.clone()
+        let mut frame = self.out.clone();
+        if self.fixed.is_none() && self.bias > 0. && self.gate.air < 1. {
+            for x in frame.iter_mut().flatten() {
+                *x *= self.gate.air;
+            }
+        }
+        frame
     }
-    fn values(&self, l: &Lamp, id: LookId, offset: f64, open: f64) -> [f64; 3] {
-        let k = if id.uses_beat() {
-            self.clock.k + offset
+    fn render(&mut self, dt: f64, snap: f64) {
+        let open = 1. - smooth((self.t - self.drop_at - 0.7) / 0.8);
+        let k = self.clock.k + self.clock.off;
+        if self.clock.cued || self.still > 0.02 || open > 0. || self.gate.woke || self.now.is_none()
+        {
+            let pt = smooth(self.pal_t);
+            let cols = std::array::from_fn(|i| {
+                let a = LINEAR_PALETTES[self.from as usize][i];
+                let b = LINEAR_PALETTES[self.pal as usize][i];
+                std::array::from_fn(|j| mix(a[j], b[j], pt))
+            });
+            self.now = Some(Pose {
+                low: self.low_stimulation,
+                t: self.anim,
+                k: (k + 1e-6).floor(),
+                kp: (self.clock.k + self.prev_off + 1e-6).floor(),
+                still: self.still,
+                tension: self.sec.tension,
+                pick: self.pick,
+                accent: self.accent,
+                level: self.level,
+                rest: self.rest,
+                fine: self.fine,
+                snap,
+                x: smooth(self.x),
+                look: self.look,
+                prev: self.prev,
+                held: self.snap.clone(),
+                cols,
+            });
+        }
+        let n = self.now.as_ref().unwrap();
+        let live = |d| self.clock.amp * hit(k, d);
+        let spark = if self.sec.kind == Peak && !self.low_stimulation {
+            SPARK * live(7.) * (1. - self.still)
         } else {
-            self.free
+            0.
         };
-        let mut b = l.values(id, self, k);
-        if id.uses_beat() && self.w <= 0.995 {
-            let mut q = l.values(id, self, self.free);
-            q[0] = 0.5 + (q[0] - 0.5) * 0.55;
-            b = std::array::from_fn(|j| mix(q[j], b[j], self.w));
-        }
-        if self.fixed.is_none() {
-            b[0] = mix(mix(b[0] * id.even(), 0.5, 0.55 * self.rest), 0.9, open);
-        }
-        b
-    }
-    fn render(&mut self, dt: f64, prev_off: f64, off: f64) {
-        let open = 1. - smooth((self.t - self.drop_at - 0.7) / (1.5 - 0.7));
-        let x = smooth(self.x);
-        let pt = smooth(self.pal_t);
-        let cols: [[f64; 3]; 3] = std::array::from_fn(|i| {
-            let a = LINEAR_PALETTES[self.from as usize][i];
-            let b = LINEAR_PALETTES[self.pal as usize][i];
-            std::array::from_fn(|j| mix(a[j], b[j], pt))
-        });
         let white = tint((60., 0.12));
         for (i, l) in self.lamps.iter().enumerate() {
-            let a = self
-                .snap
-                .as_ref()
-                .map_or_else(|| self.values(l, self.prev, prev_off, 0.), |v| v[i]);
-            let b = self.values(l, self.look, off, open);
-            self.val[i] = std::array::from_fn(|j| mix(a[j], b[j], x));
+            let one = |id: LookId, beat| {
+                let mut b = l.values(id, n, beat, live);
+                if self.fixed.is_none() {
+                    if !l.lead {
+                        b[1] = (b[1] + FINE * n.fine * if l.i % 2. != 0. { 1. } else { -1. })
+                            .clamp(0., 1.);
+                        if !matches!(id, Full | Call | Heart) {
+                            b[1] += if b[1] > 0.5 { -1. } else { 1. } * SNARE * n.snap;
+                            if id != Pass {
+                                b[0] *= 1. + 0.25 * n.snap;
+                            }
+                        }
+                    }
+                    let (base, depth) = if l.lead { (0.42, 0.4) } else { (0.5, 0.55) };
+                    b[0] = mix(
+                        mix(b[0] * id.even(), base, depth * n.rest),
+                        0.9,
+                        if id == self.look { open } else { 0. },
+                    );
+                }
+                b
+            };
+            let b = one(n.look, n.k);
+            self.val[i] = if n.x >= 1. {
+                b
+            } else {
+                let a = n.held.as_ref().map_or_else(|| one(n.prev, n.kp), |v| v[i]);
+                std::array::from_fn(|j| mix(a[j], b[j], n.x))
+            };
             let [strength, color, accent] = self.val[i];
-            let y = (self.level * strength).clamp(0., 1.);
+            let y = (n.level * strength).clamp(0., 1.);
             let warm = smooth((0.05 - y) / 0.05) * 0.5;
             for (j, out) in self.out[i].iter_mut().enumerate() {
-                let c = mix(mix(cols[0][j], cols[1][j], color), cols[2][j], accent);
+                let c = mix(
+                    mix(mix(n.cols[0][j], n.cols[1][j], color), n.cols[2][j], accent),
+                    1.,
+                    spark,
+                );
                 let lin = mix(c, white[j], warm) * y;
-                *out = ema(*out, lin, dt, if lin > *out { 0.035 } else { 0.07 })
+                *out = ema(*out, lin, dt, if lin > *out { 0.02 } else { 0.07 });
             }
         }
     }

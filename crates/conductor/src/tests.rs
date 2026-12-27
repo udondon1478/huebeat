@@ -1,41 +1,4 @@
 use super::*;
-#[test]
-fn clock_contract() {
-    let mut c = Conductor::new(&[], 7, None);
-    let mut grids = include_str!("../../../design/v2/contract/clock-grids.csv")
-        .lines()
-        .skip(1)
-        .peekable();
-    let mut grid = None;
-    let mut at = 0;
-    for row in include_str!("../../../design/v2/contract/expected-clock.csv")
-        .lines()
-        .skip(1)
-    {
-        let v: Vec<f64> = row.split(',').map(|x| x.parse().unwrap()).collect();
-        while at <= v[0] as u64 {
-            if let Some(line) =
-                grids.next_if(|s| s.split(',').next().unwrap().parse::<u64>().unwrap() == at)
-            {
-                let p: Vec<_> = line.split(',').collect();
-                grid = Some(BeatGrid {
-                    period_ms: p[1].parse().unwrap(),
-                    anchor_ms: p[2].parse().unwrap(),
-                    downbeat: Some(p[3].parse().unwrap()),
-                    confidence: p[4].parse().unwrap(),
-                });
-            }
-            c.clock.step(grid, at);
-            at += 20;
-        }
-        assert!(
-            (c.clock.k - v[1]).abs() < 0.00001
-                && c.clock.half == v[2]
-                && (c.clock.bar(grid).unwrap() - v[3]).abs() < 0.00001,
-            "{row}"
-        );
-    }
-}
 fn single(noise: Option<f32>) -> Conductor {
     Conductor::new(
         &[LampPlace {
@@ -83,9 +46,11 @@ fn forecast_is_pure_and_uses_lead_for_phase_only() {
     let forecast = c.ahead(&h, 2.);
     assert_eq!(before, c.view());
     assert_eq!(forecast.len(), 100);
+    let mut expected = c.clone();
+    expected.foresee();
     for frame in forecast {
         h.at_ms += 20;
-        assert_eq!(frame, c.step(&h, h.at_ms + 80))
+        assert_eq!(frame, expected.step(&h, h.at_ms + 80))
     }
     c.hand(Hand::Palette(PaletteId::Ice));
     assert_eq!(c.view().remaining_s, 120.);
@@ -111,7 +76,7 @@ fn calm_disallows_beats_even_on_manual_changes_or_peaks() {
         let a = c.step(&h, h.at_ms);
         h.grid = None;
         assert_eq!(a, other.step(&h, h.at_ms));
-        assert_eq!(c.view().w, 0.);
+        assert_eq!(c.view().src, Source::Free);
         assert!(!c.view().look.uses_beat());
     }
     c.set_low_stimulation(false);
@@ -150,5 +115,152 @@ fn free_running_looks_are_excluded_in_calm_mode() {
     }
     c.set_low_stimulation(false);
     c.choose(Drive, 2.);
-    assert!(matches!(c.view().look, Pass | Swap));
+    assert!(matches!(c.view().look, Tide | Pass | Swap | Heart | Call));
+}
+
+fn rows(csv: &str) -> impl Iterator<Item = Vec<&str>> {
+    csv.lines().skip(1).map(|s| s.split(',').collect())
+}
+fn contract_input() -> Vec<Heard> {
+    let mut grids = rows(include_str!("../../../design/v2/contract/grids.csv")).peekable();
+    let mut hits = rows(include_str!("../../../design/v2/contract/hits.csv")).peekable();
+    let mut f = audition_heard(0);
+    f.grid = None;
+    rows(include_str!("../../../design/v2/contract/heard.csv"))
+        .map(|p| {
+            f.at_ms = p[0].parse().unwrap();
+            let due = |r: &Vec<&str>| r[0].parse::<u64>().unwrap() <= f.at_ms;
+            while let Some(r) = grids.next_if(due) {
+                f.grid = if r[1].is_empty() {
+                    None
+                } else {
+                    Some(BeatGrid {
+                        period_ms: r[1].parse().unwrap(),
+                        anchor_ms: r[2].parse().unwrap(),
+                        downbeat: r[3].parse().ok(),
+                        confidence: r[4].parse().unwrap(),
+                    })
+                };
+            }
+            while let Some(r) = hits.next_if(due) {
+                f.hits[r[1].parse::<usize>().unwrap()] = Some(core_types::Hit {
+                    at_ms: r[2].parse().unwrap(),
+                    strength: r[3].parse().unwrap(),
+                });
+            }
+            [f.low, f.mid, f.high, f.loud] = [1, 2, 3, 4].map(|i| p[i].parse().unwrap());
+            f.signal = p[5] == "1";
+            f
+        })
+        .collect()
+}
+fn room(strips: usize, positions: &[f32]) -> Conductor {
+    let lamps = positions
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| LampPlace {
+            lamp: i.to_string(),
+            x,
+            kind: if i < strips {
+                LampKind::Ribbon
+            } else {
+                LampKind::Bulb
+            },
+        })
+        .collect::<Vec<_>>();
+    Conductor::new(&lamps, 7, None)
+}
+fn rgb<'a>(out: &Light, expected: impl Iterator<Item = &'a str>, at: u64) {
+    let mut e = expected;
+    for v in out.iter().flatten() {
+        let x = e.next().unwrap().parse::<f64>().unwrap();
+        assert!((x - v).abs() < 0.01, "{at} {v} != {x}");
+    }
+    assert!(e.next().is_none());
+}
+#[test]
+fn rooms_contract() {
+    let input = contract_input();
+    let mut expected = rows(include_str!(
+        "../../../design/v2/contract/expected-rooms.csv"
+    ));
+    for (name, mut c) in [
+        ("bulbs", room(0, &[-0.7, 0., 0.7])),
+        ("ribbons", room(2, &[-0.4, 0.5, -0.9, 0.9])),
+        ("ribbon", room(1, &[0.])),
+        ("many", room(1, &[0., -0.9, -0.5, -0.1, 0.3, 0.7])),
+    ] {
+        for h in &input[1300..4450] {
+            let t = h.at_ms;
+            if (t - 26000) % 7000 == 0 {
+                c.hand(Hand::Look(ORDER[((t - 26000) / 7000) as usize]));
+            }
+            let out = c.step(h, t + 50);
+            if t % 100 == 0 {
+                let p = expected.next().unwrap();
+                assert_eq!(p[0], name);
+                assert_eq!(p[1], t.to_string());
+                assert_eq!(p[2], format!("{:?}", c.look).to_lowercase());
+                rgb(&out, p[3].split_whitespace(), t);
+            }
+        }
+    }
+    assert!(expected.next().is_none());
+}
+#[test]
+fn ahead_contract() {
+    let input = contract_input();
+    let mut expected = rows(include_str!(
+        "../../../design/v2/contract/expected-ahead.csv"
+    ));
+    for (name, from) in [("beat", 80000), ("gap", 520200), ("hold", 188000)] {
+        let mut c = room(1, &[0., -0.8, 0.2, 0.8]);
+        for h in &input[..=from / 20] {
+            c.step(h, h.at_ms + 50);
+        }
+        let mut h = input[from / 20];
+        let frames = c.ahead(&h, 10.4);
+        assert_eq!(frames.len(), 520);
+        if name == "beat" {
+            let range = |slice: &[Light]| {
+                let values = slice.iter().map(|x| x[0].into_iter().fold(0., f64::max));
+                values.clone().fold(0., f64::max) - values.fold(1., f64::min)
+            };
+            assert!(range(&frames[150..250]) >= 0.7 * range(&frames[..75]));
+        }
+        c.foresee();
+        for (i, out) in frames.iter().enumerate() {
+            h.at_ms += 20;
+            assert_eq!(&c.step(&h, h.at_ms + 50), out);
+            if i % 5 == 4 {
+                let p = expected.next().unwrap();
+                assert_eq!(p[0], name);
+                assert_eq!(p[1], h.at_ms.to_string());
+                assert!(
+                    (c.clock.k - p[2].parse::<f64>().unwrap()).abs() < 0.00001,
+                    "{} {} {}",
+                    h.at_ms,
+                    c.clock.k,
+                    p[2]
+                );
+                assert_eq!(p[3], format!("{:?}", c.clock.src).to_lowercase());
+                rgb(out, p[4..].iter().copied(), h.at_ms);
+            }
+        }
+    }
+    assert!(expected.next().is_none());
+}
+#[test]
+fn short_pause_preserves_build() {
+    let mut c = single(None);
+    for h in contract_input().iter().take_while(|h| h.at_ms <= 142500) {
+        c.step(h, h.at_ms + 50);
+        if h.at_ms == 139980 {
+            assert_eq!(c.view().kind, Build);
+        }
+        if h.at_ms == 141880 {
+            assert!(!c.view().open);
+        }
+    }
+    assert_eq!(c.view().kind, Peak);
 }

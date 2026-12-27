@@ -6,6 +6,7 @@ use std::{collections::VecDeque, f64::consts::TAU};
 pub struct Options {
     pub cue: Cue,
     pub still: bool,
+    pub ahead: bool,
     pub quiet: bool,
     pub hush: bool,
     pub gone: bool,
@@ -32,12 +33,13 @@ fn residual(x: f64) -> f64 {
     x - round(x)
 }
 const NEVER: f64 = -1e9;
+#[derive(Clone)]
 pub struct BeatClock {
     pub k: f64,
     pub off: f64,
     pub period: f64,
     pub half: f64,
-    at: Option<f64>,
+    pub at: Option<f64>,
     pub held: Option<BeatGrid>,
     seen: f64,
     recent: VecDeque<(f64, f64)>,
@@ -57,6 +59,7 @@ pub struct BeatClock {
     bad_for: f64,
     other: f64,
     pub cued: bool,
+    pub fresh_hits: [bool; 3],
 }
 impl BeatClock {
     pub fn new() -> Self {
@@ -85,12 +88,15 @@ impl BeatClock {
             bad_for: 0.,
             other: 0.,
             cued: false,
+            fresh_hits: [false; 3],
         }
     }
     fn fresh(&mut self, f: &Heard) -> [f64; 3] {
         std::array::from_fn(|i| {
+            self.fresh_hits[i] = false;
             let Some(h) = f.hits[i] else { return 0. };
-            let new = h.at_ms > self.last[i] && f.at_ms as f64 - h.at_ms < 150.;
+            let new = h.at_ms > self.last[i] + SAME && f.at_ms as f64 - h.at_ms < 150.;
+            self.fresh_hits[i] = new;
             self.last[i] = self.last[i].max(h.at_ms);
             if new {
                 h.strength as f64
@@ -221,7 +227,11 @@ impl BeatClock {
     pub fn step(&mut self, f: &Heard, at: f64, o: Options) -> f64 {
         let dt = self.at.replace(at).map_or(0., |t| (at - t).clamp(0., 100.));
         let hit = self.fresh(f);
-        let g = self.follow(f, dt / 1000., hit, o.gone);
+        let g = if o.ahead {
+            self.held
+        } else {
+            self.follow(f, dt / 1000., hit, o.gone)
+        };
         for (top, h) in self.top.iter_mut().zip(hit) {
             *top = (*top * (-dt / 5000.).exp()).max(0.25).max(h);
         }
@@ -272,7 +282,11 @@ impl BeatClock {
                 } else {
                     self.cue(
                         at,
-                        if at - self.last_any < 1500. { 1. } else { 0.4 },
+                        if o.ahead || at - self.last_any < 1500. {
+                            1.
+                        } else {
+                            0.4
+                        },
                         if self.seen < f.at_ms as f64 - 100. {
                             Why::Hold
                         } else {
@@ -363,7 +377,7 @@ mod tests {
         s.lines().skip(1).map(|l| l.split(',').collect())
     }
     #[test]
-    fn standalone_clock_contract() {
+    fn clock_contract() {
         let mut grids =
             rows(include_str!("../../../design/v2/contract/clock-grids.csv")).peekable();
         let mut hits = rows(include_str!("../../../design/v2/contract/clock-hits.csv")).peekable();
@@ -409,6 +423,7 @@ mod tests {
                         hush: stop,
                         gone: stop,
                         still: false,
+                        ahead: false,
                     };
                 }
                 clock.step(&f, at as f64 + 50., o);
@@ -468,6 +483,33 @@ mod tests {
             clock.step(&f, t as f64 + 50., Options::default());
             assert_eq!(clock.held.is_none(), t == 1140);
         }
+    }
+    #[test]
+    fn drift_does_not_duplicate_a_hit() {
+        let mut c = BeatClock::new();
+        let mut h = audition_heard(0);
+        h.grid = None;
+        let mut count = 0;
+        for i in 0..100 {
+            h.at_ms = i * 20;
+            h.hits[0] = Some(Hit {
+                at_ms: i as f64,
+                strength: 1.,
+            });
+            c.step(
+                &h,
+                h.at_ms as f64,
+                Options {
+                    cue: Cue::Sound,
+                    ..Default::default()
+                },
+            );
+            if c.cued && c.why == Why::Low {
+                count += 1;
+            }
+        }
+        assert_eq!(count, 1);
+        assert_eq!(c.slip.len(), 1);
     }
     #[test]
     fn competing_grid() {

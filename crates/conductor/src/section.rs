@@ -18,54 +18,7 @@ pub struct Events {
     pub track: bool,
     pub changed: bool,
 }
-#[derive(Clone, Default)]
-struct Gate {
-    noise: Option<f64>,
-    slow: Option<f64>,
-    var: f64,
-    music: Option<f64>,
-    calm: f64,
-    loud_for: f64,
-    idle: bool,
-}
-impl Gate {
-    fn level(&mut self, f: &Heard, dt: f64, beat: bool) -> (bool, f64) {
-        let raw = f.loud as f64;
-        let slow = ema(self.slow.unwrap_or(raw), raw, dt, 1.);
-        self.slow = Some(slow);
-        self.var = ema(self.var, (raw - slow).abs(), dt, 3.);
-        let floor = self.noise.map_or(-60., |x| (x + 6.).max(-60.));
-        let faint = !f.signal
-            || !beat
-                && (raw < floor
-                    || self
-                        .music
-                        .map_or(slow < -45. && self.var < 3., |m| slow < m - 30.));
-        if faint {
-            self.calm += dt;
-            self.loud_for = 0.
-        } else {
-            self.calm = 0.;
-            self.loud_for += dt
-        }
-        if self.idle {
-            if self.loud_for > if beat || slow > -45. { 0.3 } else { 6. } {
-                self.idle = false
-            }
-        } else if self.calm > if f.signal { 8. } else { 3. } {
-            self.idle = true
-        }
-        if self.idle {
-            return (false, raw);
-        }
-        if !faint {
-            let m = self.music.unwrap_or(raw);
-            self.music = Some(ema(m, raw.max(slow), dt, if slow > m { 5. } else { 120. }))
-        }
-        (true, if f.signal { raw } else { raw.max(slow - 12.) })
-    }
-}
-type Sample = [f64; 3];
+type Sample = [f64; 5];
 fn quant(rows: &[Sample], idx: usize, p: f64) -> f64 {
     let mut a: Vec<_> = rows.iter().map(|x| x[idx]).collect();
     let i = (p * (a.len() - 1) as f64) as usize;
@@ -73,7 +26,6 @@ fn quant(rows: &[Sample], idx: usize, p: f64) -> f64 {
 }
 #[derive(Clone, Default)]
 pub struct Section {
-    gate: Gate,
     hist: Vec<Sample>,
     next: f64,
     lo: f64,
@@ -108,7 +60,7 @@ pub struct Section {
     since: f64,
     peak_until: f64,
     last_drop: f64,
-    tones: Option<(Sample, Sample)>,
+    tones: Option<([f64; 3], [f64; 3])>,
     far: f64,
     last_track: f64,
     quiet_for: f64,
@@ -121,14 +73,8 @@ pub struct Section {
     thin_for: f64,
 }
 impl Section {
-    pub fn new(noise_floor_db: Option<f32>) -> Self {
+    pub fn new() -> Self {
         Self {
-            gate: Gate {
-                noise: noise_floor_db.map(f64::from),
-                calm: 9.,
-                idle: true,
-                ..Default::default()
-            },
             lo: -34.,
             hi: -14.,
             low_hi: -16.,
@@ -151,9 +97,6 @@ impl Section {
             mood: [0.5, 0.3],
             ..Default::default()
         }
-    }
-    pub fn idle(&self) -> bool {
-        self.gate.idle
     }
     fn rank(&self, m: f64) -> f64 {
         self.hist
@@ -197,14 +140,14 @@ impl Section {
             self.in_for = 0.
         }
     }
-    fn learn(&mut self, t: f64, loud: f64, low: f64) {
+    fn learn(&mut self, t: f64, loud: f64, low: f64, mid: f64, high: f64) {
         self.next = t + 0.5;
         let m = self.avg12.unwrap_or(loud);
         let h = &mut self.hist;
         if h.len() == 1200 {
             h.remove(0);
         }
-        h.push([loud, low, m]);
+        h.push([loud, low, m, mid, high]);
         if h.len() > 40 && h.len().is_multiple_of(4) {
             let hi = quant(h, 0, 0.95);
             self.hi = ema(self.hi, hi, 2., 12.);
@@ -222,9 +165,9 @@ impl Section {
         self.strong = self.heat > if self.strong { 0.45 } else { 0.58 };
         self.update_surge_base();
     }
-    fn adapt(&mut self, t: f64, dt: f64, signal: bool) {
+    fn adapt(&mut self, t: f64, dt: f64) {
         let full = self.low_slow - self.avg3 > self.rel_hi - 5.;
-        self.lull = if signal && full && (matches!(self.kind, Quiet | Break) || self.heat < 0.22) {
+        self.lull = if full && (matches!(self.kind, Quiet | Break) || self.heat < 0.22) {
             self.lull + dt
         } else {
             (self.lull - 3. * dt).max(0.)
@@ -235,7 +178,9 @@ impl Section {
             let dl = quant(now, 0, 0.5) - quant(old, 0, 0.5);
             let db = (quant(now, 1, 0.85) - self.low_hi).min(0.);
             self.lull = 0.;
-            if dl < -3. && (db - dl).abs() < 6. {
+            let [a, b, c] = [1, 3, 4].map(|i| quant(now, i, 0.5) - quant(old, i, 0.5));
+            if dl < -3. && (db - dl).abs() < 6. && a.max(b).max(c) - a.min(b).min(c) < super::EVENLY
+            {
                 self.shift(dl, db, len - 50);
                 self.moved = Some((dl, db, t - 25., 0.));
             }
@@ -390,22 +335,43 @@ impl Section {
             }
         }
     }
-    pub fn step(&mut self, f: &Heard, t: f64, dt: f64) -> Events {
+    pub fn step(&mut self, f: &Heard, t: f64, dt: f64, closed: bool, woke: bool) -> Events {
         let mut ev = Events::default();
-        let beat = f.grid.is_some_and(|g| g.confidence as f64 > 0.72);
-        let (signal, loud) = self.gate.level(f, dt, beat);
-        let [low, mid, high] = [f.low, f.mid, f.high].map(f64::from);
-        if signal && t >= self.next {
-            self.learn(t, loud, low)
+        if !f.signal {
+            if closed && self.kind != Idle {
+                ev.changed = true;
+                self.kind = Idle;
+                self.since = t;
+                self.peak_until = -1.;
+            }
+            return ev;
         }
-        self.adapt(t, dt, signal);
+        let [low, mid, high, loud] = [f.low, f.mid, f.high, f.loud].map(f64::from);
+        if woke {
+            self.bass = true;
+            self.out = 0.;
+            self.off_for = 0.;
+            self.in_for = 0.;
+            self.quiet_for = 0.;
+            self.surge = 0.;
+            self.e = 0.4;
+            self.low = low;
+            self.low_slow = low;
+            self.avg1 = loud;
+            self.avg3 = loud;
+            self.fast = loud;
+            self.avg12 = Some(loud);
+            self.last_back = t;
+            self.kind = Groove;
+            self.since = t;
+            ev.changed = true;
+        }
+        if t >= self.next {
+            self.learn(t, loud, low, mid, high)
+        }
+        self.adapt(t, dt);
         let n = ((loud - self.lo) / (self.hi - self.lo)).clamp(0., 1.);
-        self.e = ema(
-            self.e,
-            if signal { n } else { 0. },
-            dt,
-            if n > self.e { 0.9 } else { 2.2 },
-        );
+        self.e = ema(self.e, n, dt, if n > self.e { 0.9 } else { 2.2 });
         self.fast = loud.max(self.fast - 26. * dt);
         self.avg3 = ema(self.avg3, loud, dt, 3.);
         self.avg1 = ema(self.avg1, loud, dt, 1.);
@@ -419,7 +385,7 @@ impl Section {
         let v = [low - loud, mid - loud, high - loud];
         let (short, long) = self.tones.get_or_insert((v, v));
         if self.bass {
-            if signal {
+            {
                 for j in 0..3 {
                     short[j] = ema(short[j], v[j], dt, 8.);
                     long[j] = ema(long[j], v[j], dt, 70.)
@@ -453,9 +419,7 @@ impl Section {
         } else {
             0.
         };
-        let want = if !signal {
-            Idle
-        } else if t < self.peak_until {
+        let want = if t < self.peak_until {
             Peak
         } else if !self.bass && self.tension > 0.5 {
             Build
