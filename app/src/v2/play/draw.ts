@@ -1,3 +1,4 @@
+import { roomLayout } from './room'
 import type { Lamp, RGB } from '../../ipc/types'
 export type Place = { x: number; strip: boolean }
 export type Forecast = { at_ms: number; frames: RGB[][] }
@@ -6,7 +7,7 @@ export function layout(lamps: Lamp[]): Place[] {
   return lamps.map((l, i) => {
     const strip = !!l.archetype?.includes('lightstrip')
     const x = (l.bridge_position ?? l.position)?.[0] ?? (2 * i + 1) / lamps.length - 1
-    return { strip, x: strip ? Math.max(-0.65, Math.min(0.65, x)) : x }
+    return { strip, x: x }
   })
 }
 export const srgb = (v: number) =>
@@ -22,7 +23,7 @@ const rx = rc.getContext('2d')!,
 let maps: Float32Array[] = [],
   mapKey = ''
 const lampY = (l: Place) => (l.strip ? 0.17 : 0.27)
-function lampMaps(L: Place[], asp: number) {
+function lampMaps(L: ReturnType<typeof roomLayout>, asp: number) {
   const key = JSON.stringify(L) + asp.toFixed(2)
   if (key === mapKey) return maps
   mapKey = key
@@ -30,7 +31,7 @@ function lampMaps(L: Place[], asp: number) {
     const m = new Float32Array(RW * RH),
       cx = 0.5 + l.x * 0.46,
       cy = lampY(l),
-      pts = l.strip ? [...Array(15)].map((_, i) => [cx + (i / 14 - 0.5) * 0.4, cy]) : [[cx, cy]]
+      pts = l.strip ? [...Array(15)].map((_, i) => [cx + (i / 14 - 0.5) * 2 * l.radius, cy]) : [[cx, cy]]
     for (let y = 0; y < RH; y++)
       for (let x = 0; x < RW; x++) {
         let s = 0
@@ -49,7 +50,7 @@ function lampMaps(L: Place[], asp: number) {
     return m
   }))
 }
-export function drawRoom(cv: HTMLCanvasElement, L: Place[], cols: RGB[]) {
+export function drawRoom(cv: HTMLCanvasElement, places: Place[], cols: RGB[]) {
   const d = devicePixelRatio || 1,
     w = cv.clientWidth,
     h = cv.clientHeight
@@ -60,6 +61,7 @@ export function drawRoom(cv: HTMLCanvasElement, L: Place[], cols: RGB[]) {
   }
   const g = cv.getContext('2d')!,
     asp = w / h,
+    L = roomLayout(places, w, h),
     M = lampMaps(L, asp),
     D = rimg.data
   for (let i = 0; i < RW * RH; i++) {
@@ -100,8 +102,8 @@ export function drawRoom(cv: HTMLCanvasElement, L: Place[], cols: RGB[]) {
       core = c.map((v) => Math.min(1, v * 1.5 + m * 0.16))
     g.beginPath()
     l.strip
-      ? g.roundRect(x - w * 0.2, y - 5, w * 0.4, 10, 5)
-      : g.arc(x, y, Math.max(11, Math.min(w, h * 2) * 0.017), 0, 7)
+      ? g.roundRect(x - w * l.radius, y - 5, w * 2 * l.radius, 10, 5)
+      : g.arc(x, y, w * l.radius, 0, 7)
     g.fillStyle = css(core)
     g.fill()
     g.strokeStyle = 'rgba(238,237,232,.4)'
