@@ -149,7 +149,7 @@ class Section {
     const back = this.hole >= Q.hole && f.low > ref - Q.deep + 5, step = f.low > r + Q.low && f.loud > l + Q.loud
     const P = this.last, spent = P && (!P.lit || P.weak || P.p < .5), big = step || this.hole >= (this.trial && spent ? Q.hole : Q.gap) // 一発だけ鳴ってまた途切れるのは、ドロップの直前の埋め
     if (full && (back || step) && t - this.lastHit > (spent && big ? Q.anew : Q.apart)) { this.lastHit = t
-      this.trial = this.last = { at: t, lit: !!P && P.lit && t - P.at < Q.apart, hit: false, again: !!spent && P.hit && !P.again && t - P.at < Q.apart, p: 0, big, wait: this.avg3 < this.hi - Q.soft ? Q.apart : Q.calm, hole: this.hole, pre: db(p / m), e: 0, m: 0, h: 0, n: 0 } }
+      this.trial = this.last = { at: t, lit: !!P && P.lit && t - P.at < Q.apart, hit: false, again: !!spent && P.hit && !P.again && t - P.at < Q.apart, p: 0, big, wait: this.avg3 < this.hi - Q.soft ? Q.apart : Q.calm, hole: this.hole, pre: db(p / m), crest: this.crest(t)[0], e: 0, m: 0, h: 0, n: 0 } }
     // 光らせるのは、音が曲の強い所に近い時だけ(弱く始まったら、近づいた瞬間)。弱いままの低音の戻りは、光を使い切らず、音の強さに見合った明るさのままにする
     { const T = this.trial; if (T) { const p = smooth(f.loud - this.hi, ...Q.faint); T.p = Math.max(p, T.p - dt / Q.sink)
       // 強い所の途中の短い抜き(fill)では、続けて何度も光らせない。山場かどうかは同じように調べる
@@ -158,7 +158,7 @@ class Section {
     if (f.low < ref - Q.deep) { this.hole = (this.back > .05 ? 0 : this.hole) + dt; this.back = 0 } else { this.back += dt; if (this.back > .15) this.hole = 0 }
     const T = this.trial; if (!T) return
     // 鳴り始めだけ強く、続く音が山場に届かないと分かったら、待たずに下ろし始める
-    if (T.lit && !T.weak && t - T.at > Q.early && db(T.e / Math.max(1, T.n)) < this.crest(T.at)[0] - Q.short) T.weak = true
+    if (T.lit && !T.weak && t - T.at > Q.early && db(T.e / Math.max(1, T.n)) < T.crest - Q.short) T.weak = true
     if (t - T.at > .5) { T.e += 10 ** (f.loud / 10); T.m += 10 ** (f.mid / 10); T.h += 10 ** (f.high / 10); T.n++ }
     if (t - T.at < Q.trial) return
     this.trial = null; const lev = db(T.e / Math.max(1, T.n)), rise = lev - T.pre, old = H.filter(x => x[8] < T.at); if (!old.length) return
