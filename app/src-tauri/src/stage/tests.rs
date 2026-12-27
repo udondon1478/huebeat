@@ -108,6 +108,44 @@ fn registration_selection_and_safety_migrate_once() {
     std::fs::remove_dir(dir).unwrap();
 }
 #[test]
+fn latest_blackout_request_wins_during_save() {
+    let dir = location();
+    let clock = Arc::new(ManualClock::default());
+    let make = || {
+        Stage::new(
+            clock.clone(),
+            Arc::new(Service::new(dir.clone(), clock.clone())),
+            dir.clone(),
+            PathBuf::new(),
+            &crate::settings::defaults().settings,
+        )
+    };
+    let stage = make();
+    assert!(stage.begin_black(true));
+    stage
+        .persist_with(|| {
+            clock.advance(500);
+            assert!(stage.begin_black(false));
+        })
+        .unwrap();
+    assert!(stage.view().blackout && make().view().blackout);
+    stage.persist().unwrap();
+    assert!(!stage.view().blackout && !make().view().blackout);
+
+    stage.black(true);
+    clock.advance(500);
+    assert!(stage.begin_black(false));
+    stage
+        .persist_with(|| assert!(stage.begin_black(true)))
+        .unwrap();
+    assert!(stage.view().blackout && make().view().blackout);
+    stage.persist().unwrap();
+    assert!(stage.view().blackout && make().view().blackout);
+    std::fs::remove_file(dir.join("performance.json")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
 fn forced_blackout_cannot_release_even_after_debounce() {
     let dir = location();
     let old = crate::settings::defaults().settings;
@@ -370,7 +408,26 @@ fn damaged_registration_returns_to_bridge_setup() {
         .reset_registration(true, setup::Recovery::Registry)
         .is_err());
     assert_eq!(std::fs::read(&registry).unwrap(), b"{}");
+    assert!(stage.view().trouble.unwrap().contains("アプリを開き直して"));
     std::fs::write(&registry, b"{broken").unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Allow reading the registry, but deny the rename after preparation.
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&registry)
+            .unwrap();
+        assert!(stage
+            .reset_registration(true, setup::Recovery::Registry)
+            .is_err());
+        assert!(stage
+            .view()
+            .trouble
+            .unwrap()
+            .contains("登録を退避できません"));
+    }
     assert_eq!(std::fs::read(&registry).unwrap(), b"{broken");
     assert_eq!(std::fs::read(&path).unwrap(), before);
     stage

@@ -153,6 +153,7 @@ struct Pose {
     pick: f64,
     accent: bool,
     level: f64,
+    dim: f64,
     rest: f64,
     fine: f64,
     snap: f64,
@@ -416,6 +417,7 @@ pub struct Conductor {
     pal_at: f64,
     pal_hist: Vec<PaletteId>,
     level: f64,
+    dim: f64,
     bias: f64,
     keep: bool,
     manual_until: f64,
@@ -563,6 +565,7 @@ impl Conductor {
             pal_at: 0.,
             pal_hist: vec![PaletteId::Candle],
             level: 0.05,
+            dim: 1.,
             bias: 1.,
             keep: false,
             manual_until: -1.,
@@ -986,15 +989,30 @@ impl Conductor {
         self.level = self
             .fixed
             .unwrap_or_else(|| ema(self.level, target, dt, tau));
+        if self.gate.woke {
+            self.dim = self.dim.max(dim::WOKE);
+        }
+        let tau = if ev.drop > 0.45 {
+            dim::DROP
+        } else if self.sec.dim > self.dim {
+            dim::RISE
+        } else {
+            dim::FALL
+        } * if self.low_stimulation { dim::CALM } else { 1. };
+        self.dim = if fixed {
+            1.
+        } else {
+            ema(self.dim, self.sec.dim, dt, tau)
+        };
         self.x = (self.x + dt / self.duration).min(1.);
         self.pal_t = (self.pal_t + dt / self.pal_dur).min(1.);
         self.render(dt, snap);
         // Lift only the entire-room minimum, preserving hue and lamp ratios.
         if self.fixed.is_none() && self.bias > 0. {
             let max = self.out.iter().flatten().copied().fold(0., f64::max);
-            if max > 0. && max < 0.021 {
+            if max > 0. && max < SEEN {
                 for v in self.out.iter_mut().flatten() {
-                    *v *= 0.021 / max;
+                    *v *= SEEN / max;
                 }
             }
         }
@@ -1053,6 +1071,10 @@ impl Conductor {
                 pick: self.pick,
                 accent: self.accent,
                 level: glide(|p| p.level, self.aim.level),
+                dim: match &self.now {
+                    Some(p) if !c.cued && !flow => p.dim,
+                    _ => self.dim,
+                },
                 rest: glide(|p| p.rest, self.aim.rest),
                 fine: glide(|p| p.fine, self.aim.fine),
                 snap: previous.map_or(snap, |p| ema(p.snap, self.snare, dt, GLIDE * span)),
@@ -1063,7 +1085,10 @@ impl Conductor {
                 cols,
             });
         }
-        let n = self.now.as_ref().unwrap();
+        // Between cues the light may only sink; a rise waits for the next cue, or the guard would hold it.
+        let n = self.now.as_mut().unwrap();
+        n.dim = n.dim.min(self.dim);
+        let n = &*n;
         let live = |d| c.amp * if far { tail(c.run, span, d) } else { hit(k, d) };
         let spark = if self.sec.kind == Peak && !self.low_stimulation {
             SPARK * live(7.) * (1. - self.still)
@@ -1109,8 +1134,9 @@ impl Conductor {
                 std::array::from_fn(|j| mix(a[j], b[j], n.x))
             };
             let [strength, color, accent] = self.val[i];
-            let y = (n.level * strength).clamp(0., 1.);
-            let warm = smooth((0.05 - y) / 0.05) * 0.5;
+            let dim = n.dim * if l.lead { 1. } else { n.dim.powf(dim::BULB) };
+            let y = (n.level * dim * strength).clamp(0., 1.);
+            let warm = smooth((0.02 - y) / 0.02) * 0.5;
             for (j, out) in self.out[i].iter_mut().enumerate() {
                 let c = mix(
                     mix(mix(n.cols[0][j], n.cols[1][j], color), n.cols[2][j], accent),
