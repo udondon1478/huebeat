@@ -216,11 +216,12 @@ impl Service {
         Ok(file)
     }
 
+    pub(crate) fn registry_unreadable(&self) -> bool {
+        !self.registry_writable.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub fn list(&self) -> Result<Vec<BridgeStatus>, Fault> {
-        if !self
-            .registry_writable
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
+        if self.registry_unreadable() {
             return Err(failure(
                 FaultCode::SettingsCorrupt,
                 "Saved bridge settings are unreadable",
@@ -600,11 +601,12 @@ impl Service {
 
     fn client(&self, id: &str) -> Result<(Entry, HueClient, Credentials), Fault> {
         let entry = self.entry(id)?;
+        let registration = || failure(FaultCode::Authentication, "登録情報を読めません");
         let credentials = self
-            .vault()?
+            .vault().map_err(|_| registration())?
             .get(id)
-            .map_err(|_| credential_fault())?
-            .ok_or_else(credential_fault)?;
+            .map_err(|_| registration())?
+            .ok_or_else(registration)?;
         let client = HueClient::with_trust(entry.trust()?, &credentials).map_err(wire_error)?;
         Ok((entry, client, credentials))
     }
@@ -767,6 +769,7 @@ impl Service {
             return Err(save_fault());
         }
         prepare().map_err(|_| save_fault())?;
+        self.archive_bad_registry()?;
         fs::rename(path, backup).map_err(|_| save_fault())
     }
 
@@ -796,10 +799,14 @@ impl Service {
             .mutations
             .try_lock()
             .map_err(|_| failure(FaultCode::Busy, "A bridge setup operation is active"))?;
-        if !self
-            .registry_writable
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
+        self.archive_bad_registry()
+    }
+
+    fn archive_bad_registry(&self) -> Result<(), Fault> {
+        if self.registry_unreadable() {
+            if !self.registry_path().is_file() {
+                return Err(save_fault());
+            }
             crate::settings::archive_corrupt(&self.registry_path()).map_err(|_| save_fault())?;
             self.registry_writable
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -832,7 +839,7 @@ impl Service {
         let application_id = clip
             .application_id()
             .await
-            .map_err(|_| port_error("Bridge authentication failed"))?;
+            .map_err(|error| port_fault(wire_error(error)))?;
         if application_id != job.application_id {
             return Err(port_error("Restoration owner no longer matches"));
         }
@@ -962,6 +969,10 @@ fn wire_error(error: HueError) -> Fault {
         HueError::Timeout => failure(
             FaultCode::BridgeUnavailable,
             "ブリッジの応答が時間切れになりました。",
+        ),
+        HueError::Identity(Some(401 | 403)) => failure(
+            FaultCode::Authentication,
+            "ブリッジの登録を確認してください",
         ),
         HueError::Identity(status) => failure(
             FaultCode::BridgeUnavailable,

@@ -38,7 +38,6 @@ pub struct Stage {
     pub dir: PathBuf,
     model: PathBuf,
     osc_target: Option<String>,
-    unreadable_registry: bool,
     inner: Mutex<State>,
     capture_slots: Arc<tokio::sync::Semaphore>,
     archive: Mutex<desk::Archive>,
@@ -163,7 +162,6 @@ impl Stage {
             dir,
             model,
             osc_target: old.osc.target.clone(),
-            unreadable_registry: bad_registry,
             inner: Mutex::new(State {
                 closing: false,
                 task: None,
@@ -290,7 +288,7 @@ impl Stage {
         }
         // The incomplete setup is only a display fallback while the registry
         // is unreadable. Persist blackout independently of the progress marks.
-        if self.unreadable_registry {
+        if self.hue.registry_unreadable() {
             let result = if prefs.blackout {
                 std::fs::create_dir_all(&self.dir)
                     .and_then(|_| std::fs::write(&marker, b"black"))
