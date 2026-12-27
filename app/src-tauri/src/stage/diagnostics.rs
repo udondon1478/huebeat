@@ -14,6 +14,14 @@ fn sanitized(log: &str) -> String {
             let _ = writeln!(out, "{ms}ms OSC genre retired, flow enabled");
             continue;
         }
+        if let Some((event @ ("operation timeout" | "expired before submit"), value)) =
+            body.split_once(" deadline_ms=")
+        {
+            if let Ok(deadline) = value.parse::<u64>() {
+                let _ = writeln!(out, "{ms}ms {event} deadline_ms={deadline}");
+            }
+            continue;
+        }
         let mut fields = body.split_ascii_whitespace();
         let event = match fields.next() {
             Some(
@@ -91,6 +99,26 @@ impl Stage {
         s.view.diagnostics_saved = true;
         Ok(())
     }
+}
+
+#[test]
+fn export_accepts_only_known_timeout_phrases_and_numeric_deadlines() {
+    let text = sanitized(concat!(
+        "10ms operation timeout deadline_ms=4294967296\n",
+        "11ms expired before submit deadline_ms=250\n",
+        "12ms operation timeout deadline_ms=250 key=secret\n",
+        "13ms expired before submit deadline_ms=192.0.2.1\n",
+        "14ms expired before private deadline_ms=123\n",
+        "15ms operation timeout deadline_ms=-1\n",
+    ));
+    assert_eq!(
+        text,
+        concat!(
+            "huebeat diagnostics v1\n",
+            "10ms operation timeout deadline_ms=4294967296\n",
+            "11ms expired before submit deadline_ms=250\n",
+        )
+    );
 }
 
 #[test]
