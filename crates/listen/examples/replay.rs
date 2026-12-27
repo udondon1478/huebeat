@@ -17,10 +17,6 @@ fn main() {
             continue;
         }
         let m = read(&p.with_extension("mel"));
-        let rise: Vec<[f32; 3]> = m
-            .chunks_exact(131)
-            .map(|x| x[128..].try_into().unwrap())
-            .collect();
         let mut tracker = Tracker::default();
         let mut result = String::new();
         for (i, y) in read(&p).chunks_exact(600).enumerate() {
@@ -41,7 +37,6 @@ fn main() {
             let g = tracker.update(
                 end as u64,
                 [y[..300].try_into().unwrap(), y[300..].try_into().unwrap()],
-                &rise[end.saturating_sub(400)..end],
             );
             if let Some(g) = g {
                 result += &format!(

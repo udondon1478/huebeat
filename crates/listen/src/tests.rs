@@ -13,22 +13,27 @@ fn pulse(strength: f32) -> Output {
     out
 }
 #[test]
-fn requires_all_three_checks_and_tracks_bar() {
-    for (level, attack) in [(5., 6.), (3., 6.), (5., 0.)] {
+fn pulse_confidence_and_bar() {
+    for (level, expected) in [
+        (5., [0.897, 0.932, 0.967]),
+        (3., [0.876, 0.911, 0.946]),
+        (0., [0.; 3]),
+        (-1., [0.; 3]),
+    ] {
         let mut tracker = Tracker::default();
-        let mut rise = [[0.; 3]; 400];
-        for i in (0..400).step_by(25) {
-            rise[i][1] = attack
-        }
-        for end in [300, 350, 400] {
+        for (end, conf) in [300, 350, 400].into_iter().zip(expected) {
             let mut out = pulse(level);
-            // Sliding a six-second window by one second shifts the bar by two beats.
             if end == 350 {
                 out[1].rotate_right(50);
             }
-            let g = tracker.update(end, out, &rise[..end as usize]).unwrap();
-            assert_eq!(g.confidence > 0.75, end == 400 && level > 3. && attack > 0.);
-            assert_eq!(g.downbeat, Some(if end == 350 { 1 } else { 3 }));
+            let g = tracker.update(end, out);
+            if level < 0. {
+                assert!(g.is_none());
+                continue;
+            }
+            let g = g.unwrap();
+            assert!((g.confidence - conf).abs() < 0.001);
+            assert_eq!(g.downbeat, Some(if end == 350 { 2 } else { 0 }));
             assert!((g.period_ms - 500.).abs() < 0.01);
         }
     }
@@ -171,5 +176,50 @@ fn model_across_rates() {
                 && (g.anchor_ms - 10000.).abs() < 35.
                 && g.confidence >= 0.75
         );
+    }
+}
+#[test]
+fn grid_contract() {
+    let data = include_bytes!("../../../design/v2/contract/grid-logits.pcm");
+    let ends = include_str!("../../../design/v2/contract/grid-windows.csv");
+    let expected = include_str!("../../../design/v2/contract/expected-grid.csv");
+    assert_eq!(data.len(), 609 * 1200);
+    assert_eq!(ends.lines().count(), 610);
+    assert_eq!(expected.lines().count(), 610);
+    let mut tracker = Tracker::default();
+    for (i, (end, row)) in ends.lines().zip(expected.lines()).skip(1).enumerate() {
+        let cols: Vec<_> = row.split(',').collect();
+        assert_eq!(cols[0], end);
+        let out = std::array::from_fn(|k| {
+            std::array::from_fn(|j| {
+                let pos = i * 1200 + k * 600 + j * 2;
+                i16::from_le_bytes([data[pos], data[pos + 1]]) as f32 / 1000.
+            })
+        });
+        let got = tracker.update(end.parse().unwrap(), out);
+        assert_eq!(
+            got.is_none(),
+            cols[1].is_empty(),
+            "window {i}: {row} {got:?}"
+        );
+        if let Some(g) = got {
+            assert!(
+                (g.period_ms - cols[1].parse::<f64>().unwrap()).abs() < 0.01,
+                "{i}: {row} {g:?}"
+            );
+            assert!(
+                (g.anchor_ms - cols[2].parse::<f64>().unwrap()).abs() < 0.05,
+                "{i}: {row} {g:?}"
+            );
+            assert_eq!(
+                g.downbeat.map(|x| x.to_string()).unwrap_or_default(),
+                cols[3],
+                "window {i}"
+            );
+            assert!(
+                (g.confidence - cols[4].parse::<f32>().unwrap()).abs() < 0.0001,
+                "{i}: {row} {g:?}"
+            );
+        }
     }
 }

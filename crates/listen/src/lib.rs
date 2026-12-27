@@ -11,7 +11,7 @@ pub fn features(rate: usize, mono: &[f32]) -> Vec<Frame> {
 }
 mod grid;
 mod model;
-pub use grid::{peaks, Output, Tracker};
+pub use grid::{Output, Tracker};
 pub use model::{Error, Final0, Model, Neural, Stats};
 mod input;
 mod onset;

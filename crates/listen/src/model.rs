@@ -47,7 +47,6 @@ impl Model for Final0 {
 struct Job {
     end: u64,
     mel: Vec<f32>,
-    rise: Vec<[f32; 3]>,
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stats {
@@ -70,7 +69,7 @@ impl<M: Model> Engine<M> {
     fn run(&mut self, j: Job, live: bool) -> Estimate {
         let start = Instant::now();
         let mut grid = match self.model.predict(&j.mel) {
-            Ok(out) => self.tracker.update(j.end, out, &j.rise),
+            Ok(out) => self.tracker.update(j.end, out),
             Err(_) => {
                 self.stats.errors += 1;
                 self.tracker = Tracker::default();
@@ -199,7 +198,6 @@ impl Neural {
                 .skip(self.frames.len() - 300)
                 .flat_map(|f| f.mel)
                 .collect(),
-            rise: self.frames.iter().map(|f| f.rise).collect(),
         };
         match &mut self.backend {
             Backend::Live(tx, _, busy) => {
