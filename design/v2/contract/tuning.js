@@ -27,7 +27,7 @@ module.exports = function tuning({ T, LOOKS, PALETTES, LEVEL, HEAT, EVEN, GATE, 
   const table = (note, name, arg, type, rows, rest) => ['/// ' + note, 'fn ' + name + '(' + arg + ') -> ' + type + ' {', '    match ' + arg.split(':')[0] + ' {', ...rows.map(([k, v]) => '        ' + cap(k) + ' => ' + v + ','), ...(rest ? ['        ' + rest + ','] : []), '    }', '}']
   lines.splice(lines.length - 3, 0, ...table('何拍ごとに光らせるか。', 'spacing', 'k: Kind', 'f64', Object.entries(EVERY).map(([k, v]) => [k, number(v)])),
     ...table('試し画面で1つだけ見る時の間隔。', 'solo', 'id: LookId', 'f64', Object.entries(SOLO).map(([k, v]) => [k, number(v)])),
-    ...table('流れと力強くで、既定と違う間隔の光り方。', 'slow', 'id: LookId', 'Option<f64>', Object.entries(SLOW).map(([k, v]) => [k, 'Some(' + number(v) + ')']), '_ => None'))
+    ...table('「流れ」の強さが soft::SLOW 未満の時だけ、既定と違う間隔の光り方。', 'slow', 'id: LookId', 'Option<f64>', Object.entries(SLOW).map(([k, v]) => [k, 'Some(' + number(v) + ')']), '_ => None'))
   for (const [k, v] of Object.entries(LEVEL)) lines.push('        ' + cap(k) + ' => Some(' + number(v) + '),')
   lines.push('        Groove | Drive => None,', '    }', '}', 'const PALETTES: [Palette; 12] = [')
   for (const p of PALETTES) {
