@@ -34,7 +34,7 @@ impl Trouble {
             } else if self.unplaced > 0 {
                 Some("配置がない灯を外しました。準備で灯を確認してください")
             } else if self.model {
-                Some("拍を読み取れません。流れで光らせています")
+                Some("拍を読み取れません。音の立ち上がりで光らせています")
             } else if self.record {
                 Some("演奏の記録を保存できません")
             } else {

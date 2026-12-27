@@ -43,6 +43,33 @@ fn location() -> PathBuf {
     ))
 }
 #[test]
+fn legacy_performance_defaults_to_beat_and_persists_sound() {
+    let dir = location();
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("performance.json");
+    let old = crate::settings::defaults().settings;
+    std::fs::write(
+        &path,
+        br#"{
+            "input": {"kind":"line","device_id":null,"channels":null},
+            "target":null,"cap":84,"low":true,"ahead_ms":70,
+            "noise_floor_db":-54,"confirmed":false,"blackout":true
+        }"#,
+    )
+    .unwrap();
+    let mut prefs = Preferences::load(&dir, &old).unwrap();
+    assert_eq!(prefs.cue, Cue::Beat);
+    assert!(prefs.low && prefs.blackout);
+    assert_eq!((prefs.cap, prefs.ahead_ms), (84, 70));
+    prefs.cue = Cue::Sound;
+    prefs.save(&dir).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["cue"], "sound");
+    assert_eq!(Preferences::load(&dir, &old).unwrap().cue, Cue::Sound);
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+#[test]
 fn registration_selection_and_safety_migrate_once() {
     let dir = location();
     let mut old = crate::settings::defaults().settings;

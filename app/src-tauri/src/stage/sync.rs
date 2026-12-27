@@ -34,7 +34,43 @@ impl SampleClock {
         if let Some(grid) = &mut h.grid {
             grid.anchor_ms += delta as f64;
         }
+        for hit in h.hits.iter_mut().flatten() {
+            hit.at_ms += delta as f64;
+        }
         h
+    }
+}
+#[test]
+fn adjusts_hits_and_grid_by_the_same_rounded_offset() {
+    use core_types::{BeatGrid, Hit};
+    let mut h = conductor::audition_heard(1000);
+    h.grid = Some(BeatGrid {
+        period_ms: 500.,
+        anchor_ms: 990.,
+        downbeat: None,
+        confidence: 1.,
+    });
+    h.hits = [Some(981.5), None, Some(999.)].map(|time| {
+        time.map(|at_ms| Hit {
+            at_ms,
+            strength: 0.75,
+        })
+    });
+    for (offset, delta) in [(-2.7, -3.), (4.2, 4.)] {
+        let clock = SampleClock {
+            offset,
+            ..Default::default()
+        };
+        let adjusted = clock.adjust(h);
+        assert_eq!(adjusted.at_ms as f64, 1000. + delta);
+        assert_eq!(adjusted.grid.unwrap().anchor_ms, 990. + delta);
+        assert_eq!(
+            adjusted.hits,
+            h.hits.map(|hit| hit.map(|hit| Hit {
+                at_ms: hit.at_ms + delta,
+                ..hit
+            }))
+        );
     }
 }
 #[test]

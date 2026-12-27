@@ -2,7 +2,7 @@ use crate::{
     adapters::hue::{HueSink, Service},
     ipc::types::*,
 };
-use core_types::{Cancellation, Clock, LightSink, Operation, OutputTarget};
+use core_types::{Cancellation, Clock, Cue, LightSink, Operation, OutputTarget};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -123,6 +123,7 @@ impl Stage {
             target: None,
             cap: 100,
             low: true,
+            cue: Cue::Beat,
             ahead_ms: 40,
             noise_floor_db: None,
             confirmed: false,

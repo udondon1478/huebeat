@@ -21,6 +21,8 @@ pub struct Preferences {
     pub target: Option<Target>,
     pub cap: u8,
     pub low: bool,
+    #[serde(default)]
+    pub cue: Cue,
     pub ahead_ms: u64,
     pub noise_floor_db: Option<f32>,
     pub confirmed: bool,
@@ -37,6 +39,7 @@ impl Preferences {
                 target: old.target.clone(),
                 cap: 100,
                 low: old.output.low_stimulation,
+                cue: Cue::Beat,
                 ahead_ms: 40,
                 noise_floor_db: None,
                 confirmed: false,

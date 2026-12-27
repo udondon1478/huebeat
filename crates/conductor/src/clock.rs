@@ -1,13 +1,7 @@
 use super::{cue::*, mix};
-use core_types::{BeatGrid, Heard};
+use core_types::{BeatGrid, Cue, Heard};
 use std::{collections::VecDeque, f64::consts::TAU};
 
-#[derive(Clone, Copy, Default, PartialEq)]
-pub enum Cue {
-    #[default]
-    Beat,
-    Sound,
-}
 #[derive(Clone, Copy, Default)]
 pub struct Options {
     pub cue: Cue,

@@ -6,6 +6,15 @@ pub mod sim;
 
 use serde::{Deserialize, Serialize};
 
+/// Preferred timing source for lighting cues.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cue {
+    #[default]
+    Beat,
+    Sound,
+}
+
 /// Frequency band for multi-band beat detection (Sound2Light style).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
