@@ -1,7 +1,7 @@
 // 移植の答え合わせ用の入力と期待値を作る。   node make_contract.js         作り直す
 //                                             node make_contract.js --check  今のファイルと同じ結果になるかだけ見る
 // 期待値は、書き出した入力ファイルを読み直して計算する。移植側も同じファイルだけで同じ答えになる。
-const fs = require('fs'), path = require('path'), H = require('../prototype/conductor.js'), { Guard, Desk } = require('../prototype/guard.js'), { Onset } = require('../prototype/onset.js'), { Tracker } = require('../prototype/grid.js')
+const fs = require('fs'), path = require('path'), H = require('../prototype/conductor.js'), { Guard, Desk } = require('../prototype/guard.js'), { Onset } = require('../prototype/onset.js'), { Tracker } = require('../prototype/grid.js'), V = require('../prototype/live.js')
 const CHECK = process.argv.includes('--check'), RUST = !process.argv.includes('--no-rust'); let bad = 0 // --no-rust: 移植前に試作と答えだけを直す時。Rust の定数は書かない
 const put = (name, text) => {
   const p = path.join(__dirname, name)
@@ -107,23 +107,45 @@ const TRY = ['drift', 'rest', 'tide', 'pass', 'swap', 'heart', 'call', 'full', '
   let back = 0, jump = 0; for (let i = 1; i < e.length; i++) { const d = e[i][1] - e[i - 1][1]; if (d < 0) back++; jump = Math.max(jump, d) } if (back || jump > 4.2) { bad++; console.log('時計が逆走か飛び', back, jump) }
   put('expected-clock.csv', csv('at_ms,k,half,src,why,bar,every,span,run', e)); if (!CHECK) console.log('時計', [...new Set(e.map(x => x[3] + '/' + x[4]))].join(' '), '1コマ5つ分の最大', jump.toFixed(2)) }
 
-// ---- 2b. 拍のモデルの出力から格子を決める所だけ ---- 合成の出力(logit×1000 の i16、窓ごとに拍300個+小節の頭300個)。式と乱数だけで作る。grid-windows.csv の n 行目が n 番目の窓の終わりのコマ
+// ---- 2b. 拍のモデルの出力から格子を決める所だけ ---- 合成の出力(logit×1000 の i16、窓ごとに拍300個+小節の頭300個)。式と乱数だけで作る。grid-windows.csv の n 行目が n 番目の窓の終わりのコマ、最後の途切れで音が戻ったコマ、その長さ
 { let q = 9176; const u = () => (q = q * 48271 % 2147483647) / 2147483647, B = [], D = []; let b = 0, prev = -1; const peak = (A, x, h) => { for (let j = Math.max(0, Math.ceil(x) - 4); j <= x + 4; j++) A[j] = Math.max(A[j] ?? -7, h - 1.6 * (j - x) ** 2) }
   // [秒, BPM(終わりのBPM), 拍のずらし, 山の高さ, {miss: 抜ける割合, extra: 余分な山の割合, weak: 1つおきの弱い拍の高さ, bar: 小節の頭を出すか, shift: 小節の頭を何拍ずらすか}]
   const seg = [[9, 120, 0, null], [24, 124, 0, 5, { bar: 1 }], [26, 200, 0, 4, { weak: -3, bar: 1 }], [14, 200, 0, 4, { weak: 3, bar: 1 }], [26, 182, .3, 2, { miss: .3, extra: .25 }], [22, 137, .2, 5, { bar: 1 }], [5, 137, .5, 1.2, {}], [14, 137, .5, 4, {}], [24, 137, .5, 5, { bar: 1 }], [16, 205.5, 0, 1.5, { miss: .2 }],
     [26, 128, 0, 4, { bar: 1 }], [22, [128, 134], 0, 4, { bar: 1 }], [20, 150, .4, -.4, {}], [12, 150, 0, null], [16, 112, 0, 3, { bar: 1 }], [16, 216, 0, 3, { bar: 1 }], [14, 174, .37, 5, { bar: 1 }], [9, 174, 0, -3, {}], [18, 116, .1, 5, { bar: 1 }],
     [14, 204, .3, 4, { weak: -3 }], [16, 204, 0, 4, { weak: .7 }], [8, 204, 0, 4, { weak: 3 }], [26, 150, .2, 4, { bar: 1 }], [30, 150, 0, 4, { bar: 1, shift: 1 }], [8, 150, .5, 4, {}], [9, 141, .2, 4, {}], [9, 158, .2, 4, {}],
     // 拍はそのままで頭だけがずれる(投票の時定数)、急な曲替え、抜けと余分な山、138〜143BPMの弱い拍(半分にしない)
-    [30, 150, 0, 4, { bar: 1 }], [34, 150, 0, 4, { bar: 1, shift: 2 }], [24, 174, .37, 5, { bar: 1 }], [24, 126, .2, 3, { miss: .35, extra: .3 }], [20, 171, .3, 2.5, { miss: .2, extra: .2 }], [20, 141, 0, 4, { weak: -3 }], [12, 150, 0, 4, { weak: -3 }]]
-  for (const [sec, bpm, off, h, o = {}] of seg) { const n = Math.round(sec * 50), at = B.length; b = Math.ceil(b) + off - 1e-6; prev = Math.floor(b)
+    [30, 150, 0, 4, { bar: 1 }], [34, 150, 0, 4, { bar: 1, shift: 2 }], [24, 174, .37, 5, { bar: 1 }], [24, 126, .2, 3, { miss: .35, extra: .3 }], [20, 171, .3, 2.5, { miss: .2, extra: .2 }], [20, 141, 0, 4, { weak: -3 }], [12, 150, 0, 4, { weak: -3 }],
+    // 4/3 の速さに替わり、山が足りず点が .85 に届かない(印の期限)。2秒おき(続いた長さ、印、頭の投票)
+    [16, 150, 0, 4, {}], [30, 200, 0, 2.2, { miss: .3, extra: .3, bar: 1 }], ['wide'], [14, 150, .3, 4, {}], [40, 200, 0, 2.2, { miss: .3, extra: .3, bar: 1 }], [40, 200, 0, 3, { miss: .2, bar: 1, shift: 2 }], ['step'],
+    // 途切れ [音の無いコマ数, 続きのBPM]: 短くて疑わない、同じ曲の続き(余分な山あり)、長い無音の後の続き、別の曲、続きの山が少ない、格子が無い時、続けて2回。go: 拍は無音の間も続く
+    [16, 128, 0, 4, { bar: 1 }], ['cut', 15, 128], [9, 150, .3, 4, {}], [12, 128, 0, 4, { bar: 1 }], ['cut', 16, 128], [12, 128, 0, 4, { bar: 1, extra: 1, go: 1 }], ['cut', 20, 128], [14, 171, .4, 4, { bar: 1 }], ['cut', 21, 171], [14, 171, 0, 4, { bar: 1, go: 1 }], ['cut', 75, 171], [14, 140, .3, 4, { bar: 1 }], ['cut', 50, 140], [9, 140, 0, 4, { miss: .85 }], [14, 140, 0, 4, {}], [9, 150, 0, null], ['cut', 40, 150], [12, 118, 0, 4, { bar: 1 }], ['cut', 90, 118], [12, 118, 0, 4, { bar: 1, go: 1, extra: .6 }], ['cut', 30, 118], [1, 118, 0, 4, { go: 1 }], ['cut', 30, 118], [12, 118, .15, 4, { bar: 1 }]]
+  const wide = [], cuts = []
+  for (const [sec, bpm, off, h, o = {}] of seg) { if (sec === 'cut') { cuts.push([B.length + bpm, bpm]); b += bpm * off / 3000; for (let i = 0; i < bpm; i++) { B.push(-7); D.push(-8) } continue } if (typeof sec === 'string') { wide.push(B.length); continue } const n = Math.round(sec * 50), at = B.length; if (!o.go) b = Math.ceil(b) + off - 1e-6; prev = Math.floor(b)
     for (let i = 0; i < n; i++) { const w = Array.isArray(bpm) ? bpm[0] + (bpm[1] - bpm[0]) * i / n : bpm, was = b; b += w / 3000; B[at + i] ??= -7; D[at + i] ??= -8
       if (h !== null && Math.floor(b) !== Math.floor(was)) { const k = Math.floor(b), x = at + i - (b - k) * 3000 / w + 1; if (u() >= (o.miss ?? 0)) peak(B, x, (k % 2 && o.weak !== undefined ? o.weak : h) + 1.2 * u() - .6); if (o.bar && k % 4 === (o.shift ?? 0)) peak(D, x, 2.5 + u()) } else if (h !== null && o.extra && u() < o.extra * w / 3000) peak(B, at + i, h - 1.5 * u()) } }
-  const ends = []; for (let e = 300; e <= B.length; e += 50) if (!(e > 8000 && e < 8160)) ends.push(e) // 途中で3秒より長く途切れる: はじめからやり直す
+  const ends = []; for (let e = 300; e <= B.length; e += 50) if (!(e > 8000 && e < 8300) && !(e > 21000 && e < 21400) && !(e > wide[0] && e < wide[1] && e % 100)) ends.push(e) // 窓が6秒空いても続ける。8秒空いたら、間を聴いていないのではじめからやり直す
   const raw = Buffer.alloc(ends.length * 1200), jitter = (e, j) => .15 * Math.sin(e * .7 + j * 1.3) - (j > 285 ? .08 * (j - 285) : 0) // 窓ごとに少し違い、端は弱い
   ends.forEach((e, i) => { for (let j = 0; j < 300; j++) { raw.writeInt16LE(Math.round(1000 * ((B[e - 300 + j] ?? -7) + jitter(e, j))), (i * 600 + j) * 2); raw.writeInt16LE(Math.round(1000 * ((D[e - 300 + j] ?? -8) + jitter(e, j + 50))), (i * 600 + 300 + j) * 2) } })
-  const L = put('grid-logits.pcm', raw), W = read(put('grid-windows.csv', csv('end', ends.map(e => [e])))), tr = new Tracker(), e = []
-  W.forEach(({ end }, i) => { const g = tr.update(end, Float64Array.from({ length: 600 }, (_, j) => L.readInt16LE((i * 600 + j) * 2) / 1000)); e.push(g ? [end, g.period_ms.toFixed(4), g.anchor_ms.toFixed(3), g.downbeat ?? '', g.confidence.toFixed(5)] : [end, '', '', '', 0]) })
+  const L = put('grid-logits.pcm', raw), W = read(put('grid-windows.csv', csv('end,cut,hush', ends.map(e => { const c = cuts.findLast(c => c[0] < e); return [e, ...(c ?? ['', ''])] })))), tr = new Tracker(), e = []
+  W.forEach(({ end, cut, hush }, i) => { const g = tr.update(end, Float64Array.from({ length: 600 }, (_, j) => L.readInt16LE((i * 600 + j) * 2) / 1000), cut, hush ?? 0); e.push(g ? [end, g.period_ms.toFixed(4), g.anchor_ms.toFixed(3), g.downbeat ?? '', g.confidence.toFixed(5)] : [end, '', '', '', 0]) })
   put('expected-grid.csv', csv('end,period_ms,anchor_ms,downbeat,confidence', e)) }
+
+// ---- 2b-2. 実時間で推定を回す決まりだけ ---- live.js の4つを、入力と答えの表にする。移植側は同じ順に入れて、答えが同じになればよい
+{ // 推定1回ごと: かかった時間(ms)、窓の終わり、答え(次の窓までの間隔、遅いか)。1回だけ重い、2回続く、本当に遅い、戻る、すぐまた遅くなる(戻りにくくなる)、境目、長く空いてから
+  const p = new V.Pace(), e = []; let end = 300; const run = (n, ...ms) => { for (let i = 0; i < n; i++) { const v = ms[i % ms.length], step = p.done(v, end); e.push([v, end, step, p.slow ? 1 : 0]); end += step } }
+  run(5, 400); run(1, 2600); run(3, 400); run(2, 950); run(3, 400); run(3, 800.5); run(4, 599.5); run(1, 700); run(6, 400); run(3, 950); run(9, 400); run(1, 600); run(12, 400); run(3, 950); run(22, 400); run(3, 950); run(40, 400); run(3, 950); run(42, 400); run(12, 900, 500); run(6, 800); end += 16000; run(3, 1200); run(5, 599.5); end += 14700; run(3, 1200); run(12, 300); end += 15100; run(3, 1200); run(8, 300); run(20, 900)
+  put('expected-pace.csv', csv('ms,end,step,slow', e)) }
+{ // 取り込みの知らせ1つごと: 種類、位置(block は標本の位置、silent は無音が続いた位置)、長さ、レート、チャンネル数。答え: 足す無音の標本数。空なら block では聴き手を作り直し、silent では捨てる
+  const b = new V.Bridge(), e = []; let was = null; const put1 = (kind, at, frames, rate, ch) => { const n = kind === 'block' ? b.block(at, frames, rate, was === rate + '/' + ch) : b.silent(at, rate); if (kind === 'block') was = rate + '/' + ch; e.push([kind, at, frames, rate, ch, n ?? '']) }, K = (at, f = 480, r = 48000, c = 2) => put1('block', at, f, r, c), S = (at, r = 48000) => put1('silent', at, 0, r, 2)
+  S(100); K(1000); K(1480); K(2440); K(2920); S(2920); S(3400); S(12000); K(12000); K(12480); S(60000); S(108960); K(108960); K(109440); S(205919); K(205920); K(206400); S(302880); S(302881); S(303360); K(303360); K(303840); K(400320); K(400800); K(497281); K(497761); K(497760); K(498240); S(498000); K(498720); K(499200, 441, 44100); K(499641, 441, 44100); S(587841, 44100); S(588283, 44100); K(588283, 441, 44100); K(588724, 441, 44100, 1); K(589165, 441, 44100, 1)
+  put('expected-bridge.csv', csv('kind,at,frames,rate,channels,zeros', e)) }
+{ // 1コマごと: そのコマの標本の絶対値の最大。答え: 音が戻ったコマ、途切れの長さ、窓の終わりが hop-1, hop, hop-30 の格子を隠すか
+  const h = new V.Hush(), e = []; let hop = 0; const run = (n, peak) => { for (let i = 0; i < n; i++) { hop++; h.step(hop, peak); e.push([hop, peak, h.cut ?? '', h.hush, ...[1, 0, 30].map(d => h.hides(hop - d) ? 1 : 0)]) } }
+  run(10, 0); run(40, .5); run(15, 0); run(5, .2); run(16, .00099); run(35, .001); run(20, 0); run(35, .3); run(21, 0); run(35, .3); run(75, 0); run(1, .4); run(12, 0); run(40, .4)
+  put('expected-hush.csv', csv('hop,peak,cut,hush,hides1,hides0,hides30', e)) }
+{ // 結果の古さ: 今のコマ-窓の終わり、間隔、結果が届いた時の古さ。答え: 確信度に掛ける値(0なら格子は無し)
+  const e = []; for (const step of [V.L.step, V.L.wide]) for (const lag of [5, 20, 45, 90, 130]) for (const more of [0, 25, 50, 74, 75, 76, 100, 125, 159, 160, 200]) { const age = lag + (more <= 74 ? more : step - 50 + more); e.push([age, step, lag, V.fresh(age, step, lag).toFixed(6)]) }
+  put('expected-fresh.csv', csv('age,step,lag,factor', e)) }
 
 // ---- 2a. 間隔の決め方だけ ---- 流れ、強さ、盛り上がり、光り方、ひかえめ・つよめ、1つだけ見る時から、何拍ごとかを決める。0.1秒ずつ。clock.every には前の答えを入れる。拍は120BPM
 { const e = [], c = new H.Conductor(LAMPS, 7); c.t = 0; c.clock.P = 500; c.clock.half = 1; let at = 0

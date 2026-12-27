@@ -15,7 +15,9 @@ const G = {
   beat: .06, clear: .85, swap: .35,               // 差とみなす下限、はっきりした格子の点、乗り換えるまでにためる勝ち差
   turn: .2, ratio: .3,                            // 起きにくい乗り換え(半拍ずれ、3対2など)の割引
   keep: .1,                                       // 当てはめに混ぜる、今までの格子の拍の重さ
-  young: .1, old: .25, wary: .3, faint: [.5, .6], // 確信度: できたばかりの引き算、10秒続いた時の足し算、起きにくい乗り換えの後の引き算(はっきりするまで)、使わない山の高さとふつうに使う高さ
+  hole: 300,                                      // 窓の終わりがこのコマ数(窓の長さ)より長く空いたら、間を聴いていないので、はじめからやり直す
+  brief: 15, blank: 20, since: 100, few: 2, apart: .45, settle: 200, // 音が途切れた後。brief コマ以下の途切れは疑わない。それより長ければ、続きの音が since コマ、山の強さの和が few たまった時に、格子を外れる割合が apart を超えれば別の曲とみなす。blank コマより長い途切れの後は、見分けるまで使わない。別の曲なら、settle コマ聴くまで使わない
+  young: .1, old: .25, wary: .3, forget: 5, faint: [.5, .6], // 確信度: できたばかりの引き算、10秒続いた時の足し算、起きにくい乗り換えの後の引き算(はっきりするか、別の格子に負けずに forget 秒続くまで)、使わない山の高さとふつうに使う高さ
   astray: .55, times: 2, cap: .3,                 // 最近の山がこの割合より格子を外れた回が続いたら(回数)、確信度をここまで下げて早く手放す。曲が替わった直後のため
   half: .35, full: .6,                            // 弱い拍が強い拍のこの割合を下回れば半分の速さ、上回れば戻す
   bar: 15, share: .5, lead: 1.35,                 // 小節の投票の時定数(秒)、頭と認める割合、2番目との比
@@ -23,7 +25,7 @@ const G = {
 const sig = x => 1 / (1 + Math.exp(-x)), mod = (a, n) => ((a % n) + n) % n
 class Tracker {
   constructor() { this.reset() }
-  reset() { this.windows = []; this.cur = null; this.rival = null; this.votes = new Float64Array(8); this.half = null; this.low = 0; this.lag = 0; this.off = 0 }
+  reset() { this.windows = []; this.cur = null; this.rival = null; this.votes = new Float64Array(8); this.half = null; this.low = 0; this.lag = 0; this.off = 0; this.dt = 1; this.from = -Infinity; this.cut = null; this.seen = -Infinity }
   // 窓の重なりを、端を軽くして平均する(今までと同じ)
   stitch(end) {
     const start = Math.max(0, end - KEEP), n = end - start, b = new Float64Array(n), d = new Float64Array(n), w = new Float64Array(n)
@@ -46,6 +48,14 @@ class Tracker {
   best() { const g = this.peaks.length > 3 ? this.search(G.fast / FR, G.slow / FR, G.step) : null; return g && this.refine(g) }
   // 最近の山のうち、格子(と、その真ん中)に乗らない割合。曲が急に替わると、ここが先に上がる
   miss(g) { let off = 0, all = 0; for (const [t, , k] of this.peaks) if (t > this.n - G.recent * 50) { const z = (t - g.a) / g.p; all += k; if (Math.abs(z - Math.round(z)) * g.p > 3) off += k } return off / Math.max(all, 2) }
+  // 途切れの後の音が、今までの格子に乗っているか。乗っていなければ別の曲なので、途切れより前を忘れる
+  judge(start) { const { at, p, was } = this.cut, from = at - start
+    if (p && this.n - from > WIN) { this.cut = null; return } // 6秒たっても山が足りない。ふつうの決まりに任せる
+    let off = 0, all = 0; if (p) { if (this.n - from < G.since) return
+      for (const [t, , k] of this.peaks) if (t > from + 5) { const z = (t + start - was) / p; all += k; if (Math.abs(z - Math.round(z)) * p > 2) off += k }
+      if (all < G.few) return }
+    this.cut = null; if (p && off <= G.apart * all) return // 同じ曲の続き
+    this.from = at; this.cur = this.rival = null; this.lo = Math.max(this.lo, from); this.weigh(G.tau) }
   // 山の時刻に直線を当て、周期と位置を細かく直す。old: 今までの格子。その直近の拍も弱い山として混ぜ、山の少ない所で流されないようにする
   refine(g, old) { let { p, a } = g; const m = old ? Array.from({ length: 12 }, (_, i) => [old.a - i * old.p, G.keep]) : []
     for (const tol of [2.6, 2]) { let n = 0, sx = 0, sy = 0, xx = 0, xy = 0
@@ -54,36 +64,40 @@ class Tracker {
     a += Math.round((this.n - 1 - a) / p) * p; return { p, a, e: this.score(p, a) } }
   // 同じ曲の中では起きにくい乗り換え(同じテンポのまま半拍ずれる、3対2や4対3のテンポになる)は、勝ち差を割り引く
   odd(r, z) { if (Math.abs(r - 1) < .02) return Math.abs(Math.abs(z - Math.round(z)) - .5) < .15 ? G.turn : 1; return [3 / 4, 2 / 3, 4 / 3, 3 / 2, 4 / 5, 5 / 4].some(x => Math.abs(r / x - 1) < .02) ? G.ratio : 1 }
-  update(end, out) {
-    const last = this.windows[this.windows.length - 1]; if (last && (end <= last[0] || end - last[0] > 100)) this.reset()
+  // cut: 最後の途切れの後、音が戻ったコマ。hush: その途切れの長さ(コマ)。途切れが無ければ省く
+  update(end, out, cut = null, hush = 0) {
+    const last = this.windows[this.windows.length - 1]; if (last && (end <= last[0] || end - last[0] > G.hole)) this.reset()
+    this.dt = this.windows.length ? (end - last[0]) / 50 : 1 // 前の窓からの秒。続いた長さ、小節の投票、印の期限は回数でなく時間で数える(遅いPCでは2秒おき)
     while (this.windows.length && end - this.windows[0][0] >= KEEP) this.windows.shift(); this.windows.push([end, out])
-    const { start, n, b, d } = this.stitch(end); this.n = n; this.lo = Math.max(1, n - G.span * 50)
+    if (cut !== null && cut > this.seen && hush > G.brief) { this.seen = cut; this.cut = { at: cut, hush, p: this.cur?.p, was: this.cur?.at } } // was, p: 途切れる前の格子。にじり寄る前のもので見分ける
+    const { start, n, b, d } = this.stitch(end); this.n = n; this.lo = Math.max(1, n - G.span * 50, this.from - start)
     this.near = new Float64Array(n); this.b = b; for (let i = this.lo; i < n; i++) this.near[i] = Math.max(b[i - 1], b[i], b[i + 1] ?? 0)
-    this.weigh(G.tau); let best = this.best()
-    let cur = this.cur, odd = false
+    this.weigh(G.tau); if (this.cut) this.judge(start)
+    this.heard = end - this.from
+    let best = this.best(), cur = this.cur, odd = false
     if (cur) { const a = cur.at - start, back = a + Math.round((n - 1 - a) / cur.p) * cur.p; let q = { p: cur.p, a: back, e: 0 } // 今の格子のまわりだけを試す
       for (const f of [-.004, 0, .004]) for (let o = -2; o <= 2; o++) { const p = cur.p * (1 + f), e = this.score(p, back + o); if (e > q.e) q = { p, a: back + o, e } }
       q = this.refine(q, { p: cur.p, a: back }); if (this.miss(q) > G.doubt) { this.weigh(G.quick); const fast = this.best(); if (fast && fast.e > G.clear) { best = fast; q.e = this.score(q.p, q.a) } else this.weigh(G.tau) } // 疑わしい時は、最近だけで比べ直す。はっきりした別の格子が無ければ元のまま
-      cur = { ...q, at: q.a + start, odd: cur.odd && q.e < G.clear, n: cur.n + 1, k: Math.round((q.a + start - cur.at) / cur.p) }
+      cur = { ...q, at: q.a + start, odd: q.e < G.clear ? cur.odd : 0, n: cur.n + this.dt, k: Math.round((q.a + start - cur.at) / cur.p) }
       const z = best && (best.a - q.a) / q.p, same = best && Math.abs(best.p / q.p - 1) < .02 && Math.abs(z - Math.round(z)) < .15
       // 別の格子の勝ち差をためる。はっきりした格子ほど早くたまる。静かな所で一瞬だけ勝つ裏拍や3対2には乗らない
       const gain = best && !same && best.e > G.join ? Math.max(0, best.e - q.e - G.beat) * Math.min(1, Math.max(.2, (best.e - G.join) / (G.clear - G.join))) * this.odd(best.p / q.p, z) : 0
       const again = gain > 0 && this.rival && Math.abs(best.p / this.rival.p - 1) < .02
-      this.rival = gain > 0 ? { p: best.p, sum: (again ? this.rival.sum : 0) + gain } : null; this.lag = gain > 0 ? best.e - q.e : 0
+      this.rival = gain > 0 ? { p: best.p, sum: (again ? this.rival.sum : 0) + gain } : null; this.lag = gain > 0 ? best.e - q.e : 0; if (!(gain > 0)) cur.odd = Math.max(0, cur.odd - this.dt)
       this.low = q.e < G.lost ? this.low + 1 : 0
       if ((this.rival && this.rival.sum >= G.swap) || this.low > 2) { odd = this.rival && this.odd(best.p / q.p, z) < 1; cur = null } }
     if (!cur) { this.cur = null; this.votes.fill(0); this.half = null; this.rival = null; this.low = 0; this.lag = 0
-      if (!best || best.e < G.join) return null; cur = { ...best, at: best.a + start, n: 0, k: 0, odd } }
+      if (!best || best.e < G.join) return null; cur = { ...best, at: best.a + start, n: 0, k: 0, odd: odd ? G.forget : 0 } }
     this.cur = cur
     // 強い拍と弱い拍。偶数番目は anchor から数える
     this.turn(cur.k); const s = [0, 0], w = [0, 0], v = new Float64Array(8)
     for (let i = 0, x = cur.a; x >= this.lo; x -= cur.p, i--) { const j = Math.round(x), m = mod(i, 2); if (j >= n) continue; s[m] += this.near[j] * this.wt[j]; w[m] += this.wt[j]
-      if (cur.n === 0 || x > n - 51) v[mod(i, 8)] += Math.max(d[j - 1], d[j], d[j + 1] ?? 0) }
+      if (cur.n === 0 || x > n - 1 - 50 * this.dt) v[mod(i, 8)] += Math.max(d[j - 1], d[j], d[j + 1] ?? 0) }
     const m = s.map((x, i) => x / Math.max(1e-9, w[i])), strong = m[0] >= m[1] ? 0 : 1, r = m[1 - strong] / Math.max(1e-9, m[strong])
     // 838: 時計が2拍を1と数えるのは143BPMより上だけ。それより遅い曲を半分にすると、光の間隔が倍と半分を行き来する
     if (this.half === null ? r < G.half : r > G.full) this.half = this.half === null && r < G.half && cur.p * 2 * FR < 838 ? strong : null
     // 小節の投票
-    for (let i = 0; i < 8; i++) this.votes[i] = this.votes[i] * Math.exp(-1 / G.bar) + v[i]
+    for (let i = 0; i < 8; i++) this.votes[i] = this.votes[i] * Math.exp(-this.dt / G.bar) + v[i]
     return this.output(end, cur, start) }
   turn(k) { if (!k) return; const v = this.votes.slice(); for (let i = 0; i < 8; i++) this.votes[mod(i - k, 8)] = v[i]; if (this.half !== null) this.half = mod(this.half - k, 2) }
   output(end, cur, start) {
@@ -93,7 +107,7 @@ class Tracker {
     return { period_ms: cur.p * FR * (h ? 2 : 1), anchor_ms: (cur.at + (h ? this.half * cur.p : 0)) * FR, downbeat: ok ? mod(-o[0], 4) : null, confidence: this.sure(cur) } }
   // 確信度。続いているほど確かで、別の格子に負けている間は下げる
   // 山がどれも低い(モデル自身が拍と思っていない)間は、どんなにそろっていても使わない。伸びる和音だけの所で、無い拍を信じないため
-  sure(cur) { this.off = this.miss(cur) > G.astray ? this.off + 1 : 0; const top = this.off >= G.times ? G.cap : 1
+  sure(cur) { this.off = this.miss(cur) > G.astray ? this.off + 1 : 0; const top = this.off >= G.times || (this.cut && this.cut.hush > G.blank) || this.heard < G.settle ? G.cap : 1
     const z = Math.min(1, Math.max(0, (this.firm - G.faint[0]) / (G.faint[1] - G.faint[0])))
     return Math.min(top, z * Math.max(0, Math.min(1, cur.e - G.young + (G.young + G.old) * Math.min(1, cur.n / 10) - Math.max(0, this.lag) - (cur.odd ? G.wary : 0)))) }
 }
