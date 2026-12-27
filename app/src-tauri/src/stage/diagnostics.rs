@@ -19,12 +19,33 @@ fn sanitized(log: &str) -> String {
             Some(
                 event @ ("launch" | "check" | "list_areas" | "certificate" | "identity"
                 | "area_status" | "mapping" | "restore" | "first_send" | "start" | "stop"
-                | "auth/v1" | "GET" | "PUT" | "POST" | "dtls"),
+                | "auth/v1" | "GET" | "PUT" | "POST" | "dtls" | "frame"),
             ) => event,
             _ => continue,
         };
         let _ = write!(out, "{ms}ms {event}");
         for field in fields {
+            if event == "frame" {
+                match field {
+                    "reason=stale" | "reason=slow" | "reason=suspended" | "reason=cancelled"
+                    | "reason=rate_limit" | "reason=not_sent" | "reason=unknown"
+                    | "reason=unavailable" | "reason=failed" | "black=true" | "black=false" => {
+                        let _ = write!(out, " {field}");
+                    }
+                    _ => {
+                        if let Some((
+                            key @ ("show_ms" | "last_ms" | "count" | "max_elapsed_ms"),
+                            value,
+                        )) = field.split_once('=')
+                        {
+                            if let Ok(n) = value.parse::<u64>() {
+                                let _ = write!(out, " {key}={n}");
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             match field {
                 "ok=true" | "ok=false" | "incomplete" | "timeout" | "transport" => {
                     let _ = write!(out, " {field}");
@@ -80,6 +101,8 @@ fn export_retains_only_known_events_and_typed_fields() {
         "3ms dtls_error=private-device private-path\n",
         "4ms POST file=/private-user/test http=secret\n",
         "5ms OSC /hue2/genre retired; sending flow instead\n",
+        "6ms frame reason=slow show_ms=1 last_ms=20 count=2 max_elapsed_ms=35 black=false\n",
+        "7ms frame reason=private count=secret black=private file=/private\n",
     ));
     assert_eq!(
         text,
@@ -87,6 +110,8 @@ fn export_retains_only_known_events_and_typed_fields() {
             "huebeat diagnostics v1\n1ms GET http=403\n",
             "2ms identity ok=false duration_ms=170\n4ms POST\n",
             "5ms OSC genre retired, flow enabled\n",
+            "6ms frame reason=slow show_ms=1 last_ms=20 count=2 max_elapsed_ms=35 black=false\n",
+            "7ms frame\n",
         )
     );
 }

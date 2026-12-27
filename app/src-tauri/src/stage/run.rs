@@ -406,11 +406,8 @@ impl Stage {
             let age = self.clock.now_ms().saturating_sub(now);
             let suspended = crate::platform::suspend_state().0;
             let cancelled = op.cancellation.is_cancelled();
-            let note = |reason: &str, elapsed: u64| {
-                hue_client::diag::try_record(format!(
-                    "show_ms={} frame={reason} elapsed_ms={elapsed} black={black}",
-                    now - start
-                ));
+            let note = |reason: &'static str, elapsed: u64| {
+                hue_client::diag::try_frame(start, now - start, reason, elapsed, black);
             };
             if discard(black, age, suspended, cancelled) {
                 note(

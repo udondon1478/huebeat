@@ -76,7 +76,7 @@ Windows の `%APPDATA%\pw.hue2.app` に保存します。登録や設定のフ�
 |`hue-restore-archived-*.json`|自動復元をあきらめたときの元の記録|
 |`hue-session.lock`、`blackout.pending`|同時操作を防ぐロックと、消灯を次回も保つための印|
 |`performances/*.csv`|演奏中に送った光の経過|
-|`performances/diagnostics.txt`|終わりの画面で「診断記録を保存」を押すと上書き。経過時間、処理の種類、成否、通信の応答番号などに絞り、鍵、IP、機器名、エリア名、ユーザー名、パスは出力しません|
+|`performances/diagnostics.txt`|終わりの画面で「診断記録を保存」を押すと上書き。経過時間、処理の種類、成否、通信の応答番号などを記録します。送信の遅れなどは接続記録と分け、同じ理由が続くときは回数と最長時間をまとめます。鍵、IP、機器名、エリア名、ユーザー名、パスは出力しません|
 
 ## OSC
 
