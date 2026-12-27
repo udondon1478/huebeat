@@ -16,13 +16,14 @@ const G = {
   turn: .2, ratio: .3,                            // 起きにくい乗り換え(半拍ずれ、3対2など)の割引
   keep: .1,                                       // 当てはめに混ぜる、今までの格子の拍の重さ
   young: .1, old: .25, wary: .3, faint: [.5, .6], // 確信度: できたばかりの引き算、10秒続いた時の足し算、起きにくい乗り換えの後の引き算(はっきりするまで)、使わない山の高さとふつうに使う高さ
+  astray: .55, times: 2, cap: .3,                 // 最近の山がこの割合より格子を外れた回が続いたら(回数)、確信度をここまで下げて早く手放す。曲が替わった直後のため
   half: .35, full: .6,                            // 弱い拍が強い拍のこの割合を下回れば半分の速さ、上回れば戻す
-  bar: 25, share: .5, lead: 1.35,                 // 小節の投票の時定数(秒)、頭と認める割合、2番目との比
+  bar: 15, share: .5, lead: 1.35,                 // 小節の投票の時定数(秒)、頭と認める割合、2番目との比
 }
 const sig = x => 1 / (1 + Math.exp(-x)), mod = (a, n) => ((a % n) + n) % n
 class Tracker {
   constructor() { this.reset() }
-  reset() { this.windows = []; this.cur = null; this.rival = null; this.votes = new Float64Array(8); this.half = null; this.low = 0; this.lag = 0 }
+  reset() { this.windows = []; this.cur = null; this.rival = null; this.votes = new Float64Array(8); this.half = null; this.low = 0; this.lag = 0; this.off = 0 }
   // 窓の重なりを、端を軽くして平均する(今までと同じ)
   stitch(end) {
     const start = Math.max(0, end - KEEP), n = end - start, b = new Float64Array(n), d = new Float64Array(n), w = new Float64Array(n)
@@ -79,7 +80,8 @@ class Tracker {
     for (let i = 0, x = cur.a; x >= this.lo; x -= cur.p, i--) { const j = Math.round(x), m = mod(i, 2); if (j >= n) continue; s[m] += this.near[j] * this.wt[j]; w[m] += this.wt[j]
       if (cur.n === 0 || x > n - 51) v[mod(i, 8)] += Math.max(d[j - 1], d[j], d[j + 1] ?? 0) }
     const m = s.map((x, i) => x / Math.max(1e-9, w[i])), strong = m[0] >= m[1] ? 0 : 1, r = m[1 - strong] / Math.max(1e-9, m[strong])
-    if (this.half === null ? r < G.half : r > G.full) this.half = this.half === null && r < G.half && cur.p * 2 * FR < 870 ? strong : null
+    // 838: 時計が2拍を1と数えるのは143BPMより上だけ。それより遅い曲を半分にすると、光の間隔が倍と半分を行き来する
+    if (this.half === null ? r < G.half : r > G.full) this.half = this.half === null && r < G.half && cur.p * 2 * FR < 838 ? strong : null
     // 小節の投票
     for (let i = 0; i < 8; i++) this.votes[i] = this.votes[i] * Math.exp(-1 / G.bar) + v[i]
     return this.output(end, cur, start) }
@@ -91,8 +93,9 @@ class Tracker {
     return { period_ms: cur.p * FR * (h ? 2 : 1), anchor_ms: (cur.at + (h ? this.half * cur.p : 0)) * FR, downbeat: ok ? mod(-o[0], 4) : null, confidence: this.sure(cur) } }
   // 確信度。続いているほど確かで、別の格子に負けている間は下げる
   // 山がどれも低い(モデル自身が拍と思っていない)間は、どんなにそろっていても使わない。伸びる和音だけの所で、無い拍を信じないため
-  sure(cur) { const z = Math.min(1, Math.max(0, (this.firm - G.faint[0]) / (G.faint[1] - G.faint[0])))
-    return z * Math.max(0, Math.min(1, cur.e - G.young + (G.young + G.old) * Math.min(1, cur.n / 10) - Math.max(0, this.lag) - (cur.odd ? G.wary : 0))) }
+  sure(cur) { this.off = this.miss(cur) > G.astray ? this.off + 1 : 0; const top = this.off >= G.times ? G.cap : 1
+    const z = Math.min(1, Math.max(0, (this.firm - G.faint[0]) / (G.faint[1] - G.faint[0])))
+    return Math.min(top, z * Math.max(0, Math.min(1, cur.e - G.young + (G.young + G.old) * Math.min(1, cur.n / 10) - Math.max(0, this.lag) - (cur.odd ? G.wary : 0)))) }
 }
 root.HuebeatGrid = { Tracker, G }
 if (typeof module !== 'undefined') module.exports = root.HuebeatGrid
