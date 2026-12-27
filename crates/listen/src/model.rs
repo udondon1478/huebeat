@@ -111,6 +111,12 @@ pub struct Neural {
 impl Neural {
     /// Inference never runs on the producer thread. At most one job is in flight.
     pub fn live<M: Model + 'static>(model: M) -> std::io::Result<Self> {
+        Self::live_notifying(model, || {})
+    }
+    pub(crate) fn live_notifying<M: Model + 'static>(
+        model: M,
+        published: impl Fn() + Send + 'static,
+    ) -> std::io::Result<Self> {
         let (tx, jobs) = mpsc::sync_channel(1);
         let (results, rx) = mpsc::sync_channel(1);
         std::thread::Builder::new()
@@ -127,6 +133,7 @@ impl Neural {
                     if results.send(engine.run(job, true)).is_err() {
                         break;
                     }
+                    published();
                 }
             })?;
         Ok(Self::new(Backend::Live(tx, rx, false)))

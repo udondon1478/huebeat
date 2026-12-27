@@ -113,7 +113,12 @@ fn stalled_worker_never_blocks_or_preserves_old_confidence() {
         }
     }
     let (tx, rx) = std::sync::mpsc::channel();
-    let mut l = Listener::new(48000, 2, 0, Neural::live(Block(rx)).unwrap()).unwrap();
+    let (published, ready) = std::sync::mpsc::channel();
+    let worker = Neural::live_notifying(Block(rx), move || {
+        let _ = published.send(());
+    })
+    .unwrap();
+    let mut l = Listener::new(48000, 2, 0, worker).unwrap();
     let mut count = 0;
     let mut confidence = vec![];
     for i in 0..570 {
@@ -131,7 +136,7 @@ fn stalled_worker_never_blocks_or_preserves_old_confidence() {
         })
         .unwrap();
         if i == 300 {
-            std::thread::sleep(Duration::from_millis(50));
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
         }
     }
     assert_eq!(count, 570);
