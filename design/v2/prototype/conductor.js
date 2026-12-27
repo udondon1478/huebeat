@@ -57,7 +57,8 @@ const EVENLY = 4.5 // dB。音量を下げた時の、低中高の下がり方�
 // hold: 低音と全体の釣り合いがふつうの間は、ここより暗くしない。曲の中のブレイクは低音が抜け、音量を下げた時や録音の小さい曲は低音が残る
 const DIM = { from: 5, per: 14, least: .12, peak: 6, hold: .7, near: 1.5, reach: 8, still: 12, stay: 20, up: 3, follow: 12, down: 12, fall: .5, rise: .4, drop: .09, calm: 8, bulb: .5, woke: .6 }
 // 山場の見分け。低音が戻った、または一段強くなった瞬間(入り)は、山場かどうかを決めずに強く光らせ(ev.hit)、trial 秒のあいだ山場と同じ明るさで待つ
-// 入り: 低音が hole 秒途切れてから戻った、または直前 span 秒の一番強い所より low/loud dB 強くなった。apart 秒は続けて数えない。ただし前の入りが弱く終わった時(光らなかった、続く音が弱かった)は、anew 秒で次を数え、前の光を引き継ぐ。ドロップの数秒前の弱い低音や、直前の一発で、本物を待たせない
+// 入り: 低音が hole 秒途切れてから戻った、または直前 span 秒の一番強い所より low/loud dB 強くなった。低音と全体は同じコマで越えなくてよく、join 秒の中でそれぞれ越えればよい。比べる相手には late 秒より新しい音を入れない(今の入り自身の立ち上がりと比べて、打ち消さないため)
+// apart 秒は続けて数えない。ただし、低音が gap 秒以上途切れて戻ったか、span 秒の中のどこよりも強くなった時で、前の入りが弱く終わった(光らなかった、続く音が弱かった)か調べ終わっていれば、anew 秒で次を数え、前の光を引き継ぐ。ドロップの数秒前の弱い低音や、直前の一発で、本物を待たせない
 // 山場にするのは、強さ(1秒の平均)が最近の強い所から near dB 以内で、次のどちらか:
 //  (1) 直前に低音が gap 秒以上途切れていた。rise dB 以上強くなったなら hole 秒でよい(1回目の山場)
 //  (2) この曲で、この強さとこの鳴り方(中高の割合の差が tone dB 以内)をもう same 秒以上聞いていて、直前 back 秒のうち rest 秒以上はそれより弱かった(2回目からの山場。溜めが無くても分かる)
@@ -65,12 +66,12 @@ const DIM = { from: 5, per: 14, least: .12, peak: 6, hold: .7, near: 1.5, reach:
 // どちらでもない一段目の盛り上がりや、最初の低音の入りは「力強く」。前の山場から soon 秒は、それより over dB 以上強くなければ山場にしない。again 秒までは、それと同じくらい(under dB 以内)なら山場にする
 // resume: 山場の途中で低音が抜けて(DJが切って)、この秒数のうちに by dB 以内の強さで戻ったら、ほかの手がかりを見ずに山場へ戻す
 // going: 直前 look 秒のうち、これ以上強い所が続いていたら、その中の短い抜きとみなし (1) を使わない
-// 光らせるのは、入りから prompt 秒(2つ目は doubt が2以上の時)のうちに音が最近の強い所 hi へ近づき(faint: hi との差dB。まん中で半分)、前の光から fill 秒たったか、強くなったか gap 秒途切れていて calm 秒(手前が hi より soft dB 以上静かなら apart 秒)たっている時
+// 光らせるのは、入りから prompt 秒(2つ目は doubt が2以上の時)のうちに音が最近の強い所 hi へ近づき(faint: hi との差dB。まん中で半分)、前の光から fill 秒たったか、強くなったか gap 秒途切れていて calm 秒(手前が hi より soft dB 以上静かか、前の入りが空振りでなく低音が void 秒以上途切れていたら apart 秒)たっている時
 // doubt: 前の入りが空振り(光っただけで続かなかった、または疑って光らせなかった)で、それから vain 秒たっていない。静かな所に一発だけの音が並ぶ時に、何度も光らせないため。入りからの平均を、同じく平均で測った強い所 crest と比べ、sure[0] 秒で held[0] dB 以内なら光らせる
 //  2回以上続いたら、sure[0] 秒で held[1] dB 以内(すぐ分かるほど強い)か、sure[1] 秒で held[2] dB 以内(長く続く)の時だけ。前の光の引き継ぎも、それまで待つ。瞬間の強さで測った hi とは比べない(強弱の波が大きい曲では、本物でも平均が4〜5dB低い)。山場の途中では、手前が静かでも calm 秒あける
 // 待つ間の明るさは、音が弱くなれば sink 秒で引く。early 秒たって平均が強い所より short dB 以上小さければ、待たずに下ろす。弱い低音の戻りは、音の強さに見合った明るさのまま
 // 山場の明るさは full 秒は弱めず、stay 秒までに力強くと同じ明るさへ少しずつ下ろす。山場の途中の入りは、renew 秒たっているか over dB 以上強い時だけ、数え直す
-const PEAK = { mute: .8, tense: .5, hole: .75, deep: 10, span: 6, late: .12, low: 3.5, loud: 1.5, apart: 5, fill: 20, calm: 10, soft: 4, faint: [-7, -3], sink: 1.2, anew: 1, resume: 20, renew: 20, prompt: [.6, 1.3], vain: 12, sure: [.36, .8], held: [3, .5, 2], early: 1.2, short: 3.5, trial: 3.5, near: 3, same: 8, tone: 3, by: 2, back: 8, rest: 5, thin: 9, age: 40, gap: 1.15, look: 40, going: 29, rise: 2, again: 45, soon: 8, over: 1.4, under: -1, full: 28, stay: 38 }
+const PEAK = { mute: .8, tense: .5, hole: .75, deep: 10, span: 6, late: .31, join: .21, low: 3.5, loud: .5, apart: 5, fill: 20, calm: 10, soft: 4, void: 3, faint: [-7, -3], sink: 1.2, anew: 1, resume: 20, renew: 20, prompt: [.6, 1.3], vain: 9, sure: [.36, .8], held: [3, .5, 2], early: 1.2, short: 3.5, trial: 3.5, near: 3, same: 8, tone: 3, by: 2, back: 8, rest: 5, thin: 9, age: 40, gap: 1.15, look: 40, going: 29, rise: 2, again: 45, soon: 8, over: 1.4, under: -1, full: 28, stay: 38 }
 const db = x => 10 * Math.log10(x + 1e-10)
 class Section {
   constructor() { this.t = 0; this.hist = []; this.next = 0; this.lo = -34; this.hi = -14; this.lowHi = -16; this.e = .3; this.fast = -40; this.avg3 = -40; this.low = -60; this.lowSlow = -60
@@ -145,14 +146,16 @@ class Section {
   crest(at) { const old = this.hist.filter(x => x[8] < at).slice(-480), own = old.filter(x => x[8] > this.songAt), now = own.length > 60 ? own : old; return now.length ? [quant(now, 6, .9), quant(now, 7, .9)] : [-100, -100] }
   arrive(f, t, dt, ev) {
     this.mute = 0
-    const Q = PEAK, H = this.hist; let r = -100, l = -100, p = 0, m = 0; for (const [at, a, b] of this.rec) if (at < t - Q.late) { r = Math.max(r, a); l = Math.max(l, b); p += 10 ** (b / 10); m++ }
+    const Q = PEAK, H = this.hist; let r = -100, l = -100, p = 0, m = 0, lo = f.low, up = f.loud // 比べる相手(late 秒より前)と、今の入りの強さ(join 秒の中の一番)
+    for (const x of this.rec) { if (x[0] < t - Q.late) { if (x[1] > r) r = x[1]; if (x[2] > l) l = x[2]; p += x[3]; m++ } if (x[0] > t - Q.join) { if (x[1] > lo) lo = x[1]; if (x[2] > up) up = x[2] } }
     const ref = Math.max(r, H.length > 40 ? this.lowHi : -100), full = m > 0 && t - this.rec[0][0] > 1
-    this.rec.push([t, f.low, f.loud]); while (this.rec[0][0] < t - Q.span) this.rec.shift()
-    const back = this.hole >= Q.hole && f.low > ref - Q.deep + 5, step = f.low > r + Q.low && f.loud > l + Q.loud
+    this.rec.push([t, f.low, f.loud, 10 ** (f.loud / 10)]); while (this.rec[0][0] < t - Q.span) this.rec.shift()
+    const back = this.hole >= Q.hole && f.low > ref - Q.deep + 5, step = lo > r + Q.low && up > l + Q.loud
     const P = this.last, spent = P && (!P.lit || P.weak || P.p < .5), big = step || this.hole >= (this.trial && spent ? Q.hole : Q.gap) // 一発だけ鳴ってまた途切れるのは、ドロップの直前の埋め
-    if (full && (back || step) && t - this.lastHit > (spent && big ? Q.anew : Q.apart)) { this.lastHit = t
+    const soon = big && (spent || !this.trial) // 調べている途中の、光っている入りは数え直さない
+    if (full && (back || step) && t - this.lastHit > (soon ? Q.anew : Q.apart)) { this.lastHit = t
       const kept = !!P && P.lit && t - P.at < Q.apart, doubt = spent && (P.hit || P.doubt) && t - P.at < Q.vain ? P.doubt + 1 : 0
-      this.trial = this.last = { at: t, lit: kept && doubt < 2, kept, hit: false, again: !!spent && P.hit && !P.again && t - P.at < Q.apart, doubt, s: 0, c: 0, p: 0, big, wait: this.avg3 < this.hi - Q.soft && t >= this.peakUntil ? Q.apart : Q.calm, hole: this.hole, pre: db(p / m), crest: this.crest(t)[0], e: 0, m: 0, h: 0, n: 0 } }
+      this.trial = this.last = { at: t, lit: kept && doubt < 2, kept, hit: false, again: !!spent && P.hit && !P.again && t - P.at < Q.apart, doubt, s: 0, c: 0, p: 0, big, wait: !(kept && !spent) && ((this.avg3 < this.hi - Q.soft && t >= this.peakUntil) || (!spent && this.hole >= Q.void)) ? Q.apart : Q.calm, hole: this.hole, pre: db(p / m), crest: this.crest(t)[0], e: 0, m: 0, h: 0, n: 0 } }
     // 光らせるのは、音が曲の強い所に近い時だけ(弱く始まったら、近づいた瞬間)。弱いままの低音の戻りは、光を使い切らず、音の強さに見合った明るさのままにする
     { const T = this.trial; if (T) { const p = smooth(f.loud - this.hi, ...Q.faint); T.p = Math.max(p, T.p - dt / Q.sink); T.s += 10 ** (f.loud / 10); T.c++
       const mean = db(T.s / T.c) - T.crest, since = t - T.at, more = T.doubt > 1, sure = !T.doubt || (since > Q.sure[0] && mean > -Q.held[more ? 1 : 0]) || (more && since > Q.sure[1] && mean > -Q.held[2])
