@@ -15,7 +15,7 @@ const G = {
   beat: .06, clear: .85, swap: .35,               // 差とみなす下限、はっきりした格子の点、乗り換えるまでにためる勝ち差
   turn: .2, ratio: .3,                            // 起きにくい乗り換え(半拍ずれ、3対2など)の割引
   keep: .1,                                       // 当てはめに混ぜる、今までの格子の拍の重さ
-  young: .1, old: .25, faint: [.5, .6],           // 確信度: できたばかりの引き算、10秒続いた時の足し算、使わない山の高さとふつうに使う高さ
+  young: .1, old: .25, wary: .3, faint: [.5, .6], // 確信度: できたばかりの引き算、10秒続いた時の足し算、起きにくい乗り換えの後の引き算(はっきりするまで)、使わない山の高さとふつうに使う高さ
   half: .35, full: .6,                            // 弱い拍が強い拍のこの割合を下回れば半分の速さ、上回れば戻す
   bar: 25, share: .5, lead: 1.35,                 // 小節の投票の時定数(秒)、頭と認める割合、2番目との比
 }
@@ -59,20 +59,20 @@ class Tracker {
     const { start, n, b, d } = this.stitch(end); this.n = n; this.lo = Math.max(1, n - G.span * 50)
     this.near = new Float64Array(n); this.b = b; for (let i = this.lo; i < n; i++) this.near[i] = Math.max(b[i - 1], b[i], b[i + 1] ?? 0)
     this.weigh(G.tau); let best = this.best()
-    let cur = this.cur
+    let cur = this.cur, odd = false
     if (cur) { const a = cur.at - start, back = a + Math.round((n - 1 - a) / cur.p) * cur.p; let q = { p: cur.p, a: back, e: 0 } // 今の格子のまわりだけを試す
       for (const f of [-.004, 0, .004]) for (let o = -2; o <= 2; o++) { const p = cur.p * (1 + f), e = this.score(p, back + o); if (e > q.e) q = { p, a: back + o, e } }
       q = this.refine(q, { p: cur.p, a: back }); if (this.miss(q) > G.doubt) { this.weigh(G.quick); const fast = this.best(); if (fast && fast.e > G.clear) { best = fast; q.e = this.score(q.p, q.a) } else this.weigh(G.tau) } // 疑わしい時は、最近だけで比べ直す。はっきりした別の格子が無ければ元のまま
-      cur = { ...q, at: q.a + start, n: cur.n + 1, k: Math.round((q.a + start - cur.at) / cur.p) }
+      cur = { ...q, at: q.a + start, odd: cur.odd && q.e < G.clear, n: cur.n + 1, k: Math.round((q.a + start - cur.at) / cur.p) }
       const z = best && (best.a - q.a) / q.p, same = best && Math.abs(best.p / q.p - 1) < .02 && Math.abs(z - Math.round(z)) < .15
       // 別の格子の勝ち差をためる。はっきりした格子ほど早くたまる。静かな所で一瞬だけ勝つ裏拍や3対2には乗らない
       const gain = best && !same && best.e > G.join ? Math.max(0, best.e - q.e - G.beat) * Math.min(1, Math.max(.2, (best.e - G.join) / (G.clear - G.join))) * this.odd(best.p / q.p, z) : 0
       const again = gain > 0 && this.rival && Math.abs(best.p / this.rival.p - 1) < .02
       this.rival = gain > 0 ? { p: best.p, sum: (again ? this.rival.sum : 0) + gain } : null; this.lag = gain > 0 ? best.e - q.e : 0
       this.low = q.e < G.lost ? this.low + 1 : 0
-      if ((this.rival && this.rival.sum >= G.swap) || this.low > 2) cur = null }
+      if ((this.rival && this.rival.sum >= G.swap) || this.low > 2) { odd = this.rival && this.odd(best.p / q.p, z) < 1; cur = null } }
     if (!cur) { this.cur = null; this.votes.fill(0); this.half = null; this.rival = null; this.low = 0; this.lag = 0
-      if (!best || best.e < G.join) return null; cur = { ...best, at: best.a + start, n: 0, k: 0 } }
+      if (!best || best.e < G.join) return null; cur = { ...best, at: best.a + start, n: 0, k: 0, odd } }
     this.cur = cur
     // 強い拍と弱い拍。偶数番目は anchor から数える
     this.turn(cur.k); const s = [0, 0], w = [0, 0], v = new Float64Array(8)
@@ -92,7 +92,7 @@ class Tracker {
   // 確信度。続いているほど確かで、別の格子に負けている間は下げる
   // 山がどれも低い(モデル自身が拍と思っていない)間は、どんなにそろっていても使わない。伸びる和音だけの所で、無い拍を信じないため
   sure(cur) { const z = Math.min(1, Math.max(0, (this.firm - G.faint[0]) / (G.faint[1] - G.faint[0])))
-    return z * Math.max(0, Math.min(1, cur.e - G.young + (G.young + G.old) * Math.min(1, cur.n / 10) - Math.max(0, this.lag))) }
+    return z * Math.max(0, Math.min(1, cur.e - G.young + (G.young + G.old) * Math.min(1, cur.n / 10) - Math.max(0, this.lag) - (cur.odd ? G.wary : 0))) }
 }
 root.HuebeatGrid = { Tracker, G }
 if (typeof module !== 'undefined') module.exports = root.HuebeatGrid

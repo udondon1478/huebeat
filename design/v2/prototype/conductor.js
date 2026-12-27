@@ -126,7 +126,7 @@ class Section {
 // same: 時刻の補正(アプリの sync)で、同じ立ち上がりの時刻も毎コマ少しずつ動く。これより新しくなければ同じもの。同じ帯域の立ち上がりは90ms以上空く
 // 拍ごとの合図のうち、実際に光らせるのは every 拍に1回。小節の頭が分かればそこへそろえ、分からなければ数え続ける。143BPMより速い曲は、2拍を1と数える
 const BAR = 4
-const CUE = { lock: .72, keep: .3, near: .12, hold: 12, blind: 6, off: -.2, join: -.1, sure: .9, trust: -.5, other: 2, firm: .55, turn: .13, early: .25, fast: .35, gap: 400, wait: .92, start: .1, loud: .6, same: 45, tempo: 30000 }
+const CUE = { lock: .72, keep: .3, near: .12, hold: 12, blind: 6, off: -.2, join: -.1, sure: .9, trust: -.5, other: 2, firm: .55, turn: .13, early: .5, weak: .5, faint: 2, fast: .35, gap: 400, wait: .92, start: .1, loud: .6, same: 45, tempo: 30000 }
 class BeatClock {
   constructor() { this.K = 0; this.off = 0; this.P = 500; this.half = 1; this.at = null; this.held = null; this.seen = -1e9; this.recent = []; this.fresh0 = -1e9; this.slip = []; this.src = 'free'; this.lastCue = -1e9; this.lastAny = -1e9; this.last = [-1e9, -1e9, -1e9]; this.top = [.5, .5, .5]; this.iv = []; this.prevHit = -1e9; this.pace = 560; this.amp = 1; this.why = 'free'; this.lastHit = -1e9; this.badFor = 0; this.every = 1; this.span = 1; this.run = 0; this.litAt = -1e9; this.barAt = null; this.tick = false; this.swift = false; this.backAt = -1e9 }
   fresh(f) { return (f.hits || []).map((h, i) => { const n = h.at_ms > this.last[i] + CUE.same && f.at_ms - h.at_ms < 150; this.last[i] = Math.max(this.last[i], h.at_ms); return n ? h.strength : 0 }) }
@@ -142,6 +142,7 @@ class BeatClock {
     if (g && g.period_ms > 0) { let same = false
       if (H) { const d = (g.anchor_ms - H.anchor_ms) / H.period_ms; same = Math.abs(d - Math.round(d)) < CUE.near && Math.abs(g.period_ms / H.period_ms - 1) < .02 }
       const take = () => { this.held = { ...g, downbeat: g.downbeat ?? null }; this.seen = now }
+      this.weakFor = H && g.confidence < CUE.weak ? (this.weakFor ?? 0) + dt : 0 // 推定が自分で怪しいと言っている時間
       this.other = H && !same && g.confidence >= .2 ? (this.other ?? 0) + dt : 0 // 推定が別の格子を言い続けている時間
       if (same && g.confidence >= CUE.keep) take()
       else if (g.confidence >= CUE.early) { const n = this.fit(g), o = H ? this.fit(H) : null // 新しい格子は、今の立ち上がりに合っている時だけ使う。よく合っていれば、確信度が上がるのを待たない
@@ -153,7 +154,7 @@ class BeatClock {
     const z = this.slip.map(t => { const x = (t - H.anchor_ms) / H.period_ms; return x - Math.round(x) }), run = z[1] - z[0] > .03 && z[2] - z[1] > .03 || z[1] - z[0] < -.03 && z[2] - z[1] < -.03 // 確信度が高い間は、ずれが広がり続けている時だけ。同じ所の裏打ちはテンポの変化ではない
     if (z.length === 3 && (!sure || run) && now - this.slip[0] < 2500 && (Math.min(...z) > CUE.turn || Math.max(...z) < -CUE.turn) && Math.max(...z) - Math.min(...z) < .22) this.badFor = 9
     // 手放すのは: 途切れたまま長い(立ち上がりと合っていれば12秒、合うか分からなければ6秒) / 立ち上がりと合わない
-    if (age > (C === null || C < .1 ? CUE.blind : CUE.hold) || this.badFor > (age > .1 ? .4 : 1) || (this.other > CUE.other && (C === null || C < .3))) { this.held = null; this.badFor = this.other = 0; this.slip = [] }
+    if (age > (C === null || C < .1 ? CUE.blind : CUE.hold) || this.badFor > (age > .1 ? .4 : 1) || (this.other > CUE.other && (C === null || C < .3)) || this.weakFor > CUE.faint) { this.held = null; this.badFor = this.other = this.weakFor = 0; this.slip = [] }
     return this.held }
   // 格子の拍に来た。光らせる番なら true。間隔は、狭める時は光る番から、広げる時は小節の頭から替わる
   due(at, unit, want, swift) {
