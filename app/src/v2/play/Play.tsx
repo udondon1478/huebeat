@@ -1,3 +1,4 @@
+import { beatText } from './beat'
 import { shortcut as playKey, relative } from './keys'
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { invoke } from '@tauri-apps/api/core'
@@ -57,7 +58,8 @@ function History({
       if (night) drawNight(cv, L, last.rows, last.start, at)
       else {
         const a = last.ahead
-        const fresh = predict && p.streaming && !black && a?.frames.length && at - a.at_ms <= 600 ? a : null
+        const fresh =
+          predict && p.streaming && !black && a?.frames.length && at - a.at_ms <= 600 ? a : null
         const heading = fresh ? 'このまま続くと' : label
         cv.setAttribute('aria-label', '灯ごとの光　' + heading)
         drawScore(cv, L, last.rows, at, fresh, heading)
@@ -134,35 +136,15 @@ function Strobe({ p }: { p: PlayView }) {
 }
 
 function Beat({ p, low, ahead }: { p: PlayView; low: boolean; ahead: number }) {
-  if (!p.open)
+  const text = beatText(p, low)
+  if (text)
     return (
       <>
-        <b>{p.ever ? '音が止まったので、消しています' : '小さな灯だけにしています'}</b>
-        <span>{p.ever ? '鳴れば、すぐ点きます' : '曲が鳴れば、すぐ始まります'}</span>
+        <b>{text[0]}</b>
+        {text[1] && <span>{text[1]}</span>}
       </>
     )
-  if (low) return <b>おだやか出力　入</b>
-  if (p.cue === 'sound')
-    return (
-      <>
-        <b>音に反応しています</b>
-        <span>拍の予想は使っていません</span>
-      </>
-    )
-  if (p.src === 'sound')
-    return (
-      <>
-        <b>音の立ち上がりで光っています</b>
-        <span>拍が分かりしだい、先回りに移ります</span>
-      </>
-    )
-  if (p.src !== 'grid' || !p.period_ms || p.anchor_ms === null)
-    return (
-      <>
-        <b>ゆっくり光らせています</b>
-        <span>はっきりした音が来たら、合わせて光ります</span>
-      </>
-    )
+  if (!p.period_ms || p.anchor_ms === null) return null
   const phase = (p.at_ms + ahead - p.anchor_ms) / p.period_ms,
     bar = p.downbeat
   return (
@@ -173,7 +155,9 @@ function Beat({ p, low, ahead }: { p: PlayView; low: boolean; ahead: number }) {
           <s
             key={i}
             className={on(
-              bar === null ? phase - Math.floor(phase) < 0.35 : (bar + Math.floor(phase) + 4) % 4 === i,
+              bar === null
+                ? phase - Math.floor(phase) < 0.35
+                : (bar + Math.floor(phase) + 4) % 4 === i,
             )}
           />
         ))}
@@ -278,7 +262,9 @@ export function Play({
     <main lang="ja" className={'play' + (black ? ' dim' : '') + (hand ? ' handopen' : '')}>
       <div className="head">
         <b>{tr ? '照明 つなぎ直し中' : '照明 ' + p.sent.length + '灯に送っています'}</b>
-        <b>{lost ? '音 入力機器が外れています' : p.signal ? '音 入っています' : '音 来ていません'}</b>
+        <b>
+          {lost ? '音 入力機器が外れています' : p.signal ? '音 入っています' : '音 来ていません'}
+        </b>
         <span className="opt">点滅は毎秒{s.low ? 1 : p.strobe_held ? 4 : 3}回まで</span>
         <span className="shortcut">{shortcut}</span>
         {live && s.strobe_allowed && !s.low && <Strobe p={p} />}
@@ -331,7 +317,11 @@ export function Play({
             >
               <b>{cue === 'beat' ? '拍に合わせる' : '音に反応'}</b>
               <small>
-                {s.low ? 'おだやか出力では使いません' : cue === 'beat' ? '先回りして光る' : '鳴ったら光る'}
+                {s.low
+                  ? 'おだやか出力では使いません'
+                  : cue === 'beat'
+                    ? '先回りして光る'
+                    : '鳴ったら光る'}
               </small>
               {cue === 'sound' && <kbd>T</kbd>}
             </button>
