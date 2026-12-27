@@ -2,13 +2,13 @@
 resolver = "2"
 members = [
     "crates/core-types",
+    "crates/conductor",
+    "crates/guard",
+    "crates/listen",
+    "crates/rehearse",
     "crates/audio-capture",
-    "crates/analysis",
-    "crates/genre",
-    "crates/palette",
     "crates/hue-client",
     "crates/hue-stream",
-    "crates/effects",
     "crates/osc-io",
     "crates/diag",
     "app/src-tauri",

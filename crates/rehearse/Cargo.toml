@@ -1,0 +1,11 @@
+[package]
+name = "rehearse"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+core-types = { path = "../core-types" }
+guard = { path = "../guard" }
+png = "0.17.16"
+conductor = { path = "../conductor" }

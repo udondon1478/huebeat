@@ -1,7 +1,8 @@
-# Tauri + React + Typescript
+# huebeat app
 
-This template should help get you started developing with Tauri, React and Typescript in Vite.
+起動・ビルド手順は[ルートREADME](../README.md)を参照してください。
 
-## Recommended IDE Setup
-
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+- `npm run typecheck`: TypeScript検証
+- `npm run build`: TypeScript検証とViteビルド
+- `npm run release`: TauriのWindowsリリースとNSISインストーラー
+- `npm run tauri dev`: 開発用ホットリロード

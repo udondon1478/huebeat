@@ -8,19 +8,62 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, thiserror::Error)]
 pub enum HueError {
-    #[error("http error: {0}")]
-    Http(#[from] reqwest::Error),
+    #[error("bridge request failed (transport, TLS, or response decoding)")]
+    Transport,
+    #[error("timeout")]
+    Timeout,
+    #[error("GET /auth/v1 failed")]
+    Identity(Option<u16>),
+    #[error("invalid membership")]
+    Membership,
+    #[error("owner-approved bridge certificate required")]
+    TrustRequired,
+
     #[error("mdns error: {0}")]
     Mdns(String),
     #[error("bridge error: {0}")]
     Bridge(String),
+    #[error("CLIP rejected request")]
+    Rejected,
+    #[error("bridge returned HTTP {0}")]
+    HttpStatus(reqwest::StatusCode),
     #[error("link button not pressed")]
     LinkButtonNotPressed,
     #[error("unexpected response: {0}")]
     Unexpected(String),
 }
 
+impl From<reqwest::Error> for HueError {
+    fn from(e: reqwest::Error) -> Self {
+        if e.is_timeout() {
+            return Self::Timeout;
+        }
+        if let Some(status) = e.status() {
+            return Self::HttpStatus(status);
+        }
+        Self::Transport
+    }
+}
+
+pub mod diag;
+pub mod pin;
+use pin::TrustedBridge;
+
 pub type Result<T> = std::result::Result<T, HueError>;
+
+impl HueError {
+    fn retry_status(&self) -> bool {
+        matches!(self, Self::HttpStatus(status) if matches!(status.as_u16(), 429 | 503))
+    }
+
+    fn start_rejected(&self) -> bool {
+        matches!(self, Self::Rejected)
+            || matches!(self, Self::HttpStatus(status) if status.is_client_error() && status.as_u16() != 408)
+    }
+}
+
+const RETRY_INTERVAL: Duration = Duration::from_millis(500);
+const HTTP_ATTEMPTS: usize = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoveredBridge {
@@ -69,7 +112,7 @@ pub fn discover_bridges(timeout: Duration) -> Result<Vec<DiscoveredBridge>> {
     Ok(found)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PairedBridge {
     pub ip: String,
     /// `hue-application-key` header value (a.k.a. username).
@@ -78,53 +121,57 @@ pub struct PairedBridge {
     pub client_key: String,
 }
 
-fn insecure_client() -> Result<reqwest::Client> {
-    // The bridge serves a certificate signed by Philips' private root CA
-    // for an IP SAN; standard validation always fails, so it is disabled.
-    Ok(reqwest::Client::builder()
-        .danger_accept_invalid_certs(true)
-        .danger_accept_invalid_hostnames(true)
-        .timeout(Duration::from_secs(10))
-        .build()?)
+impl std::fmt::Debug for PairedBridge {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PairedBridge")
+            .field("ip", &self.ip)
+            .finish_non_exhaustive()
+    }
 }
 
-/// Single pairing attempt. Returns `LinkButtonNotPressed` until the user
-/// presses the physical button; poll this every second or two.
-pub async fn pair(ip: &str, device_name: &str) -> Result<PairedBridge> {
+/// Compatibility entry point for the legacy IPC. Owner approval is required.
+pub async fn pair(_: &str, _: &str) -> Result<PairedBridge> {
+    Err(HueError::TrustRequired)
+}
+
+pub async fn pair_trusted(
+    bridge: TrustedBridge,
+    device_name: &str,
+) -> Result<credentials::Credentials> {
+    let ip = bridge.endpoint;
     #[derive(Serialize)]
     struct PairReq<'a> {
         devicetype: &'a str,
         generateclientkey: bool,
     }
-    let client = insecure_client()?;
-    let resp: serde_json::Value = client
+    let client = bridge.client()?;
+    let resp = client
         .post(format!("https://{ip}/api"))
         .json(&PairReq {
             devicetype: device_name,
             generateclientkey: true,
         })
         .send()
-        .await?
-        .json()
         .await?;
+    let resp = diag::body(resp, "POST", "pair").await?;
 
     let first = resp
         .as_array()
         .and_then(|a| a.first())
-        .ok_or_else(|| HueError::Unexpected(resp.to_string()))?;
+        .ok_or_else(|| HueError::Unexpected("malformed pairing response".into()))?;
     if let Some(err) = first.get("error") {
         let code = err.get("type").and_then(|v| v.as_i64()).unwrap_or(0);
         if code == 101 {
             return Err(HueError::LinkButtonNotPressed);
         }
-        return Err(HueError::Bridge(err.to_string()));
+        return Err(HueError::Bridge("pairing rejected".into()));
     }
     let success = first
         .get("success")
-        .ok_or_else(|| HueError::Unexpected(resp.to_string()))?;
-    Ok(PairedBridge {
-        ip: ip.to_string(),
-        app_key: success
+        .ok_or_else(|| HueError::Unexpected("malformed pairing response".into()))?;
+    Ok(credentials::Credentials {
+        application_key: success
             .get("username")
             .and_then(|v| v.as_str())
             .ok_or_else(|| HueError::Unexpected("missing username".into()))?
@@ -162,16 +209,27 @@ pub struct EntertainmentConfig {
 
 pub struct HueClient {
     ip: String,
-    app_key: String,
+    app_key: reqwest::header::HeaderValue,
     http: reqwest::Client,
 }
 
 impl HueClient {
-    pub fn new(bridge: &PairedBridge) -> Result<Self> {
+    /// Legacy configuration carries no approved certificate.
+    pub fn new(_: &PairedBridge) -> Result<Self> {
+        Err(HueError::TrustRequired)
+    }
+
+    pub fn with_trust(
+        bridge: TrustedBridge,
+        credentials: &credentials::Credentials,
+    ) -> Result<Self> {
+        let mut app_key = reqwest::header::HeaderValue::from_str(&credentials.application_key)
+            .map_err(|_| HueError::Unexpected("invalid application key".into()))?;
+        app_key.set_sensitive(true);
         Ok(Self {
-            ip: bridge.ip.clone(),
-            app_key: bridge.app_key.clone(),
-            http: insecure_client()?,
+            ip: bridge.endpoint.to_string(),
+            app_key,
+            http: bridge.client()?,
         })
     }
 
@@ -180,72 +238,112 @@ impl HueClient {
     }
 
     async fn get(&self, path: &str) -> Result<serde_json::Value> {
-        let resp = self
-            .http
-            .get(self.url(path))
-            .header("hue-application-key", &self.app_key)
-            .send()
-            .await?;
-        let status = resp.status();
-        let body: serde_json::Value = resp.json().await?;
-        if !status.is_success() {
-            return Err(HueError::Bridge(format!("{status}: {body}")));
+        for attempt in 1..=HTTP_ATTEMPTS {
+            let resp = self
+                .http
+                .get(self.url(path))
+                .header("hue-application-key", self.app_key.clone())
+                .send()
+                .await?;
+            let error = match diag::body(resp, "GET", diag::resource(path)).await {
+                Ok(v) => return validate_clip(v),
+                Err(e) => e,
+            };
+            if !error.retry_status() || attempt >= HTTP_ATTEMPTS {
+                return Err(error);
+            }
+            tokio::time::sleep(RETRY_INTERVAL).await;
         }
-        Ok(body)
+        unreachable!()
     }
 
     async fn put(&self, path: &str, body: serde_json::Value) -> Result<serde_json::Value> {
+        validate_clip(self.put_envelope(path, &body).await?)
+    }
+
+    async fn put_envelope(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value> {
         let resp = self
             .http
             .put(self.url(path))
-            .header("hue-application-key", &self.app_key)
-            .json(&body)
+            .header("hue-application-key", self.app_key.clone())
+            .json(body)
             .send()
             .await?;
-        let status = resp.status();
-        let body: serde_json::Value = resp.json().await?;
-        if !status.is_success() {
-            return Err(HueError::Bridge(format!("{status}: {body}")));
-        }
-        Ok(body)
+        diag::body(resp, "PUT", diag::resource(path)).await
     }
 
-    /// The DTLS PSK identity for entertainment streaming.
-    ///
-    /// Some bridge firmwares do not expose the `hue-application-id` header
-    /// on `/auth/v2`; callers should fall back to the application key as
-    /// PSK identity when this fails.
+    /// The application identity from authenticated CLIP, used to check
+    /// stream ownership and as the provisional DTLS identity.
     pub async fn application_id(&self) -> Result<String> {
+        diag::timed("identity", self.fetch_identity()).await
+    }
+    async fn fetch_identity(&self) -> Result<String> {
         let resp = self
             .http
-            .get(format!("https://{}/auth/v2", self.ip))
-            .header("hue-application-key", &self.app_key)
+            .get(format!("https://{}/auth/v1", self.ip))
+            .header("hue-application-key", self.app_key.clone())
             .send()
-            .await?;
+            .await
+            .map_err(|e| {
+                if e.is_timeout() {
+                    diag::record("auth/v1 timeout".into());
+                    HueError::Timeout
+                } else {
+                    diag::record("auth/v1 transport".into());
+                    HueError::Identity(None)
+                }
+            })?;
         let status = resp.status();
-        resp.headers()
+        let id = resp
+            .headers()
             .get("hue-application-id")
             .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_string())
-            .ok_or_else(|| {
-                HueError::Unexpected(format!(
-                    "missing hue-application-id header (GET /auth/v2 -> {status})"
-                ))
-            })
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned);
+        diag::record(format!(
+            "auth/v1 http={} bytes={:?} id_present={}",
+            status.as_u16(),
+            resp.content_length(),
+            id.is_some()
+        ));
+        if matches!(status.as_u16(), 401 | 403) {
+            return Err(HueError::HttpStatus(status));
+        }
+        if !status.is_success() {
+            return Err(HueError::Identity(Some(status.as_u16())));
+        }
+        id.ok_or(HueError::Identity(Some(status.as_u16())))
     }
 
     pub async fn lights(&self) -> Result<Vec<LightInfo>> {
         let body = self.get("resource/light").await?;
         let mut out = Vec::new();
-        for item in body.get("data").and_then(|d| d.as_array()).into_iter().flatten() {
+        for item in body
+            .get("data")
+            .and_then(|d| d.as_array())
+            .into_iter()
+            .flatten()
+        {
             out.push(LightInfo {
-                id: item.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                id: item
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
                 name: item
                     .pointer("/metadata/name")
                     .and_then(|v| v.as_str())
                     .unwrap_or("light")
                     .to_string(),
-                on: item.pointer("/on/on").and_then(|v| v.as_bool()).unwrap_or(false),
+                on: item
+                    .pointer("/on/on")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
             });
         }
         Ok(out)
@@ -254,18 +352,41 @@ impl HueClient {
     pub async fn entertainment_configs(&self) -> Result<Vec<EntertainmentConfig>> {
         let body = self.get("resource/entertainment_configuration").await?;
         let mut out = Vec::new();
-        for item in body.get("data").and_then(|d| d.as_array()).into_iter().flatten() {
+        for item in body
+            .get("data")
+            .and_then(|d| d.as_array())
+            .into_iter()
+            .flatten()
+        {
             let mut channels = Vec::new();
-            for ch in item.get("channels").and_then(|c| c.as_array()).into_iter().flatten() {
+            for ch in item
+                .get("channels")
+                .and_then(|c| c.as_array())
+                .into_iter()
+                .flatten()
+            {
                 channels.push(EntertainmentChannel {
                     channel_id: ch.get("channel_id").and_then(|v| v.as_u64()).unwrap_or(0) as u8,
-                    x: ch.pointer("/position/x").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                    y: ch.pointer("/position/y").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                    z: ch.pointer("/position/z").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    x: ch
+                        .pointer("/position/x")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0),
+                    y: ch
+                        .pointer("/position/y")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0),
+                    z: ch
+                        .pointer("/position/z")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0),
                 });
             }
             out.push(EntertainmentConfig {
-                id: item.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                id: item
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
                 name: item
                     .pointer("/metadata/name")
                     .and_then(|v| v.as_str())
@@ -280,20 +401,22 @@ impl HueClient {
     /// Tell the bridge to open the entertainment UDP/DTLS port for us.
     /// Must be followed by a DTLS handshake within a few seconds.
     pub async fn start_streaming(&self, config_id: &str) -> Result<()> {
-        self.put(
-            &format!("resource/entertainment_configuration/{config_id}"),
-            serde_json::json!({ "action": "start" }),
-        )
-        .await?;
-        Ok(())
+        self.action(config_id, true).await
     }
 
     pub async fn stop_streaming(&self, config_id: &str) -> Result<()> {
-        self.put(
-            &format!("resource/entertainment_configuration/{config_id}"),
-            serde_json::json!({ "action": "stop" }),
-        )
-        .await?;
-        Ok(())
+        self.action(config_id, false).await
     }
 }
+pub mod credentials;
+
+fn validate_clip(body: serde_json::Value) -> Result<serde_json::Value> {
+    match body.get("errors").and_then(|errors| errors.as_array()) {
+        Some(errors) if !errors.is_empty() => Err(HueError::Rejected),
+        Some(_) if body.get("data").is_some_and(|data| data.is_array()) => Ok(body),
+        _ => Err(HueError::Unexpected("invalid CLIP envelope".into())),
+    }
+}
+
+mod lifecycle;
+pub use lifecycle::*;
