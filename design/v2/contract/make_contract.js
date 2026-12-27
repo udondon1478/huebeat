@@ -115,14 +115,21 @@ const TRY = ['drift', 'rest', 'tide', 'pass', 'swap', 'heart', 'call', 'full', '
   c.audition('full', 1, 'embers'); for (const id of TRY) for (let i = 0; i < 3; i++) one('drive', .7, 0, id, 1)
   put('expected-every.csv', csv('at_ms,kind,heat,tension,look,bias,fixed,every', e)) }
 
-// ---- 2a-2. 静かな所で引く量だけ ---- 50msごと。拍と立ち上がりは無し。入力と答えを1つのファイルに。答えは、入力を書いた値から計算し、行ごとに env,top,base,sec.dim,dim(灯へ掛ける方),lit(一番明るい灯)
-{ let s5 = 41; const q = () => (s5 = s5 * 48271 % 2147483647) / 2147483647 - .5, c = new H.Conductor(LAMPS, 7), rows = []; let at = 0
+// ---- 2a-2. 静かな所で引く量だけ ---- 50msごと。拍と立ち上がりは無し。入力と答えを1つのファイルに。答えは、入力を書いた値から計算し、行ごとに env,top,base,still(低音が鳴ったまま深く小さい秒数),sec.dim,dim(灯へ掛ける方),lit(一番明るい灯)
+// dim-start.csv は、低音の無い曲から始めて、比べる相手 base がまだ無いまま静かになる夜
+{ let s5 = 41; const q = () => (s5 = s5 * 48271 % 2147483647) / 2147483647 - .5
   // [秒, 低, 中, 高, 打の深さ, 全体に足すdB(終わりのdB)]
   const G = [-6, -12, -18, 14], B = [-40, -20, -30, 0]
-  for (const [sec, low, mid, high, kick, gain = 0, end = gain] of [[45, ...G], [40, ...B], [25, ...G], [35, ...G, -6], [18, ...B, -6], [20, ...G, -6], [50, ...G, -14], [25, ...G], [12, -24, -13, -19, 0], [4, ...B, -10], [20, ...G, -4], [16, ...G, 0, -34], [6, -90, -90, -90, 0], [22, -60, -28, -40, 0], [30, ...G], [70, -26, -24, -32, 4], [20, ...G], [30, ...G, -10.5], [12, ...B, -10.5], [14, ...G], [8, -90, -90, -90, 0], [12, -60, -28, -40, 0], [4, ...G]])
+  const night = (name, plan) => { const c = new H.Conductor(LAMPS, 7), rows = []; let at = 0; for (const [sec, low, mid, high, kick, gain = 0, end = gain] of plan)
     for (let i = 0, n = sec * 20; i < n; i++) { const p = (at % 500) / 500, d = gain + (end - gain) * i / n, l = low + d - (p < .25 ? 0 : kick * Math.min(1, (p - .25) * 4)), m = mid + d + q(), h = high + d + 2 * q(), row = [at, l.toFixed(2), m.toFixed(2), h.toFixed(2), (10 * Math.log10(10 ** (l / 10) + 10 ** (m / 10) + 10 ** (h / 10))).toFixed(2)], v = row.map(Number)
-      const lit = c.step({ at_ms: v[0], low: v[1], mid: v[2], high: v[3], loud: v[4], signal: v[4] > -60, hits: NONE(), grid: null }, at + LEAD), S = c.sec; rows.push([...row, v[4] > -60 ? 1 : 0, S.kind, f4(S.env), S.top === null ? '' : f4(S.top), S.base === null ? '' : f4(S.base), f4(S.dim), f4(c.dim), f4(Math.max(...lit.flat()))]); at += 50 }
-  put('dim.csv', csv('at_ms,low,mid,high,loud,signal,kind,env,top,base,want,dim,lit', rows)) }
+      const lit = c.step({ at_ms: v[0], low: v[1], mid: v[2], high: v[3], loud: v[4], signal: v[4] > -60, hits: NONE(), grid: null }, at + LEAD), S = c.sec; rows.push([...row, v[4] > -60 ? 1 : 0, S.kind, f4(S.env), S.top === null ? '' : f4(S.top), S.base === null ? '' : f4(S.base), f4(S.stillFor), f4(S.dim), f4(c.dim), f4(Math.max(...lit.flat()))]); at += 50 }
+    put(name, csv('at_ms,low,mid,high,loud,signal,kind,env,top,base,still,want,dim,lit', rows)) }
+  night('dim.csv', [[45, ...G], [40, ...B], [25, ...G], [35, ...G, -6], [18, ...B, -6], [20, ...G, -6], [50, ...G, -14], [25, ...G], [12, -24, -13, -19, 0], [4, ...B, -10], [20, ...G, -4], [16, ...G, 0, -34], [6, -90, -90, -90, 0], [22, -60, -28, -40, 0], [30, ...G], [70, -26, -24, -32, 4], [20, ...G], [30, ...G, -10.5], [12, ...B, -10.5], [14, ...G], [8, -90, -90, -90, 0], [12, -60, -28, -40, 0], [4, ...G],
+    [15, ...G, -14], [15, ...G], // 低音あり・20秒より短い
+    [16, ...G, -14], [8, ...B, -14], [14, ...G, -14], [15, ...G], // 低音が抜けている間は半分の速さで戻る。続きで20秒を超える
+    [16, ...G, -14], [5, ...G], [12, ...G, -14], [15, ...G], // 大きい音が挟まると、早く戻る。続きでも20秒を超えない
+    [45, ...B, -6], [15, ...G, -14], [15, ...G]]) // 低音なしの長い静けさは数えない
+  night('dim-start.csv', [[20.4, -22, -10, -16, 0], [30, -60, -30, -36, 0], [10, -22, -10, -16, 0], [15, -60, -30, -36, 0], [20, ...G], [12, ...B]]) }
 
 // ---- 2b. 無音の門だけ ---- 入力と答えを1つのファイルに。曲の前の雑音、曲、無音、雑音、短い間、小さい曲、ハム。gate-noise は、準備で測った雑音が -45dB の時
 { let s3 = 5; const q = () => (s3 = s3 * 48271 % 2147483647) / 2147483647 - .5, N4 = [[null, 'gate.csv'], [-45, 'gate-noise.csv']]; for (const [floor, file] of N4) { s3 = 5; const G = new H.Gate(floor), rows = []; let at = 0

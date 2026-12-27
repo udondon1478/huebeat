@@ -55,10 +55,10 @@ const EVENLY = 4.5 // dB。音量を下げた時の、低中高の下がり方�
 // 曲の強弱を、判定の区切りを待たずに明るさへ掛ける。env: 打と打の間で下がらない強さ。top: 今夜(10分)の強い所の env。その差(dB)が from を超えた分だけ、per dBごとに1/10へ
 // peak: 山場は、さらにこれだけ小さくても明るいまま(2回目のドロップが1回目より小さい曲)
 // hold: 低音と全体の釣り合いがふつうの間は、ここより暗くしない。曲の中のブレイクは低音が抜け、音量を下げた時や録音の小さい曲は低音が残る
-const DIM = { from: 5, per: 14, least: .12, peak: 6, hold: .7, near: 1.5, reach: 8, still: 12, up: 3, follow: 12, down: 12, fall: .5, rise: .4, drop: .09, calm: 8, bulb: .5, woke: .6 }
+const DIM = { from: 5, per: 14, least: .12, peak: 6, hold: .7, near: 1.5, reach: 8, still: 12, stay: 20, up: 3, follow: 12, down: 12, fall: .5, rise: .4, drop: .09, calm: 8, bulb: .5, woke: .6 }
 class Section {
   constructor() { this.midEnv = -60; this.t = 0; this.hist = []; this.next = 0; this.lo = -34; this.hi = -14; this.lowHi = -16; this.e = .3; this.fast = -40; this.avg3 = -40; this.low = -60; this.lowSlow = -60
-    this.bass = true; this.out = 0; this.offFor = 0; this.tension = 0; this.hSlow = -50; this.hFast = -50; this.kind = 'quiet'; this.since = 0; this.peakUntil = -1; this.long = null; this.short = null; this.far = 0; this.lastTrack = 0; this.quietFor = 0; this.heat = .5; this.relHi = -3; this.avg1 = -40; this.surge = 0; this.lastSurge = -99; this.lastBack = -99; this.env = -40; this.top = null; this.base = null; this.dim = 1 }
+    this.bass = true; this.out = 0; this.offFor = 0; this.tension = 0; this.hSlow = -50; this.hFast = -50; this.kind = 'quiet'; this.since = 0; this.peakUntil = -1; this.long = null; this.short = null; this.far = 0; this.lastTrack = 0; this.quietFor = 0; this.heat = .5; this.relHi = -3; this.avg1 = -40; this.surge = 0; this.lastSurge = -99; this.lastBack = -99; this.env = -40; this.top = null; this.base = null; this.dim = 1; this.stillFor = 0 }
   rank(m) { return this.hist.reduce((a, x) => a + clamp(.5 + (m - x[2]) / 6), 0) / this.hist.length } // 今夜(10分)の中での強さ 0..1。3dB以内の差は少しだけ効く
   shift(dl, db, upto) { const H = this.hist; for (const x of H.slice(0, upto)) { x[0] += dl; x[2] += dl; x[5] += dl; x[1] += db }
     if (this.top !== null) this.top = quant(H, 5, .9)
@@ -91,8 +91,10 @@ class Section {
     this.midEnv = Math.max(f.mid, this.midEnv - 26 * dt); this.hFast = ema(this.hFast, f.high, dt, 1); this.hSlow = ema(this.hSlow, f.high, dt, 7)
     // 比べる相手 base は、低音が鳴っている間の強さ。低音のある所だけで動くので、音量を下げた曲には十数秒で追いつき、ブレイクの間は止まったまま(長く続いても慣れない)
     const bassy = smooth(this.lowSlow - this.avg3, this.relHi - 9, this.relHi - 5)
-    // still: 強い所よりこれ以上小さければ、低音があっても静かな場面とみなして止める
-    if (bassy > .5 && (this.top === null || this.top - this.env < DIM.still)) this.base = ema(this.base ?? this.env, this.env, dt, this.env > (this.base ?? this.env) ? DIM.up : DIM.follow)
+    // still: 強い所よりこれ以上小さければ、低音があっても静かな場面とみなして止める。それが stay 秒続いたら、音量を下げたとみなして動かす
+    const deep = this.top !== null && this.top - this.env >= DIM.still
+    this.stillFor = bassy > .5 && deep ? this.stillFor + dt : Math.max(0, this.stillFor - (deep ? .5 : 2) * dt)
+    if (bassy > .5 && (!deep || this.stillFor > DIM.stay)) this.base = ema(this.base ?? this.env, this.env, dt, this.env > (this.base ?? this.env) ? DIM.up : DIM.follow)
     const under = this.top === null ? 0 : Math.max(0, Math.min(this.top, (this.base ?? 0) + DIM.near) - this.env - DIM.from - (t < this.peakUntil ? DIM.peak * mix(.3, 1, bassy) : 0))
     this.dim = Math.max(DIM.least, 10 ** (-under / DIM.per), DIM.hold * bassy * (1 - smooth(this.top - this.env, DIM.reach, DIM.reach + 6)))
     // 低音の有無。切る判定は遅く、入る判定は速い。
