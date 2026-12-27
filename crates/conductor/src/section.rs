@@ -307,7 +307,7 @@ impl Section {
         }
     }
     // The reference follows only passages that carry bass, so a long break never becomes normal.
-    fn dynamics(&mut self, t: f64, dt: f64) {
+    fn dynamics(&mut self, dt: f64) {
         use dim::*;
         let bassy = smooth((self.low_slow - self.avg3 - self.rel_hi + 9.) / 4.);
         let deep = self.top.is_some_and(|top| top - self.env >= STILL);
@@ -662,7 +662,7 @@ impl Section {
         self.low_slow = ema(self.low_slow, self.low, dt, 0.5);
         self.h_fast = ema(self.h_fast, high, dt, 1.);
         self.h_slow = ema(self.h_slow, high, dt, 7.);
-        self.dynamics(t, dt);
+        self.dynamics(dt);
         self.bass_event(dt);
         let v = [low - loud, mid - loud, high - loud];
         let (short, long) = self.tones.get_or_insert((v, v));
