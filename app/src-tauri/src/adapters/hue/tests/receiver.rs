@@ -27,10 +27,11 @@ fn receiver_budgets_and_area_mean() {
     let heard = rehearse::read_heard(
         &include_bytes!("../../../../../../design/v2/contract/heard.csv")[..],
         &include_bytes!("../../../../../../design/v2/contract/grids.csv")[..],
+        &include_bytes!("../../../../../../design/v2/contract/hits.csv")[..],
     )
     .unwrap();
     for (low, strobe, limit) in [(false, false, 3), (true, false, 1), (false, true, 4)] {
-        for jitter in [0, 5] {
+        for (jitter, switch) in [(0, false), (5, false), (0, true), (5, true)] {
             let mut c = Conductor::new(&places, 7, None);
             c.set_low_stimulation(low);
             let mut guard = Guard::new(4);
@@ -41,6 +42,13 @@ fn receiver_budgets_and_area_mean() {
             let mut active = 0;
             for mut h in heard.iter().copied() {
                 let t = h.at_ms;
+                if switch && t % 10000 == 0 {
+                    c.hand(conductor::Hand::Cue(if t % 20000 == 0 {
+                        conductor::Cue::Beat
+                    } else {
+                        conductor::Cue::Sound
+                    }));
+                }
                 if low {
                     h.grid = None;
                 }
@@ -85,7 +93,7 @@ fn receiver_budgets_and_area_mean() {
             let edges = means[3].each_ref().map(|w| w.peak_edges);
             let area = means.map(|row| row.map(|w| w.peak));
             println!(
-                "limit={limit} jitter={jitter} frames={} active={active} lamp={peak} mean={area:?} edges_05={edges:?}",
+                "switch={switch} limit={limit} jitter={jitter} frames={} active={active} lamp={peak} mean={area:?} edges_05={edges:?}",
                 heard.len()
             );
             assert_eq!(active > 0, strobe);

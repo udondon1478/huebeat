@@ -1,4 +1,4 @@
-//! Replay a listen CSV pair through the production conductor and guard.
+//! Replay a listen CSVs through the production conductor and guard.
 use conductor::Conductor;
 use core_types::{LampKind, LampPlace};
 use guard::Policy;
@@ -12,12 +12,15 @@ use std::{
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let [heard, grids, prefix, opts @ ..] = args.as_slice() else {
-        return Err("heard.csv grids.csv output_prefix [calm] [event@ms]".into());
+    let [heard, grids, hits, prefix, opts @ ..] = args.as_slice() else {
+        return Err(
+            "heard.csv grids.csv hits.csv output_prefix [beat|sound] [calm] [event@ms]".into(),
+        );
     };
     let input = read_heard(
         BufReader::new(File::open(heard)?),
         BufReader::new(File::open(grids)?),
+        BufReader::new(File::open(hits)?),
     )?;
     let policy = Policy {
         cap: 1.,
@@ -51,6 +54,9 @@ fn main() -> Result<()> {
             })
             .collect();
         let mut c = Conductor::new(&lamps, 7, None);
+        if opts.iter().any(|x| x == "sound") {
+            c.hand(conductor::Hand::Cue(conductor::Cue::Sound));
+        }
         c.set_low_stimulation(policy.low_stimulation);
         let mut run = Run::new(lamps.len(), 20);
         replay(

@@ -10,6 +10,7 @@ const grids = rows('grids.csv'), ops = rows('ops.csv')
 const c = new Conductor([{x:0, strip:true}, {x:-.8}, {x:.2}, {x:.8}], 7)
 const d = new Desk(.5), g = new Guard(4)
 d.strobe_allowed = true
+const changes=rows('hits.csv'), hits=Array.from({length:3},()=>({at_ms:-1e9,strength:0}))
 let grid = null
 for (const [at, low, mid, high, loud, signal] of rows('heard.csv')) {
   const t = +at
@@ -17,9 +18,12 @@ for (const [at, low, mid, high, loud, signal] of rows('heard.csv')) {
     const [,period,anchor,down,conf] = grids.shift()
     grid = period ? {period_ms:+period, anchor_ms:+anchor, downbeat:down ? +down : null, confidence:+conf} : null
   }
+  while(changes.length && +changes[0][0]<=t){const [,band,time,value]=changes.shift(); hits[+band]={at_ms:+time,strength:+value}}
   while (ops.length && +ops[0][0] <= t) {
     const [,op,v] = ops.shift()
     switch (op) {
+      case 'cue': c.setCue(v); break
+      case 'low': c.setLow(!!+v); d.low_stimulation=!!+v; break
       case 'next': c.next(); break
       case 'keep': c.keep = !!+v; break
       case 'look': c.manual(v); break
@@ -30,8 +34,8 @@ for (const [at, low, mid, high, loud, signal] of rows('heard.csv')) {
       default: throw Error(op)
     }
   }
-  const w = c.step({at_ms:t, low:+low, mid:+mid, high:+high, loud:+loud, signal:!!+signal, grid}, t)
+  const w = c.step({at_ms:t, low:+low, mid:+mid, high:+high, loud:+loud, signal:!!+signal, grid,hits}, t+50)
   const q = g.shape(t,w,d.policy())
   g.sent(t)
-  console.log([t,d.cap,d.master,+d.blackout,+d.strobe_held,+q.held,+q.strobe,...w.flat(),...q.out.flat()].join(','))
+  console.log([t,d.cap,d.master,+d.blackout,+d.strobe_held,+q.held,+q.strobe,...w.flat(),...q.out.flat(),+d.low_stimulation].join(','))
 }

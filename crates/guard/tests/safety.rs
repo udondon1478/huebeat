@@ -1,7 +1,7 @@
 use core_types::{FrameGovernor, FrameMode, LightChannel, LightFrame, SafetyPolicy};
 mod reference;
-use reference::OutputGovernor;
 use guard::{Desk, Guard, Light, Policy};
+use reference::OutputGovernor;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -434,7 +434,8 @@ fn ten_minutes_every_frame() {
     let mut n = 0;
     let mut expected = include_str!("../../../design/v2/contract/expected-guard.csv")
         .lines()
-        .skip(1);
+        .skip(1)
+        .peekable();
     for line in std::str::from_utf8(&result.stdout).unwrap().lines() {
         let x: Vec<f64> = line.split(',').map(|s| s.parse().unwrap()).collect();
         let t = n * 20;
@@ -445,7 +446,7 @@ fn ten_minutes_every_frame() {
             blackout: x[3] == 1.,
             strobe_allowed: true,
             strobe_held: x[4] == 1.,
-            low_stimulation: false,
+            low_stimulation: x[31] == 1.,
         };
         let q = g.shape(
             t,
@@ -460,7 +461,10 @@ fn ten_minutes_every_frame() {
         for (&v, &w) in q.out().iter().flatten().zip(&x[19..]) {
             assert!((v - w).abs() < 1e-12, "{t} {v} vs {w}")
         }
-        if t % 100 == 0 {
+        if expected
+            .peek()
+            .is_some_and(|row| row.starts_with(&format!("{t},")))
+        {
             let y: Vec<f64> = expected
                 .next()
                 .unwrap()

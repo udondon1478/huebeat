@@ -1,4 +1,4 @@
-use conductor::{Conductor, Hand, LookId, PaletteId, LOOKS};
+use conductor::{Conductor, Cue, Hand, PaletteId, LOOKS};
 use core_types::{LampKind, LampPlace};
 use guard::{Desk, Guard};
 fn new() -> Conductor {
@@ -79,6 +79,7 @@ fn compare(all: Option<&str>) {
     let input = rehearse::read_heard(
         &include_bytes!("../../../design/v2/contract/heard.csv")[..],
         &include_bytes!("../../../design/v2/contract/grids.csv")[..],
+        &include_bytes!("../../../design/v2/contract/hits.csv")[..],
     )
     .unwrap();
     let mut ops = include_str!("../../../design/v2/contract/ops.csv")
@@ -87,10 +88,12 @@ fn compare(all: Option<&str>) {
         .peekable();
     let mut before = include_str!("../../../design/v2/contract/expected-conductor.csv")
         .lines()
-        .skip(1);
+        .skip(1)
+        .peekable();
     let mut after = include_str!("../../../design/v2/contract/expected-guard.csv")
         .lines()
-        .skip(1);
+        .skip(1)
+        .peekable();
     let mut c = new();
     let mut g = Guard::new(4);
     let mut d = Desk::default();
@@ -104,7 +107,21 @@ fn compare(all: Option<&str>) {
             match a[1] {
                 "next" => c.hand(Hand::Next),
                 "keep" => c.hand(Hand::Keep(a[2] == "1")),
-                "look" if a[2] == "call" => c.hand(Hand::Look(LookId::Call)),
+                "look" => c.hand(Hand::Look(
+                    *LOOKS
+                        .iter()
+                        .find(|id| format!("{id:?}").to_lowercase() == a[2])
+                        .unwrap(),
+                )),
+                "cue" => c.hand(Hand::Cue(match a[2] {
+                    "sound" => Cue::Sound,
+                    "beat" => Cue::Beat,
+                    _ => panic!("{op}"),
+                })),
+                "low" => {
+                    d.policy.low_stimulation = a[2] == "1";
+                    c.set_low_stimulation(d.policy.low_stimulation);
+                }
                 "bias" => c.hand(Hand::Strength(a[2].parse().unwrap())),
                 "master" => d.policy.master = a[2].parse().unwrap(),
                 "blackout" => {
@@ -114,8 +131,11 @@ fn compare(all: Option<&str>) {
                 _ => panic!("{op}"),
             }
         }
-        let out = c.step(&h, t);
-        if t % 100 == 0 {
+        let out = c.step(&h, t + 50);
+        if before
+            .peek()
+            .is_some_and(|r| r.starts_with(&format!("{t},")))
+        {
             let row = before.next().unwrap();
             let a: Vec<_> = row.split(',').collect();
             let v = c.view();
@@ -123,15 +143,27 @@ fn compare(all: Option<&str>) {
                 format!("{t},{:?},{:?},{:?}", v.kind, v.look, v.palette).to_lowercase(),
                 a[..4].join(",")
             );
+            assert!(
+                (v.k - a[4].parse::<f64>().unwrap()).abs() < 0.00001,
+                "{t} {} vs {}",
+                v.k,
+                a[4]
+            );
+            assert_eq!(
+                format!("{:?},{:?}", v.src, v.why).to_lowercase(),
+                a[5..7].join(","),
+                "{t}"
+            );
+            assert!((v.air - a[7].parse::<f64>().unwrap()).abs() < 0.00001);
             check(
-                [v.k, v.w].into_iter().chain(out.iter().flatten().copied()),
-                &a[4..],
+                [v.air].into_iter().chain(out.iter().flatten().copied()),
+                &a[7..],
                 t,
             );
         }
         let frame = frames.as_mut().map(|lines| {
             let row: Vec<_> = lines.next().unwrap().split(',').collect();
-            assert_eq!(row.len(), 31);
+            assert_eq!(row.len(), 32);
             assert_eq!(row[0].parse::<u64>().unwrap(), t);
             for (v, x) in out.iter().flatten().zip(&row[7..19]) {
                 let delta = (v - x.parse::<f64>().unwrap()).abs();
@@ -151,7 +183,10 @@ fn compare(all: Option<&str>) {
                 max[1] = max[1].max(delta);
             }
         }
-        if t % 100 == 0 {
+        if after
+            .peek()
+            .is_some_and(|r| r.starts_with(&format!("{t},")))
+        {
             let a: Vec<_> = after.next().unwrap().split(',').collect();
             assert_eq!(
                 format!("{t},{},{}", ticket.held as u8, ticket.strobe as u8),

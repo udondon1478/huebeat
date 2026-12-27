@@ -3,7 +3,8 @@
 リポジトリのルートで次を実行します。
 
 ```sh
-cargo run -p rehearse --release -- design/v2/contract/expected-conductor.csv preview
+cargo run -j 6 --release -p listen --example extract -- model input.wav analysis
+cargo run -j 6 --release -p rehearse --example conduct -- analysis/heard.csv analysis/grids.csv analysis/hits.csv preview beat
 ```
 
 出力は `preview.png` と `preview.tsv` です。表は標準出力にも出ます。入力名を `-` にすると標準入力から読みます。1行は最長3分、横1画素が100msです。上の細い帯が曲の状態、下が入力順の各灯で、色は線形RGBをsRGBに変換したものです。
@@ -21,7 +22,7 @@ cargo run -p rehearse --release -- design/v2/contract/expected-conductor.csv pre
 
 ## Rust から接続する場合
 
-`read_heard` は契約の heard.csv と grids.csv を読み、最新の格子を各行に対応づけます。`replay` にその列または listen が返す Heard の列、先出し時間、Policy、演出を計算するクロージャ、Run を渡します。クロージャは Heard と出力予定時刻を受け、step の灯と view の状態を Frame に入れて返します。おだやか出力では格子を渡しません。拍を使わない演出の選択は演出側の担当です。操作列や可変の Policy がある場合は各コマで `Run::push` を呼びます。
+`read_heard` は契約の heard.csv、grids.csv、hits.csv を読み、最新の立ち上がりと格子を各行に対応づけます。`replay` にその列または listen が返す Heard の列、先出し時間、Policy、演出を計算するクロージャ、Run を渡します。クロージャは Heard と出力予定時刻を受け、step の灯と view の状態を Frame に入れて返します。おだやか出力では格子を渡しません。拍を使わない演出の選択は演出側の担当です。操作列や可変の Policy がある場合は各コマで `Run::push` を呼びます。
 
 ## 照合
 
@@ -38,8 +39,9 @@ cargo test -p guard -p rehearse -- --include-ignored
 `listen::wav_csv` の2ファイルをそのまま使えます。次の例では操作なし、種7、先出し0ms、明るさと上限100%、20msごとに即送信成功として処理します。出力先の親フォルダーを先に用意してください。
 
 ```sh
-cargo run -j 6 --release -p rehearse --example conduct -- heard.csv grids.csv preview
-cargo run -j 6 --release -p rehearse --example conduct -- heard.csv grids.csv calm-preview calm
+cargo run -j 6 --release -p rehearse --example conduct -- heard.csv grids.csv hits.csv preview beat
+cargo run -j 6 --release -p rehearse --example conduct -- heard.csv grids.csv hits.csv sound-preview sound
+cargo run -j 6 --release -p rehearse --example conduct -- heard.csv grids.csv hits.csv calm-preview calm
 ```
 
 4灯の帯が `preview.png`、数表が `preview-{1,2,4,8,b3}.tsv` です。b3 は電球だけ3灯です。最後に `minus6@1200020` などを足すと、その時刻の入力から復帰を測ります。音量変更自体は入力側で用意します。正解がない列の拍の誤り率は NA です。

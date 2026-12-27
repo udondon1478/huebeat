@@ -1,9 +1,13 @@
 use crate::Result;
-use core_types::{BeatGrid, Heard};
+use core_types::{BeatGrid, Heard, Hit};
 use std::io::BufRead;
 
-/// Read the two unquoted contract CSVs. A row with an empty period clears the grid.
-pub fn read_heard(input: impl BufRead, grids: impl BufRead) -> Result<Vec<Heard>> {
+/// Read the unquoted contract CSVs. A row with an empty period clears the grid.
+pub fn read_heard(
+    input: impl BufRead,
+    grids: impl BufRead,
+    hits: impl BufRead,
+) -> Result<Vec<Heard>> {
     let mut updates = grids.lines();
     if updates.next().transpose()?.as_deref()
         != Some("at_ms,period_ms,anchor_ms,downbeat,confidence")
@@ -41,6 +45,35 @@ pub fn read_heard(input: impl BufRead, grids: impl BufRead) -> Result<Vec<Heard>
     if lines.next().transpose()?.as_deref() != Some("at_ms,low,mid,high,loud,signal") {
         return Err("bad heard header".into());
     }
+    let mut events = hits.lines();
+    if events.next().transpose()?.as_deref() != Some("at_ms,band,hit_ms,strength") {
+        return Err("bad hits header".into());
+    }
+    let mut changes = Vec::new();
+    for row in events {
+        let line = row?;
+        let fields: Vec<_> = line.split(',').collect();
+        let [at, band, time, strength] = fields.as_slice() else {
+            return Err("bad hit".into());
+        };
+        let band = band.parse::<usize>()?;
+        if band >= 3 {
+            return Err("bad band".into());
+        }
+        changes.push((
+            at.parse::<u64>()?,
+            band,
+            Hit {
+                at_ms: time.parse()?,
+                strength: strength.parse()?,
+            },
+        ));
+    }
+    if !changes.windows(2).all(|w| w[0].0 <= w[1].0) {
+        return Err("hit time reversed".into());
+    }
+    let mut changes = changes.into_iter().peekable();
+    let mut latest = [None; 3];
     let mut grid = None;
     let mut frames = Vec::new();
     for line in lines {
@@ -53,8 +86,11 @@ pub fn read_heard(input: impl BufRead, grids: impl BufRead) -> Result<Vec<Heard>
         while let Some((_, update)) = updates.next_if(|&(t, _)| t <= at_ms) {
             grid = update
         }
+        while let Some((_, band, hit)) = changes.next_if(|x| x.0 <= at_ms) {
+            latest[band] = Some(hit);
+        }
         frames.push(Heard {
-            hits: [None; 3],
+            hits: latest,
             at_ms,
             low: low.parse()?,
             mid: mid.parse()?,
@@ -75,6 +111,7 @@ fn load_contract() {
     let frames = read_heard(
         &include_bytes!("../../../design/v2/contract/heard.csv")[..],
         &include_bytes!("../../../design/v2/contract/grids.csv")[..],
+        &include_bytes!("../../../design/v2/contract/hits.csv")[..],
     )
     .unwrap();
     assert_eq!(frames.len(), 30000);

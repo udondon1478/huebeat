@@ -58,7 +58,9 @@ fn wav_contract() {
     }
     w.finalize().unwrap();
     let (mut h, mut g) = (vec![], vec![]);
-    wav_csv(&path, Empty, &mut h, &mut g).unwrap();
+    let mut hits = vec![];
+    wav_csv(&path, Empty, &mut h, &mut g, &mut hits).unwrap();
+    assert_eq!(hits, b"at_ms,band,hit_ms,strength\n");
     std::fs::remove_file(path).unwrap();
     let h = String::from_utf8(h).unwrap();
     assert_eq!(h.lines().count(), 51);

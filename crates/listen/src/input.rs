@@ -105,10 +105,19 @@ pub fn wav_csv(
     source: impl BeatSource,
     mut heard: impl Write,
     mut grids: impl Write,
+    mut hits: impl Write,
 ) -> Result<(), Error> {
     writeln!(heard, "at_ms,low,mid,high,loud,signal")?;
     writeln!(grids, "at_ms,period_ms,anchor_ms,downbeat,confidence")?;
+    writeln!(hits, "at_ms,band,hit_ms,strength")?;
+    let mut last = [None; 3];
     wav(path, source, |h| {
+        for (i, hit) in h.hits.iter().enumerate() {
+            if let Some(hit) = hit.filter(|hit| Some(*hit) != last[i]) {
+                writeln!(hits, "{},{},{},{}", h.at_ms, i, hit.at_ms, hit.strength)?;
+            }
+        }
+        last = h.hits;
         writeln!(
             heard,
             "{},{},{},{},{},{}",
@@ -133,5 +142,6 @@ pub fn wav_csv(
     })?;
     heard.flush()?;
     grids.flush()?;
+    hits.flush()?;
     Ok(())
 }
