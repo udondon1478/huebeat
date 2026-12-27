@@ -154,12 +154,16 @@ fn compare(all: Option<&str>) {
                 a[5..7].join(","),
                 "{t}"
             );
-            assert!((v.air - a[7].parse::<f64>().unwrap()).abs() < 0.00001);
-            check(
-                [v.air].into_iter().chain(out.iter().flatten().copied()),
-                &a[7..],
-                t,
+            assert_eq!(v.every, a[20].parse::<f64>().unwrap(), "{t}");
+            assert_eq!(v.span, a[21].parse::<f64>().unwrap(), "{t}");
+            assert!(
+                (v.run - a[22].parse::<f64>().unwrap()).abs() < 0.00001,
+                "{t} {} {}",
+                v.run,
+                a[22]
             );
+            assert!((v.air - a[7].parse::<f64>().unwrap()).abs() < 0.00001);
+            check(out.iter().flatten().copied(), &a[8..20], t);
         }
         let frame = frames.as_mut().map(|lines| {
             let row: Vec<_> = lines.next().unwrap().split(',').collect();

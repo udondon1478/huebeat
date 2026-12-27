@@ -213,7 +213,12 @@ fn ahead_contract() {
     let mut expected = rows(include_str!(
         "../../../design/v2/contract/expected-ahead.csv"
     ));
-    for (name, from) in [("beat", 80000), ("gap", 520200), ("hold", 188000)] {
+    for (name, from) in [
+        ("beat", 80000),
+        ("calm", 110000),
+        ("gap", 520200),
+        ("hold", 188000),
+    ] {
         let mut c = room(1, &[0., -0.8, 0.2, 0.8]);
         for h in &input[..=from / 20] {
             c.step(h, h.at_ms + 50);
@@ -244,7 +249,9 @@ fn ahead_contract() {
                     p[2]
                 );
                 assert_eq!(p[3], format!("{:?}", c.clock.src).to_lowercase());
-                rgb(out, p[4..].iter().copied(), h.at_ms);
+                rgb(out, p[4..16].iter().copied(), h.at_ms);
+                assert_eq!(c.clock.every, p[16].parse::<f64>().unwrap());
+                assert!((c.clock.run - p[17].parse::<f64>().unwrap()).abs() < 0.00001);
             }
         }
     }
@@ -263,4 +270,33 @@ fn short_pause_preserves_build() {
         }
     }
     assert_eq!(c.view().kind, Peak);
+}
+
+#[test]
+fn every_contract() {
+    let mut c = single(None);
+    for row in include_str!("../../../design/v2/contract/expected-every.csv")
+        .lines()
+        .skip(1)
+    {
+        let a: Vec<_> = row.split(',').collect();
+        let kind = [Idle, Quiet, Break, Build, Groove, Drive, Peak]
+            .into_iter()
+            .find(|k| format!("{k:?}").eq_ignore_ascii_case(a[1]))
+            .unwrap();
+        c.sec.kind = kind;
+        c.sec.heat = a[2].parse().unwrap();
+        c.sec.tension = a[3].parse().unwrap();
+        c.look = LOOKS
+            .into_iter()
+            .find(|id| format!("{id:?}").eq_ignore_ascii_case(a[4]))
+            .unwrap();
+        c.bias = a[5].parse().unwrap();
+        if a[6] == "1" && c.fixed.is_none() {
+            c.audition(c.look, 0.56, PaletteId::Embers);
+        }
+        c.clock.every = c.every(kind, 0.1);
+        assert_eq!(c.clock.every, a[7].parse::<f64>().unwrap(), "{row}");
+        c.t += 0.1;
+    }
 }

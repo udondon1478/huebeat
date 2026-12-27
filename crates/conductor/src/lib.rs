@@ -98,11 +98,16 @@ fn wave(x: f64) -> f64 {
     0.5 - 0.5 * (TAU * x).cos()
 }
 fn hit(k: f64, d: f64) -> f64 {
-    let p = k - k.floor();
-    if p < 0.12 {
-        (p / 0.12 * PI / 2.).sin()
+    pulse(k - k.floor(), 0.12, d)
+}
+fn tail(run: f64, span: f64, d: f64) -> f64 {
+    pulse((run / span).min(0.985), 0.12 / span, d)
+}
+fn pulse(p: f64, attack: f64, d: f64) -> f64 {
+    if p < attack {
+        (p / attack * PI / 2.).sin()
     } else {
-        (-(p - 0.12) * d).exp() * ((1. - p) * 8.).min(1.)
+        (-(p - attack) * d).exp() * ((1. - p) * 8.).min(1.)
     }
 }
 fn noise(x: f64, y: f64) -> f64 {
@@ -136,6 +141,9 @@ struct Lamp {
 }
 #[derive(Clone)]
 struct Pose {
+    n: f64,
+    np: f64,
+    span: f64,
     low: bool,
     t: f64,
     k: f64,
@@ -155,7 +163,14 @@ struct Pose {
     cols: [[f64; 3]; 3],
 }
 impl Lamp {
-    fn values(&self, id: LookId, s: &Pose, k: f64, live: impl Fn(f64) -> f64) -> [f64; 3] {
+    fn values(
+        &self,
+        id: LookId,
+        s: &Pose,
+        k: f64,
+        number: f64,
+        live: impl Fn(f64) -> f64,
+    ) -> [f64; 3] {
         let turn = |a: &[f64]| a[k.rem_euclid(a.len() as f64) as usize];
         let lead = |base: f64, depth: f64, decay: f64, key: f64, accent: f64| {
             [
@@ -184,7 +199,18 @@ impl Lamp {
             Rest => {
                 use rest::*;
                 if self.lead {
-                    return lead(LEAD, LEAD_DEPTH * turn(&BEAT), DECAY, LEAD_KEY, 0.);
+                    let fade = if s.span > 1. {
+                        FADE * (1. - live(0.9))
+                    } else {
+                        0.
+                    };
+                    return lead(
+                        LEAD,
+                        LEAD_DEPTH * BEAT[number.rem_euclid(BEAT.len() as f64) as usize],
+                        DECAY,
+                        LEAD_KEY + fade,
+                        0.,
+                    );
                 }
                 let d = (s.t / PERIOD % self.n - self.i).abs();
                 let a = smooth(WIDTH - d.min(self.n - d));
@@ -218,7 +244,7 @@ impl Lamp {
                     self.n
                 };
                 let m = if n > 0. { n.min(3.) } else { 3. };
-                let at = k.rem_euclid(m + 1.);
+                let at = number.rem_euclid(m + 1.);
                 if self.lead {
                     lead(
                         LEAD,
@@ -325,6 +351,9 @@ pub struct ConductorView {
     pub why: Why,
     pub cue: Cue,
     pub cued: bool,
+    pub every: f64,
+    pub span: f64,
+    pub run: f64,
     pub fresh_hits: [bool; 3],
     pub open: bool,
     pub ever: bool,
@@ -353,6 +382,13 @@ pub struct Conductor {
     back: [f64; 4],
     heard_mid: bool,
     now: Option<Pose>,
+    aim: Aim,
+    snare: f64,
+    soft: bool,
+    tight: bool,
+    widen: f64,
+    built: f64,
+    build_start: Option<f64>,
     last: Option<u64>,
     last_bar: Option<f64>,
     seed: u64,
@@ -391,7 +427,59 @@ pub struct Conductor {
     val: Light,
     snap: Option<Light>,
 }
+#[derive(Clone, Default)]
+struct Aim {
+    level: f64,
+    rest: f64,
+    fine: f64,
+    tension: f64,
+}
 impl Conductor {
+    fn spacing(&mut self, kind: Kind) -> f64 {
+        if self.fixed.is_some() {
+            return solo(self.look);
+        }
+        self.soft = self.sec.heat < if self.soft { soft::HIGH } else { soft::LOW };
+        let mut n = spacing(kind);
+        if kind == Build {
+            let start = *self.build_start.get_or_insert(self.t);
+            if self.sec.tension > ramp::TENSION
+                && (self.t - start) * 1000. > ramp::BARS * BAR * self.clock.period * self.clock.half
+            {
+                self.tight = true;
+            }
+            return if self.tight { 1. } else { n };
+        }
+        self.tight = false;
+        self.build_start = None;
+        if kind == Groove && self.soft {
+            return 4.;
+        }
+        if matches!(kind, Groove | Drive) {
+            n = slow(self.look).unwrap_or(n);
+            if self.bias < 1. {
+                n = (2. * n).min(4.);
+            } else if self.bias > 1. {
+                n = (n / 2.).max(1.);
+            }
+        }
+        n
+    }
+    fn every(&mut self, kind: Kind, dt: f64) -> f64 {
+        let n = self.spacing(kind);
+        if kind == Build {
+            self.built = self.t;
+        }
+        let current = self.clock.every;
+        self.widen = if n > current { self.widen + dt } else { 0. };
+        let quiet = matches!(kind, Break | Quiet) && self.t - self.built > WAIT;
+        if n > current && self.fixed.is_none() && self.widen < WAIT && !quiet {
+            current
+        } else {
+            n
+        }
+    }
+
     pub fn new(places: &[LampPlace], seed: u64, noise_floor_db: Option<f32>) -> Self {
         let mut order: Vec<_> = (0..places.len()).collect();
         order.sort_by(|&a, &b| places[a].x.total_cmp(&places[b].x));
@@ -435,6 +523,13 @@ impl Conductor {
             back: [0.; 4],
             heard_mid: false,
             now: None,
+            aim: Aim::default(),
+            snare: 0.,
+            soft: false,
+            tight: false,
+            widen: 0.,
+            built: -99.,
+            build_start: None,
             last: None,
             last_bar: None,
             seed: (seed % 2147483647).max(1),
@@ -639,6 +734,9 @@ impl Conductor {
             why: self.clock.why,
             cue: self.cue,
             cued: self.clock.cued,
+            every: self.clock.every,
+            span: self.clock.span,
+            run: self.clock.run,
             fresh_hits: self.clock.fresh_hits,
             open: self.gate.open,
             ever: self.gate.ever,
@@ -719,11 +817,15 @@ impl Conductor {
         if self.gate.woke {
             self.level = self.level.max(0.45);
         }
+        let kind = self.sec.kind;
+        let every = self.every(kind, dt);
         let quiet = |after| !fixed && (!self.gate.open || self.gate.calm > after);
         self.clock.step(
             f,
             output_at_ms as f64,
             clock::Options {
+                every,
+                swift: ev.drop > 0.45 || ev.back,
                 cue: self.cue,
                 ahead: self.ahead,
                 still: self.low_stimulation || (!fixed && !self.gate.ever),
@@ -732,7 +834,6 @@ impl Conductor {
                 gone: quiet(0.5),
             },
         );
-        let kind = self.sec.kind;
         self.rest = if self.fixed.is_some() {
             0.
         } else {
@@ -774,7 +875,7 @@ impl Conductor {
         if c.fresh_hits[1] && mid.is_some_and(|h| (h.at_ms - c.last_cue).abs() < 120.) {
             self.heard_mid = true;
         }
-        if c.cued {
+        if c.tick {
             if !self.ahead {
                 self.back[self.slot] +=
                     0.4 * ((self.heard_mid as u8 as f64) - self.back[self.slot]);
@@ -791,7 +892,12 @@ impl Conductor {
         } else {
             0.
         };
-        self.anim += dt * (1. - 0.6 * self.rest);
+        let pace = if (c.span > 1. || free) && !self.low_stimulation {
+            0.2
+        } else {
+            0.6
+        };
+        self.anim += dt * (1. - pace * self.rest);
         let bar = self.clock.bar();
         let boundary = bar.is_none() || bar.zip(self.last_bar).is_some_and(|(b, l)| b < l - 2.);
         self.last_bar = bar;
@@ -895,9 +1001,32 @@ impl Conductor {
     }
     fn render(&mut self, dt: f64, snap: f64) {
         let open = 1. - smooth((self.t - self.drop_at - 0.7) / 0.8);
-        let k = self.clock.k + self.clock.off;
-        if self.clock.cued || self.still > 0.02 || open > 0. || self.gate.woke || self.now.is_none()
-        {
+        let c = &self.clock;
+        let span = c.span;
+        let far = span > 1.;
+        let base = if far { c.k - c.run + 0.25 } else { c.k };
+        let k = c.k + c.off;
+        let kn = base + c.off;
+        let kp = base + self.prev_off;
+        let flow = self.still > 0.02 || open > 0. || self.gate.woke || self.now.is_none();
+        if c.cued || flow {
+            self.aim = Aim {
+                level: self.level,
+                rest: self.rest,
+                fine: self.fine,
+                tension: self.sec.tension,
+            };
+        }
+        if c.cued {
+            self.snare = snap;
+        }
+        if c.cued || flow || far {
+            let previous = self.now.as_ref().filter(|_| far);
+            let glide = |value: fn(&Pose) -> f64, goal: f64| {
+                previous
+                    .filter(|_| !flow)
+                    .map_or(goal, |p| ema(value(p), goal, dt, GLIDE * span))
+            };
             let pt = smooth(self.pal_t);
             let cols = std::array::from_fn(|i| {
                 let a = LINEAR_PALETTES[self.from as usize][i];
@@ -907,16 +1036,19 @@ impl Conductor {
             self.now = Some(Pose {
                 low: self.low_stimulation,
                 t: self.anim,
-                k: (k + 1e-6).floor(),
-                kp: (self.clock.k + self.prev_off + 1e-6).floor(),
+                span,
+                n: ((kn + 1e-6) / span).floor(),
+                np: ((kp + 1e-6) / span).floor(),
+                k: (kn + 1e-6).floor(),
+                kp: (kp + 1e-6).floor(),
                 still: self.still,
-                tension: self.sec.tension,
+                tension: glide(|p| p.tension, self.aim.tension),
                 pick: self.pick,
                 accent: self.accent,
-                level: self.level,
-                rest: self.rest,
-                fine: self.fine,
-                snap,
+                level: glide(|p| p.level, self.aim.level),
+                rest: glide(|p| p.rest, self.aim.rest),
+                fine: glide(|p| p.fine, self.aim.fine),
+                snap: previous.map_or(snap, |p| ema(p.snap, self.snare, dt, GLIDE * span)),
                 x: smooth(self.x),
                 look: self.look,
                 prev: self.prev,
@@ -925,7 +1057,7 @@ impl Conductor {
             });
         }
         let n = self.now.as_ref().unwrap();
-        let live = |d| self.clock.amp * hit(k, d);
+        let live = |d| c.amp * if far { tail(c.run, span, d) } else { hit(k, d) };
         let spark = if self.sec.kind == Peak && !self.low_stimulation {
             SPARK * live(7.) * (1. - self.still)
         } else {
@@ -933,8 +1065,8 @@ impl Conductor {
         };
         let white = tint((60., 0.12));
         for (i, l) in self.lamps.iter().enumerate() {
-            let one = |id: LookId, beat| {
-                let mut b = l.values(id, n, beat, live);
+            let one = |id: LookId, beat, number| {
+                let mut b = l.values(id, n, beat, number, live);
                 if self.fixed.is_none() {
                     if !l.lead {
                         b[1] = (b[1] + FINE * n.fine * if l.i % 2. != 0. { 1. } else { -1. })
@@ -948,18 +1080,25 @@ impl Conductor {
                     }
                     let (base, depth) = if l.lead { (0.42, 0.4) } else { (0.5, 0.55) };
                     b[0] = mix(
-                        mix(b[0] * id.even(), base, depth * n.rest),
+                        mix(
+                            b[0] * id.even(),
+                            base,
+                            depth * n.rest * if far { CALM[usize::from(!l.lead)] } else { 1. },
+                        ),
                         0.9,
                         if id == self.look { open } else { 0. },
                     );
                 }
                 b
             };
-            let b = one(n.look, n.k);
+            let b = one(n.look, n.k, n.n);
             self.val[i] = if n.x >= 1. {
                 b
             } else {
-                let a = n.held.as_ref().map_or_else(|| one(n.prev, n.kp), |v| v[i]);
+                let a = n
+                    .held
+                    .as_ref()
+                    .map_or_else(|| one(n.prev, n.kp, n.np), |v| v[i]);
                 std::array::from_fn(|j| mix(a[j], b[j], n.x))
             };
             let [strength, color, accent] = self.val[i];

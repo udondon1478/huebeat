@@ -1,4 +1,4 @@
-import { LOOKS, hit, clamp, mix } from './looks'
+import { LOOKS, SOLO, tail, hit, clamp, mix } from './looks'
 export { LOOKS }
 import { css, type Place } from './draw'
 // Static button legends from the design. Never used as performance data.
@@ -73,14 +73,18 @@ export function drawPads(nodes: NodeListOf<HTMLCanvasElement>, places: Place[], 
       o = C.map((_, i) => i).sort(
         (a, b) => (C[b].strip ? 1 : 0) - (C[a].strip ? 1 : 0) || C[a].x - C[b].x,
       ),
+      span = SOLO[ids[n]],
       cs = pal.c.map(tint)
     o.forEach((i, r) => {
       for (let x = 0; x < w; x += 4) {
         const kk = (x / w) * 8,
+          m = Math.floor(kk / span),
           st = {
             t: (x / w) * 16,
-            k: Math.floor(kk),
-            hit: (d: number) => hit(kk, d),
+            n: m,
+            k: m * span,
+            span,
+            hit: (d: number) => span > 1 ? tail(kk - m * span, span, d) : hit(kk, d),
             still: 0,
             low: false,
             tension: 0.5,

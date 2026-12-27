@@ -1,15 +1,31 @@
-use super::{cue::*, mix};
+use super::{cue::*, mix, smooth, BAR};
 use core_types::{BeatGrid, Cue, Heard};
 use std::{collections::VecDeque, f64::consts::TAU};
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct Options {
     pub cue: Cue,
+    pub every: f64,
+    pub swift: bool,
     pub still: bool,
     pub ahead: bool,
     pub quiet: bool,
     pub hush: bool,
     pub gone: bool,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            cue: Cue::Beat,
+            every: 1.,
+            swift: false,
+            still: false,
+            ahead: false,
+            quiet: false,
+            hush: false,
+            gone: false,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Source {
@@ -58,6 +74,14 @@ pub struct BeatClock {
     pub last_hit: f64,
     bad_for: f64,
     other: f64,
+    pub every: f64,
+    pub span: f64,
+    pub run: f64,
+    lit_at: f64,
+    bar_at: Option<f64>,
+    pub tick: bool,
+    swift: bool,
+    back_at: f64,
     pub cued: bool,
     pub fresh_hits: [bool; 3],
 }
@@ -87,6 +111,14 @@ impl BeatClock {
             last_hit: NEVER,
             bad_for: 0.,
             other: 0.,
+            every: 1.,
+            span: 1.,
+            run: 0.,
+            lit_at: NEVER,
+            bar_at: None,
+            tick: false,
+            swift: false,
+            back_at: NEVER,
             cued: false,
             fresh_hits: [false; 3],
         }
@@ -218,7 +250,52 @@ impl BeatClock {
         }
         self.held
     }
-    fn cue(&mut self, at: f64, amp: f64, why: Why) {
+    fn due(&mut self, at: f64, unit: f64, want: f64) -> bool {
+        let n = BAR / self.half;
+        let pos = self.bar().map(|b| (round(b) % BAR / self.half).floor());
+        let bar = match pos {
+            Some(p) => at - p * unit,
+            None if self.swift => at - round((at - self.back_at) / unit) * unit,
+            None => self.bar_at.unwrap_or(at),
+        };
+        let since = round((at - bar) / unit);
+        let head = pos.map_or(since % BAR == 0., |p| p == 0.);
+        self.bar_at = Some(if pos.is_none() && head { at } else { bar });
+        let u = round((at - self.lit_at) / unit);
+        let e = self.every;
+        let mut lit = e <= 1.
+            || u >= e + 3.
+            || (u >= e.min(3.) && pos.map_or(since % e == 0., |p| p % e.min(n) == 0.));
+        if self.swift {
+            self.every = e.min(want);
+            lit = true;
+        } else if lit && want < e {
+            self.every = want;
+        } else if head && want > e {
+            self.every = want;
+            lit = u >= 1.;
+        }
+        lit
+    }
+    fn beat_length(&self, at: f64, sound: bool, median: f64) -> f64 {
+        let mut unit = if !sound && at - self.seen < TEMPO {
+            self.period
+        } else {
+            median
+        };
+        while unit < 430. {
+            unit *= 2.;
+        }
+        while unit >= 860. {
+            unit /= 2.;
+        }
+        unit
+    }
+    fn cue(&mut self, at: f64, amp: f64, why: Why, span: f64, run: f64) {
+        self.tick = true;
+        self.lit_at = at;
+        self.span = span;
+        self.run = run;
         self.cued = true;
         self.amp = amp;
         self.why = why;
@@ -255,6 +332,11 @@ impl BeatClock {
             }
         }
         self.cued = false;
+        self.tick = false;
+        if o.swift {
+            self.back_at = at;
+        }
+        self.swift = (self.swift || o.swift) && !o.still;
         let from = self.k + self.off;
         let since = at - self.last_cue;
         let u = from.floor();
@@ -279,7 +361,8 @@ impl BeatClock {
                     || o.hush
                 {
                     k = u + 0.985;
-                } else {
+                } else if self.due(at, self.period * self.half, o.every) {
+                    self.swift = false;
                     self.cue(
                         at,
                         if o.ahead || at - self.last_any < 1500. {
@@ -292,8 +375,16 @@ impl BeatClock {
                         } else {
                             Why::Beat
                         },
+                        self.every,
+                        k - k.floor(),
                     );
+                } else {
+                    self.tick = true;
+                    self.last_cue = at;
                 }
+            }
+            if !self.cued {
+                self.run += (k - from).max(0.);
             }
             self.k = from.max(k) - self.off;
         } else {
@@ -309,10 +400,40 @@ impl BeatClock {
                 GAP
             };
             let high = high && at - self.last_hit > 1000.;
-            if !o.still && !o.quiet && since >= gap && (low || mid || (high && since >= 850.)) {
-                self.pace = mix(self.pace, since.clamp(400., 1000.), 0.3);
-                self.k = u + 1. + START - self.off;
+            let span = self.span;
+            let unit = self.beat_length(f.at_ms as f64, o.cue == Cue::Sound, med);
+            let lit = at - self.lit_at;
+            let x = lit / (self.every * unit);
+            let power = if low {
+                hit[0] / self.top[0]
+            } else if mid {
+                0.8 * hit[1] / self.top[1]
+            } else {
+                0.5
+            };
+            let pass = self.every <= 1.
+                || (self.swift && (low || mid))
+                || (x >= 0.8 && power >= 0.95 * (1. - smooth((x - 0.8) / (1.25 - 0.8))));
+            let end = round(from - self.run) + span - 1.;
+            if !o.still
+                && !o.quiet
+                && lit >= gap
+                && since >= gap.min(300.)
+                && pass
+                && (low || mid || (high && lit >= 850.))
+            {
+                if span <= 1. {
+                    self.pace = mix(self.pace, lit.clamp(400., 1000.), 0.3);
+                }
+                self.k = if span > 1. { u.max(end) } else { u } + 1. + START - self.off;
                 self.src = Source::Sound;
+                self.bar_at = Some(at);
+                self.every = if self.swift {
+                    self.every.min(o.every)
+                } else {
+                    o.every
+                };
+                self.swift = false;
                 let (amp, why) = if low {
                     (mix(0.8, 1., hit[0]), Why::Low)
                 } else if mid {
@@ -320,9 +441,9 @@ impl BeatClock {
                 } else {
                     (0.45, Why::High)
                 };
-                self.cue(at, amp, why);
+                self.cue(at, amp, why, self.every, START);
             } else {
-                if low && since < 60. && self.why == Why::Mid {
+                if low && lit < 60. && self.why == Why::Mid {
                     self.amp = mix(0.8, 1., hit[0]);
                     self.why = Why::Low;
                 }
@@ -330,10 +451,19 @@ impl BeatClock {
                 if alone {
                     self.src = Source::Free;
                 }
-                let lim = if alone { f64::INFINITY } else { u + WAIT };
+                let far = !alone && span > 1.;
+                let lim = if alone {
+                    f64::INFINITY
+                } else if far {
+                    end + WAIT
+                } else {
+                    u + WAIT
+                };
                 let mut k = from
                     + if alone {
                         dt / 2600.
+                    } else if far {
+                        dt / unit * if self.run < 0.7 * span { 1. } else { 0.5 }
                     } else {
                         dt / self.pace * if from - u < 0.7 { 1. } else { 0.5 }
                     };
@@ -341,10 +471,14 @@ impl BeatClock {
                     if o.quiet {
                         k = u + 0.985;
                     } else {
-                        self.cue(at, 0.35, Why::Free);
+                        self.cue(at, 0.35, Why::Free, 1., k - k.floor());
                     }
                 }
-                self.k = from.max(k.min(lim)) - self.off;
+                k = from.max(k.min(lim));
+                if !self.cued {
+                    self.run += k - from;
+                }
+                self.k = k - self.off;
             }
         }
         self.k
@@ -412,24 +546,43 @@ mod tests {
                     });
                 }
                 while let Some(v) = ops.next_if(due) {
-                    let stop = v[1] == "stop";
-                    o = Options {
-                        cue: if v[1] == "sound" {
-                            Cue::Sound
-                        } else {
-                            Cue::Beat
-                        },
-                        quiet: stop,
-                        hush: stop,
-                        gone: stop,
-                        still: false,
-                        ahead: false,
-                    };
+                    match v[1] {
+                        "swift" => o.swift = true,
+                        "still" => o.still = true,
+                        "beat" | "sound" => {
+                            o.cue = if v[1] == "beat" {
+                                Cue::Beat
+                            } else {
+                                Cue::Sound
+                            };
+                            o.still = false;
+                        }
+                        "stop" | "go" => {
+                            let stop = v[1] == "stop";
+                            o = Options {
+                                quiet: stop,
+                                hush: stop,
+                                gone: stop,
+                                ..Default::default()
+                            };
+                        }
+                        op => o.every = op.strip_prefix('e').unwrap().parse().unwrap(),
+                    }
                 }
                 clock.step(&f, at as f64 + 50., o);
+                o.swift = false;
                 at += 20;
             }
             assert_eq!(at, end + 20);
+            for (value, item) in [clock.every, clock.span, clock.run]
+                .into_iter()
+                .zip(&expected[6..9])
+            {
+                assert!(
+                    (value - item.parse::<f64>().unwrap()).abs() <= 0.00001,
+                    "{end} {value} vs {item}"
+                );
+            }
             assert!(
                 (clock.k - expected[1].parse::<f64>().unwrap()).abs() <= 0.00001,
                 "{end}: {} vs {}",
@@ -523,4 +676,42 @@ mod tests {
             assert_eq!(clock.held.is_none(), i == 32);
         }
     }
+}
+
+#[test]
+fn skipped_beats_tick_for_one_frame_without_restarting_the_tail() {
+    let mut clock = BeatClock::new();
+    let mut ticks = vec![];
+    let mut lights = vec![];
+    for at in (0..=4500).step_by(20) {
+        let mut f = super::audition_heard(at);
+        f.hits = [None; 3];
+        f.grid = Some(BeatGrid {
+            period_ms: 500.,
+            anchor_ms: 0.,
+            downbeat: Some(0),
+            confidence: 1.,
+        });
+        clock.step(
+            &f,
+            at as f64,
+            Options {
+                every: 4.,
+                ..Default::default()
+            },
+        );
+        if clock.tick {
+            ticks.push(at);
+        }
+        if clock.cued {
+            assert!(clock.tick);
+            lights.push(at);
+        }
+    }
+    assert_eq!(ticks.len(), 9);
+    assert!(ticks.windows(2).all(|pair| pair[1] - pair[0] >= 480));
+    assert_eq!(
+        lights,
+        vec![ticks[0], ticks[1], ticks[2], ticks[3], ticks[7]]
+    );
 }

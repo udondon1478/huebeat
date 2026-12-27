@@ -10,6 +10,8 @@ type State = {
   t: number
   low: boolean
   still: number
+  n: number
+  span: number
   k: number
   hit: (d: number) => number
   tension: number
@@ -35,13 +37,21 @@ export const wave = (x: number) => 0.5 - 0.5 * Math.cos(2 * Math.PI * x),
       ? Math.sin(((p / 0.12) * Math.PI) / 2)
       : Math.exp(-(p - 0.12) * d) * clamp((1 - p) * 8)
   }
+export const SOLO: Record<string, number> = {
+  drift: 4, rest: 4, tide: 2, pass: 2, swap: 2, heart: 1, call: 1, full: 1, rise: 2,
+}
+export function tail(run: number, span: number, d: number) {
+  const p = Math.min(run / span, 0.985)
+  const a = 0.12 / span
+  return p < a ? Math.sin(((p / a) * Math.PI) / 2) : Math.exp(-(p - a) * d) * clamp((1 - p) * 8)
+}
 const noise = (x: number, y: number) =>
   0.5 + 0.25 * (Math.sin(x * 1.7 + y * 2.3) + Math.sin(x * 0.73 - y * 3.1 + 1.9))
 export const T = {
   breath: { base: 0.42, depth: 0.42, period: 4.8, low: 13, tint: 0.4 },
   drift: {
-    lead: 0.32,
-    leadDepth: 0.55,
+    lead: 0.24,
+    leadDepth: 0.63,
     decay: 2,
     leadKey: 0.1,
     leadTint: 0.9,
@@ -59,6 +69,7 @@ export const T = {
     decay: 2.2,
     beat: [1, 0.8],
     leadKey: 0.15,
+    fade: 0.5,
     period: 9,
     width: 1.1,
     base: 0.1,
@@ -180,7 +191,7 @@ export const LOOKS: Record<string, Pattern> = {
     beat: 0,
     f: (L, s) => {
       const q = T.rest
-      if (L.lead) return lead(q.lead, q.leadDepth * turn(q.beat, s.k), q.decay, s, q.leadKey)
+      if (L.lead) return lead(q.lead, q.leadDepth * turn(q.beat, s.n), q.decay, s, q.leadKey + (s.span > 1 ? q.fade * (1 - s.hit(0.9)) : 0))
       const p = (s.t / q.period) % L.n,
         d = Math.min(Math.abs(p - L.i), L.n - Math.abs(p - L.i)),
         a = smooth(q.width - d, 0, 1)
@@ -218,7 +229,7 @@ export const LOOKS: Record<string, Pattern> = {
       const q = T.pass,
         n = L.lead ? L.N - L.n : L.n,
         m = n ? Math.min(n, 3) : 3,
-        at = ((s.k % (m + 1)) + m + 1) % (m + 1)
+        at = ((s.n % (m + 1)) + m + 1) % (m + 1)
       if (L.lead)
         return lead(q.lead, q.leadDepth * (at ? q.away : 1), q.decay, s, q.leadKey, at ? 0 : q.ball)
       const mine = at === (L.i % m) + 1

@@ -40,6 +40,7 @@ fn receiver_budgets_and_area_mean() {
             let mut means: [[WireFlash; 5]; 4] = Default::default();
             let mut seed = 77u64;
             let mut active = 0;
+            let mut spans = std::collections::BTreeSet::new();
             for mut h in heard.iter().copied() {
                 let t = h.at_ms;
                 if switch && t % 10000 == 0 {
@@ -63,6 +64,10 @@ fn receiver_budgets_and_area_mean() {
                         ..Default::default()
                     },
                 );
+                let view = c.view();
+                if view.cued {
+                    spans.insert(view.span as u8);
+                }
                 active += usize::from(q.strobe);
                 seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
                 let at = t + (seed >> 32) % (jitter + 1);
@@ -96,6 +101,9 @@ fn receiver_budgets_and_area_mean() {
                 "switch={switch} limit={limit} jitter={jitter} frames={} active={active} lamp={peak} mean={area:?} edges_05={edges:?}",
                 heard.len()
             );
+            if !low {
+                assert_eq!(spans, [1, 2, 4].into());
+            }
             assert_eq!(active > 0, strobe);
             assert!(peak > 0 && peak <= limit);
             // Also report sub-quantization changes above. Keep the existing

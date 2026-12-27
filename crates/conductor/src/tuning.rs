@@ -25,6 +25,15 @@ mod cue {
     pub(super) const START: f64 = 0.1;
     pub(super) const LOUD: f64 = 0.6;
     pub(super) const SAME: f64 = 45.0;
+    pub(super) const TEMPO: f64 = 30000.0;
+}
+mod soft {
+    pub(super) const LOW: f64 = 0.22;
+    pub(super) const HIGH: f64 = 0.38;
+}
+mod ramp {
+    pub(super) const BARS: f64 = 1.5;
+    pub(super) const TENSION: f64 = 0.6;
 }
 mod breath {
     pub(super) const BASE: f64 = 0.42;
@@ -34,8 +43,8 @@ mod breath {
     pub(super) const TINT: f64 = 0.4;
 }
 mod drift {
-    pub(super) const LEAD: f64 = 0.32;
-    pub(super) const LEAD_DEPTH: f64 = 0.55;
+    pub(super) const LEAD: f64 = 0.24;
+    pub(super) const LEAD_DEPTH: f64 = 0.63;
     pub(super) const DECAY: f64 = 2.0;
     pub(super) const LEAD_KEY: f64 = 0.1;
     pub(super) const LEAD_TINT: f64 = 0.9;
@@ -53,6 +62,7 @@ mod rest {
     pub(super) const DECAY: f64 = 2.2;
     pub(super) const BEAT: [f64; 2] = [1.0, 0.8];
     pub(super) const LEAD_KEY: f64 = 0.15;
+    pub(super) const FADE: f64 = 0.5;
     pub(super) const PERIOD: f64 = 9.0;
     pub(super) const WIDTH: f64 = 1.1;
     pub(super) const BASE: f64 = 0.1;
@@ -182,7 +192,45 @@ const FINE: f64 = 0.22;
 const SNARE: f64 = 0.4;
 const APART: f64 = 4.0;
 const EVENLY: f64 = 4.5;
+const BAR: f64 = 4.0;
+const WAIT: f64 = 4.0;
+const GLIDE: f64 = 0.12;
+const CALM: [f64; 2] = [0.0, 0.7];
 const HEAT: [f64; 2] = [0.3, 0.78];
+/// 何拍ごとに光らせるか。
+fn spacing(k: Kind) -> f64 {
+    match k {
+        Idle => 4.0,
+        Quiet => 4.0,
+        Break => 4.0,
+        Build => 2.0,
+        Groove => 2.0,
+        Drive => 1.0,
+        Peak => 1.0,
+    }
+}
+/// 試し画面で1つだけ見る時の間隔。
+fn solo(id: LookId) -> f64 {
+    match id {
+        Drift => 4.0,
+        Rest => 4.0,
+        Tide => 2.0,
+        Pass => 2.0,
+        Swap => 2.0,
+        Heart => 1.0,
+        Call => 1.0,
+        Full => 1.0,
+        Rise => 2.0,
+    }
+}
+/// 流れと力強くで、既定と違う間隔の光り方。
+fn slow(id: LookId) -> Option<f64> {
+    match id {
+        Drift => Some(4.0),
+        Rest => Some(4.0),
+        _ => None,
+    }
+}
 /// 流れと力強くは HEAT で決めるので None。
 fn level(k: Kind) -> Option<f64> {
     match k {
