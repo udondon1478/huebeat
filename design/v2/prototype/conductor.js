@@ -62,10 +62,10 @@ const DIM = { from: 5, per: 14, least: .12, peak: 6, hold: .7, near: 1.5, reach:
 //  (1) 直前に低音が gap 秒以上途切れていた。rise dB 以上強くなったなら hole 秒でよい(1回目の山場)
 //  (2) この曲で、この強さとこの鳴り方(中高の割合の差が tone dB 以内)をもう same 秒以上聞いていて、直前 back 秒のうち rest 秒以上はそれより弱かった(2回目からの山場。溜めが無くても分かる)
 // どちらも、曲が始まって age 秒を過ぎてから。最初の低音の入りを山場にしない。曲の始まりは、音が mute 秒完全に切れた所。重ねてつないだ時は分からない
-// どちらでもない一段目の盛り上がりや、最初の低音の入りは「力強く」。前の山場から again 秒は、それより over dB 以上強くなければ山場にしない
+// どちらでもない一段目の盛り上がりや、最初の低音の入りは「力強く」。前の山場から soon 秒は、それより over dB 以上強くなければ山場にしない。again 秒までは、それと同じくらい(under dB 以内)なら山場にする
 // going: 直前 look 秒のうち、これ以上強い所が続いていたら、その中の短い抜きとみなし (1) を使わない
 // 光らせるのは、前の光から fill 秒たった時か、calm 秒たっていて、強くなったか gap 秒途切れていて、最近の強い所から weak dB 以内の時
-const PEAK = { mute: .8, hole: .75, deep: 10, span: 6, late: .12, low: 3.5, loud: 1.5, apart: 5, fill: 20, calm: 10, weak: 5, trial: 3.5, near: 3.5, same: 8, tone: 3, by: 2, back: 8, rest: 5, thin: 9, age: 40, gap: 1.15, look: 40, going: 29, rise: 2, again: 45, over: 1.4, stay: 48 }
+const PEAK = { mute: .8, hole: .75, deep: 10, span: 6, late: .12, low: 3.5, loud: 1.5, apart: 5, fill: 20, calm: 10, weak: 5, trial: 3.5, near: 3.5, same: 8, tone: 3, by: 2, back: 8, rest: 5, thin: 9, age: 40, gap: 1.15, look: 40, going: 29, rise: 2, again: 45, soon: 25, over: 1.4, under: -1, stay: 48 }
 const db = x => 10 * Math.log10(x + 1e-10)
 class Section {
   constructor() { this.t = 0; this.hist = []; this.next = 0; this.lo = -34; this.hi = -14; this.lowHi = -16; this.e = .3; this.fast = -40; this.avg3 = -40; this.low = -60; this.lowSlow = -60
@@ -155,7 +155,7 @@ class Section {
     const near = lev > crest - Q.near - clamp(.4 * (rise - 2), 0, 2) // 前の強い所より小さいドロップも、手前からの上がり幅が大きければ山場
     const first = going < Q.going && ((T.hole >= Q.gap && rise > -.5) || (T.hole >= Q.hole && rise > Q.rise)), again = same >= Q.same && rest >= Q.rest
     this.verdict = { at: T.at, hole: T.hole, lev: lev - crest, rise, same, rest, going, age: T.at - this.songAt, since: T.at - this.lastDrop }
-    if (near && this.bass && this.hole < Q.hole && aged && (first || again)) { if (t < this.peakUntil) { this.peakUntil = t + Q.stay; this.lastLev = Math.max(this.lastLev, lev) } else if (T.at - this.lastDrop > Q.again || lev > this.lastLev + Q.over) { ev.drop = 1; this.lastLev = lev } }
+    if (near && this.bass && this.hole < Q.hole && aged && (first || again)) { if (t < this.peakUntil) { this.peakUntil = t + Q.stay; this.lastLev = Math.max(this.lastLev, lev) } else if (T.at - this.lastDrop > Q.again || lev > this.lastLev + (T.at - this.lastDrop > Q.soon ? Q.under : Q.over)) { ev.drop = 1; this.lastLev = lev } }
   }
 }
 
@@ -295,8 +295,8 @@ const SOLO = { drift: 4, rest: 4, tide: 2, pass: 2, swap: 2, heart: 1, call: 1, 
 const LEVEL = { idle: .07, quiet: .14, break: .17, build: .26, peak: 1 }, HEAT = [.3, .78] // 流れ・力強く: 今夜の中での強さに比例
 // 光り方ごとの平均の明るさの差をならす。試し画面では使わない
 // 山場の拍の頭だけ白を混ぜる割合、細かい音で電球の色を広げる幅、スネアで隣の色へ寄せる幅
-// TIER: 力強くと山場の差。今夜の中での強さが from から to へ上がるほど、拍の頭はそのままで、拍の間のリボンを low 倍、電球を bulb 倍へ引く。山場では引かない。fall, slow: 山場の明るさから下りる速さ(秒)
-const TIER = { from: .35, to: .7, low: .7, bulb: .78, fall: 4, slow: 5 }
+// TIER: 力強くと山場の差。今夜の中での強さが from から to へ上がるほど、拍の頭はそのままで、拍の間のリボンを low 倍、電球を bulb 倍へ引く。おだやか出力では引かない(上限が毎秒1回なので、引くと Guard が止める時間が増える)。山場では引かない。fall, slow: 山場の明るさから下りる速さ(秒)
+const TIER = { from: .35, to: .7, low: .7, bulb: .78, fall: 7, slow: 8 }
 const SPARK = .4, FINE = .22, SNARE = .4
 const GLIDE = .12 // 秒×拍
 const CALM = [0, .7] // 間を空けている時は、休みの浅さをこれだけに減らす(主役、ほかの灯)。間も空け、動きも浅くすると、二重に弱くなる
@@ -387,7 +387,7 @@ class Conductor {
     if (kind === 'idle' && G.ever) target = this.level // 無音で消える間は、門の余韻だけで下げる
     if (hot) this.settled = this.t
     this.tier = ema(this.tier, hot ? 1 : 0, dt, hot ? .09 : TIER.fall)
-    this.level = ema(this.level, target, dt, strike || (hot && target > this.level) ? .09 : target > this.level ? 1.4 : mix(TIER.slow, 2.2, smooth(this.t - this.settled, 6, 10)))
+    this.level = ema(this.level, target, dt, strike || (hot && target > this.level) ? .09 : target > this.level ? 1.4 : still ? 2.2 : mix(TIER.slow, 2.2, smooth(this.t - this.settled, 8, 14)))
     if (G.woke) this.dim = Math.max(this.dim, DIM.woke); this.dim = ema(this.dim, this.sec.dim, dt, (this.low ? DIM.calm : 1) * (strike ? DIM.drop : this.sec.dim > this.dim ? DIM.rise : DIM.fall)) // おだやか出力は明滅の上限が1回なので、ゆっくり動かす
     if (fixed) { this.level = this.fixed; this.dim = 1 }
     this.x = clamp(this.x + dt / this.xDur); this.palT = clamp(this.palT + dt / this.palDur)
@@ -408,7 +408,7 @@ class Conductor {
     const pose = (L, i) => { const s = { ...n, hit: live }
       const one = (id, k, m) => { s.k = k; s.n = m; const b = LOOKS[id].f(L, s)
         if (!L.lead && !fixed) { b[1] = clamp(b[1] + FINE * n.fine * (L.i % 2 ? 1 : -1)); if (id !== 'full' && id !== 'call' && id !== 'heart') { b[1] += (b[1] > .5 ? -1 : 1) * SNARE * n.snap; if (id !== 'pass') b[0] *= 1 + .25 * n.snap } } // 細かい音は色の広がり、スネアは隣の色への行き来と少しの明るさ。離れた差し色を混ぜると濁る。電球も合図で光る全景と掛け合い、1色で通す鼓動では使わない
-        const firm = fixed ? 0 : n.firm * (1 - n.tier); b[0] *= L.lead ? 1 - (1 - TIER.low) * firm * (1 - live(3)) : 1 - (1 - TIER.bulb) * firm
+        const firm = fixed || n.low ? 0 : n.firm * (1 - n.tier); b[0] *= L.lead ? 1 - (1 - TIER.low) * firm * (1 - live(3)) : 1 - (1 - TIER.bulb) * firm
         if (!fixed) b[0] = mix(mix(b[0] * EVEN[id], L.lead ? .42 : .5, (L.lead ? .4 : .55) * n.rest * (far ? CALM[L.lead ? 0 : 1] : 1)), .9, id === this.look ? open : 0); return b } // 休みと弱い所では、動きをゆっくり、浅くする
       const b = one(n.look, n.k, n.n); if (n.X >= 1) return b; const a = n.held ? n.held[i] : one(n.prev, n.kp, n.np); return a.map((x, j) => mix(x, b[j], n.X)) }
     const val = []; this.frame = this.lamps.map((L, i) => {
