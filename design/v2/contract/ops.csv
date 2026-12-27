@@ -22,6 +22,9 @@ at_ms,op,value
 325000,cue,beat
 330000,bias,1.3
 350000,bias,1
+378000,bias,0.7
+391000,bias,1.3
+404000,bias,1
 410000,strobe,1
 417000,strobe,0
 420000,strobe,1
