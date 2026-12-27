@@ -24,8 +24,14 @@ struct Grid {
 struct Current {
     p: f64,
     at: f64,
-    age: u64,
-    odd: bool,
+    age: f64,
+    odd: f64,
+}
+#[derive(Clone, Copy)]
+struct Cut {
+    at: u64,
+    hush: u32,
+    before: Option<Current>,
 }
 #[derive(Default)]
 pub struct Tracker {
@@ -37,6 +43,10 @@ pub struct Tracker {
     low: u32,
     lag: f64,
     off: u64,
+    from: Option<u64>,
+    cut: Option<Cut>,
+    past: Option<(u64, u64)>,
+    seen: Option<u64>,
 }
 struct Window {
     n: usize,
@@ -218,24 +228,91 @@ fn odd(r: f64, z: f64) -> f64 {
     }
 }
 impl Tracker {
+    fn forget(&mut self, at: u64, start: u64, w: &mut Window) {
+        self.from = Some(at);
+        self.cur = None;
+        self.rival = None;
+        self.past = None;
+        w.lo = w.lo.max(at.saturating_sub(start) as usize);
+        w.weigh(TAU);
+    }
+    fn judge(&mut self, cut: Cut, start: u64, end: u64, w: &mut Window) {
+        if let Some(before) = cut.before {
+            if end - cut.at > 300 {
+                self.cut = None;
+                return;
+            }
+            if end - cut.at < 100 {
+                return;
+            }
+            let mut all = 0.;
+            let mut off = 0.;
+            for &(t, _, k) in &w.peaks {
+                if t > cut.at as f64 - start as f64 + 5. {
+                    let z = (t + start as f64 - before.at) / before.p;
+                    all += k;
+                    if (z - round(z)).abs() * before.p > 2. {
+                        off += k;
+                    }
+                }
+            }
+            if all < 2. {
+                return;
+            }
+            if off <= 0.45 * all {
+                self.cut = None;
+                self.past = Some((cut.at, end + 750));
+                return;
+            }
+        }
+        self.cut = None;
+        self.forget(cut.at, start, w);
+    }
     /// End is the exclusive frame index at 50 Hz.
-    pub fn update(&mut self, end: u64, out: Output) -> Option<BeatGrid> {
+    /// Gap is the frame where sound resumed and the preceding silent length.
+    pub fn update(&mut self, end: u64, out: Output, gap: Option<(u64, u32)>) -> Option<BeatGrid> {
         assert!(end >= 300);
         if self
             .windows
             .back()
-            .is_some_and(|&(e, _)| end <= e || end - e > 100)
+            .is_some_and(|&(e, _)| end <= e || end - e > 300)
         {
             *self = Self::default();
         }
+        let dt = self
+            .windows
+            .back()
+            .map_or(1., |&(e, _)| (end - e) as f64 / 50.);
         while self.windows.front().is_some_and(|&(e, _)| end - e >= KEEP) {
             self.windows.pop_front();
         }
         self.windows.push_back((end, out));
+        if let Some((at, hush)) =
+            gap.filter(|&(at, hush)| hush > 15 && self.seen.is_none_or(|seen| at > seen))
+        {
+            self.seen = Some(at);
+            self.cut = Some(Cut {
+                at,
+                hush,
+                before: self.cur,
+            });
+        }
         let start = end.saturating_sub(KEEP);
         let mut w = Window::stitch(start, end, &self.windows);
-        let start = start as f64;
+        if let Some(from) = self.from {
+            w.lo = w.lo.max(from.saturating_sub(start) as usize);
+        }
         w.weigh(TAU);
+        if let Some(cut) = self.cut {
+            self.judge(cut, start, end, &mut w);
+        } else if let Some((at, until)) = self.past {
+            if end > until {
+                self.past = None;
+            } else if self.off >= 2 {
+                self.forget(at, start, &mut w);
+            }
+        }
+        let start = start as f64;
         let mut best = w.best();
         let mut unusual = false;
         if let Some(cur) = self.cur {
@@ -292,7 +369,11 @@ impl Tracker {
             self.low = if q.e < 0.2 { self.low + 1 } else { 0 };
             if !self.rival.is_some_and(|(_, sum)| sum >= 0.35) && self.low <= 2 {
                 self.turn(round((q.a + start - cur.at) / cur.p) as i32);
-                return Some(self.output(&w, q, start, cur.age + 1, cur.odd && q.e < CLEAR));
+                let mut remaining = if q.e < CLEAR { cur.odd } else { 0. };
+                if gain <= 0. {
+                    remaining = (remaining - dt).max(0.);
+                }
+                return Some(self.output(&w, q, start, cur.age + dt, remaining, dt));
             }
         }
         // A replacement clears bar history, but only a discontinuity clears off.
@@ -303,13 +384,13 @@ impl Tracker {
         self.low = 0;
         self.lag = 0.;
         let g = best.filter(|b| b.e >= JOIN)?;
-        Some(self.output(&w, g, start, 0, unusual))
+        Some(self.output(&w, g, start, 0., if unusual { 5. } else { 0. }, dt))
     }
     fn turn(&mut self, k: i32) {
         self.votes.rotate_left(k.rem_euclid(8) as usize);
         self.half = self.half.map(|h| (h as i32 - k).rem_euclid(2) as usize);
     }
-    fn output(&mut self, w: &Window, g: Grid, start: f64, age: u64, odd: bool) -> BeatGrid {
+    fn output(&mut self, w: &Window, g: Grid, start: f64, age: f64, odd: f64, dt: f64) -> BeatGrid {
         let at = g.a + start;
         self.cur = Some(Current {
             p: g.p,
@@ -328,7 +409,7 @@ impl Tracker {
             if j < w.n {
                 s[m] += w.near[j] * w.wt[j];
                 wt[m] += w.wt[j];
-                if age == 0 || x > w.n as f64 - 51. {
+                if age == 0. || x > w.n as f64 - 1. - 50. * dt {
                     v[i.rem_euclid(8) as usize] += nearby(&w.d, j);
                 }
             }
@@ -346,7 +427,7 @@ impl Tracker {
             self.half = None;
         }
         for (vote, new) in self.votes.iter_mut().zip(v) {
-            *vote = *vote * (-1_f64 / 15.).exp() + new;
+            *vote = *vote * (-dt / 15.).exp() + new;
         }
         let mut c = [0.; 4];
         if let Some(h) = self.half {
@@ -370,13 +451,21 @@ impl Tracker {
             confidence: self.sure(w, g, age, odd),
         }
     }
-    fn sure(&mut self, w: &Window, g: Grid, age: u64, odd: bool) -> f32 {
+    fn sure(&mut self, w: &Window, g: Grid, age: f64, odd: f64) -> f32 {
         self.off = if w.miss(g) > 0.55 { self.off + 1 } else { 0 };
-        let cap = if self.off >= 2 { 0.3 } else { 1. };
+        let end = self.windows.back().unwrap().0;
+        let cap = if self.off >= 2
+            || self.cut.is_some_and(|c| c.hush > 20)
+            || self.from.is_some_and(|from| end - from < 200)
+        {
+            0.3
+        } else {
+            1.
+        };
         let z = ((w.firm - 0.5) / (0.6 - 0.5)).clamp(0., 1.);
-        let score = g.e - 0.1 + (0.1 + 0.25) * (age as f64 / 10.).min(1.)
+        let score = g.e - 0.1 + (0.1 + 0.25) * (age / 10.).min(1.)
             - self.lag.max(0.)
-            - if odd { 0.3 } else { 0. };
+            - if odd > 0. { 0.3 } else { 0. };
         (z * score.clamp(0., 1.)).min(cap) as f32
     }
 }
@@ -406,11 +495,11 @@ mod tests {
     }
     #[test]
     fn discontinuities_reset_even_without_a_grid() {
-        for (end, off) in [(450, 3), (451, 0), (350, 0), (300, 0)] {
+        for (end, off) in [(650, 3), (651, 0), (350, 0), (300, 0)] {
             let mut t = Tracker::default();
-            t.update(350, [[-8.; 300]; 2]);
+            t.update(350, [[-8.; 300]; 2], None);
             t.off = 3;
-            assert!(t.update(end, [[-8.; 300]; 2]).is_none());
+            assert!(t.update(end, [[-8.; 300]; 2], None).is_none());
             assert_eq!(t.off, off);
         }
     }

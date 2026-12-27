@@ -71,9 +71,10 @@ fn fresh(age: u64, step: u64, lag: u64) -> f32 {
 
 #[derive(Default)]
 struct Hush {
-    run: u64,
+    run: u32,
     cut: Option<u64>,
-    hush: u64,
+    hush: u32,
+    veil: Option<u64>,
 }
 impl Hush {
     fn step(&mut self, hop: u64, peak: f32) {
@@ -83,12 +84,15 @@ impl Hush {
             if self.run > 15 {
                 self.cut = Some(hop - 1);
                 self.hush = self.run;
+                if self.run > 20 {
+                    self.veil = self.cut;
+                }
             }
             self.run = 0;
         }
     }
     fn hides(&self, end: u64) -> bool {
-        self.hush > 20 && self.cut.is_some_and(|cut| end <= cut)
+        self.veil.is_some_and(|veil| end <= veil)
     }
 }
 pub struct Final0(Session);
@@ -125,6 +129,7 @@ impl Model for Final0 {
 }
 struct Job {
     end: u64,
+    gap: Option<(u64, u32)>,
     mel: Vec<f32>,
 }
 #[derive(Clone, Copy, Debug, Default)]
@@ -150,7 +155,7 @@ impl<M: Model> Engine<M> {
     fn run(&mut self, j: Job, live: bool) -> Estimate {
         let (result, ms) = self.model.timed_predict(&j.mel);
         let grid = match result {
-            Ok(out) => self.tracker.update(j.end, out),
+            Ok(out) => self.tracker.update(j.end, out, j.gap),
             Err(_) => {
                 self.stats.errors += 1;
                 self.tracker = Tracker::default();
@@ -278,6 +283,7 @@ impl Neural {
         }
         let job = Job {
             end,
+            gap: self.hush.cut.map(|at| (at, self.hush.hush)),
             mel: self
                 .frames
                 .iter()
@@ -390,7 +396,7 @@ mod tests {
             );
             assert_eq!(
                 h.hush,
-                fields.next().unwrap().parse::<u64>().unwrap(),
+                fields.next().unwrap().parse::<u32>().unwrap(),
                 "{line}"
             );
             for d in [1, 0, 30] {
@@ -402,7 +408,7 @@ mod tests {
             }
             count += 1;
         }
-        assert_eq!(count, 360);
+        assert_eq!(count, 500);
     }
 
     #[test]

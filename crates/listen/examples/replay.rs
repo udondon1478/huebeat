@@ -37,6 +37,7 @@ fn main() {
             let g = tracker.update(
                 end as u64,
                 [y[..300].try_into().unwrap(), y[300..].try_into().unwrap()],
+                None,
             );
             if let Some(g) = g {
                 result += &format!(

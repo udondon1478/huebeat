@@ -26,7 +26,7 @@ fn pulse_confidence_and_bar() {
             if end == 350 {
                 out[1].rotate_right(50);
             }
-            let g = tracker.update(end, out);
+            let g = tracker.update(end, out, None);
             if level < 0. {
                 assert!(g.is_none());
                 continue;
@@ -253,12 +253,17 @@ fn grid_contract() {
     let data = include_bytes!("../../../design/v2/contract/grid-logits.pcm");
     let ends = include_str!("../../../design/v2/contract/grid-windows.csv");
     let expected = include_str!("../../../design/v2/contract/expected-grid.csv");
-    assert_eq!(data.len(), 609 * 1200);
-    assert_eq!(ends.lines().count(), 610);
-    assert_eq!(expected.lines().count(), 610);
+    assert_eq!(data.len(), 1112 * 1200);
+    assert_eq!(ends.lines().count(), 1113);
+    assert_eq!(expected.lines().count(), 1113);
     let mut tracker = Tracker::default();
     for (i, (end, row)) in ends.lines().zip(expected.lines()).skip(1).enumerate() {
         let cols: Vec<_> = row.split(',').collect();
+        let fields: Vec<_> = end.split(',').collect();
+        assert_eq!(fields.len(), 3);
+        let end = fields[0];
+        let gap = (!fields[1].is_empty())
+            .then(|| (fields[1].parse().unwrap(), fields[2].parse().unwrap()));
         assert_eq!(cols[0], end);
         let out = std::array::from_fn(|k| {
             std::array::from_fn(|j| {
@@ -266,7 +271,7 @@ fn grid_contract() {
                 i16::from_le_bytes([data[pos], data[pos + 1]]) as f32 / 1000.
             })
         });
-        let got = tracker.update(end.parse().unwrap(), out);
+        let got = tracker.update(end.parse().unwrap(), out, gap);
         assert_eq!(
             got.is_none(),
             cols[1].is_empty(),
