@@ -392,6 +392,7 @@ fn peak_contract() {
         include_str!("../../../design/v2/contract/peak-low.csv"),
         include_str!("../../../design/v2/contract/peak-cut.csv"),
         include_str!("../../../design/v2/contract/peak-mix.csv"),
+        include_str!("../../../design/v2/contract/peak-step.csv"),
     ] {
         let mut c = room(1, &[0., -0.8, 0.2, 0.8]);
         let mut was = None;

@@ -405,6 +405,15 @@ impl Section {
             top_low = top_low.max(*a);
             top_loud = top_loud.max(*b);
         }
+        // Bass and loudness may cross in different frames. The arrival is measured over JOIN,
+        // and its own onset, newer than LATE, is never part of what it is compared with.
+        let (mut new_low, mut new_loud) = (low, loud);
+        for [at, a, b] in &self.recent {
+            if *at > t - JOIN {
+                new_low = new_low.max(*a);
+                new_loud = new_loud.max(*b);
+            }
+        }
         let known = self.hist.len() > 40;
         let normal = top_low.max(if known { self.low_hi } else { -100. });
         let full = settled > 0 && t - self.recent[0][0] > 1.;
@@ -412,23 +421,24 @@ impl Section {
             past.range(..settled).map(|x| power(x[2])).sum::<f64>() / settled as f64
         };
         let back = self.hole >= HOLE && low > normal - DEEP + 5.;
-        let step = low > top_low + LOW && loud > top_loud + LOUD;
+        let step = new_low > top_low + LOW && new_loud > top_loud + LOUD;
         // A weak arrival, or a single hit that led nowhere, must not hold up the real one.
         let last = self.trial.as_ref();
         let spent = last.is_some_and(|x| !x.lit || x.weak || x.near < 0.5);
         let close = last.is_some_and(|x| t - x.at < APART);
-        let gap = if spent && last.is_some_and(|x| x.on) {
-            HOLE
-        } else {
-            GAP
-        };
+        let running = last.is_some_and(|x| x.on);
+        let gap = if spent && running { HOLE } else { GAP };
         let big = step || self.hole >= gap;
-        let apart = if spent && big { ANEW } else { APART };
+        // A lit arrival still under judgement never starts over.
+        let soon = big && (spent || !running);
+        let apart = if soon { ANEW } else { APART };
         if full && (back || step) && t - self.last_hit > apart {
             let kept = close && last.is_some_and(|x| x.lit);
             let doubt = last
                 .filter(|x| spent && (x.hit || x.doubt > 0) && t - x.at < VAIN)
                 .map_or(0, |x| x.doubt + 1);
+            let quiet = self.avg3 < self.hi - SOFT && t >= self.peak_until;
+            let long = !spent && self.hole >= VOID;
             self.last_hit = t;
             self.trial = Some(Trial {
                 at: t,
@@ -438,7 +448,7 @@ impl Section {
                 again: spent && close && last.is_some_and(|x| x.hit && !x.again),
                 doubt,
                 big,
-                wait: if self.avg3 < self.hi - SOFT && t >= self.peak_until {
+                wait: if (spent || !kept) && (quiet || long) {
                     APART
                 } else {
                     CALM
@@ -606,15 +616,6 @@ impl Section {
             return ev;
         }
         let [low, mid, high, loud] = [f.low, f.mid, f.high, f.loud].map(f64::from);
-        // Recover decimal dB readings when widening Heard to the prototype precision.
-        // A direct cast of e.g. -7.20 shifts the strict low-envelope cutoff by 0.2 µdB.
-        // Keep the full reading whenever a hundredth would change the original f32.
-        let decimal = (low * 100.).round() / 100.;
-        let envelope = if decimal as f32 == f.low {
-            decimal
-        } else {
-            low
-        };
         if woke {
             self.bass = true;
             self.out = 0.;
@@ -628,7 +629,7 @@ impl Section {
             self.fast = loud;
             self.avg12 = Some(loud);
             self.env = loud;
-            self.low_env = envelope;
+            self.low_env = low;
             self.pow[0] = power(loud);
             self.recent.clear();
             self.hole = 0.;
@@ -641,7 +642,7 @@ impl Section {
             ev.changed = true;
         }
         self.env = loud.max(self.env - dim::DOWN * dt);
-        self.low_env = envelope.max(self.low_env - dim::DOWN * dt);
+        self.low_env = low.max(self.low_env - dim::DOWN * dt);
         for (p, (x, tau)) in self
             .pow
             .iter_mut()
