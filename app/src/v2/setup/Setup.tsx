@@ -1,3 +1,4 @@
+import { shortcutLabel } from '../shortcut'
 import { useMemo } from 'react'
 import type { Lamp, LampFrame, RGB } from '../../ipc/types'
 import type { AppView, SetupView, PlayView, Action } from '../Stage'
@@ -25,7 +26,7 @@ export function Setup({view,send,error}:{view:AppView,send:(a:Action)=>void,erro
   const {screen,setup:s,play:p}=view
   const bright=screen==='setup-bright', silent=screen==='setup-nosound'
   const black=<button className="black" aria-pressed={view.blackout} onClick={()=>send('black')}>{view.blackout?'消灯を解除':'消灯'}　B</button>
-  const shortcut=view.shortcut_enabled?'Ctrl+Shift+B　消灯に使えます':'Ctrl+Shift+B　使えません'
+  const shortcut=shortcutLabel(view.shortcut_enabled)
   const end=<button onClick={()=>send('end')}>終える</button>
   const warning=warningText(view,error)
   const trouble=warning && <p className="warning" role="status">{warning}</p>

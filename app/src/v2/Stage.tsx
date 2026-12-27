@@ -1,3 +1,4 @@
+import { shortcutLabel } from './shortcut'
 import { shortcut as playKey } from './play/keys'
 import { Play } from './play/Play'
 import { useEffect, useState } from 'react'
@@ -63,7 +64,7 @@ export function Stage(){
     return ()=>{closed=true;window.removeEventListener('keydown',key)}
   },[])
   if(!view)return <main className="stage">{error?'画面を開けませんでした':'前回の用意を確認しています'}</main>
-  const shortcut=view.shortcut_enabled?'Ctrl+Shift+B　消灯に使えます':'Ctrl+Shift+B　使えません'
+  const shortcut=shortcutLabel(view.shortcut_enabled)
   const end=<button onClick={()=>send('end')}>終える</button>
   const warning=warningText(view,error)
   if(view.screen==='play')return <>
