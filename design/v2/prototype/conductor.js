@@ -249,8 +249,8 @@ const LOOKS = {
 }
 // 光る間隔(拍)。静か・休みと、流れの中でも弱い所(今夜の中での強さが low 未満。high を超えるまで続ける)は小節に1回。盛り上げは2拍、続いて強まれば1拍へ詰める
 // 広げるのは、求めが WAIT 秒続いてから。低音が抜けて休みに入った時だけはすぐ。判定の揺れで行き来しないように
-// solo: 試し画面で1つだけ見る時の間隔。SLOW: 流れの中で、既定と違う間隔の光り方
-const EVERY = { idle: 4, quiet: 4, break: 4, build: 2, groove: 2, drive: 1, peak: 1 }, SOFT = { low: .22, high: .38 }, WAIT = 4, RISE = { bars: 1.5, tension: .6 }
+// solo: 試し画面で1つだけ見る時の間隔。SLOW: 「流れ」の強さが slow 未満の時だけ、既定と違う間隔の光り方
+const EVERY = { idle: 4, quiet: 4, break: 4, build: 2, groove: 2, drive: 1, peak: 1 }, SOFT = { low: .22, high: .38, slow: .5 }, WAIT = 4, RISE = { bars: 1.5, tension: .6 }
 const SOLO = { drift: 4, rest: 4, tide: 2, pass: 2, swap: 2, heart: 1, call: 1, full: 1, rise: 2 }, SLOW = { drift: 4, rest: 4 }
 const LEVEL = { idle: .07, quiet: .11, break: .17, build: .26, peak: 1 }, HEAT = [.3, .78] // 流れ・力強く: 今夜の中での強さに比例
 // 光り方ごとの平均の明るさの差をならす。試し画面では使わない
@@ -287,7 +287,7 @@ class Conductor {
     if (kind !== 'build') this.tight = false; else if (this.sec.tension > RISE.tension && (this.sec.t - this.sec.since) * 1000 > RISE.bars * BAR * this.clock.P * this.clock.half) this.tight = true
     let n = EVERY[kind]; if (kind === 'build') return this.tight ? 1 : n
     if (kind === 'groove' && this.soft) return 4
-    if (kind === 'groove' || kind === 'drive') { n = SLOW[this.look] ?? n; if (this.bias < 1) n = Math.min(4, n * 2); else if (this.bias > 1) n = Math.max(1, n / 2) }
+    if (kind === 'groove' || kind === 'drive') { if (kind === 'groove' && h < SOFT.slow) n = SLOW[this.look] ?? n; if (this.bias < 1) n = Math.min(4, n * 2); else if (this.bias > 1) n = Math.max(1, n / 2) }
     return n }
   rnd() { this.seed = (this.seed * 16807) % 2147483647; return this.seed / 2147483647 }
   choosePalette(dur, why) {
@@ -311,7 +311,9 @@ class Conductor {
     // 門が閉じて4秒までの無音は曲の中の間とみなし、流れを戻さない。盛り上げの後の間から、山場に入れるように
     const away = first || G.shut > APART, quiet = !fixed && (!G.open || G.calm > .12), ev = this.sec.step({ ...f, signal: sound, closed: !G.open && away, woke: G.woke && away }, dt), kind = this.sec.kind
     if (G.woke) { this.level = Math.max(this.level, .45) } // 無音明けは、最初の音ですぐ見える明るさから
-    const C = this.clock, K = C.step(f, at, { every: this.every(kind, dt), swift: ev.drop > .45 || !!ev.back, cue: this.cue, ahead: this.ahead, still: this.low || (!fixed && !G.ever), quiet, hush: !fixed && (!G.open || G.calm > .3), gone: !fixed && (!G.open || G.calm > .5) }), g = C.held, free = C.src === 'free'
+    // 低音が戻った時と、間を空けたまま力強くに替わった時は、番を待たずに次の拍で光る。山場へ替わるのは必ず ev.drop > .45 のコマ
+    const C = this.clock, enter = !fixed && !!ev.section && kind === 'drive' && C.every > 1
+    const K = C.step(f, at, { every: this.every(kind, dt), swift: ev.drop > .45 || !!ev.back || enter, cue: this.cue, ahead: this.ahead, still: this.low || (!fixed && !G.ever), quiet, hush: !fixed && (!G.open || G.calm > .3), gone: !fixed && (!G.open || G.calm > .5) }), g = C.held, free = C.src === 'free'
     const still = kind === 'idle' || kind === 'quiet' || kind === 'break'; const calm = fixed || kind === 'peak' || kind === 'build' ? 0 : still ? 1 : 1 - smooth(this.sec.heat, .12, .4); this.rest = fixed ? 0 : ema(this.rest, calm, dt, calm > this.rest ? 2.5 : .8)
     this.still = ema(this.still, free ? 1 : 0, dt, free ? .5 : .06)
     // 細かい音(ハイハット)の多さと、スネアの色。どちらも点滅にせず、電球の色と広がりにする
