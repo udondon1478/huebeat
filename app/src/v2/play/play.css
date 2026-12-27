@@ -163,13 +163,13 @@
   .keys {
     grid-area: keys;
     display: grid;
-    grid-template-columns: 1.1fr 1.1fr 1.9fr 1fr;
+    grid-template-columns: 2.05fr 1fr 1fr 1.75fr 1fr;
     gap: 8px;
   }
   .k {
     background: var(--key);
     border-radius: 7px;
-    padding: 0 18px;
+    padding: 0 clamp(8px, 1vw, 16px);
     display: flex;
     flex-direction: column;
     justify-content: center;
@@ -210,6 +210,19 @@
   .on kbd {
     color: #3a3a38 !important;
   }
+  .duo {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2px;
+  }
+  .duo .k {
+    border-radius: 0;
+  }
+  .duo .k:disabled small {
+    white-space: normal;
+    overflow: visible;
+    line-height: 1.2;
+  }
   .tri {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
@@ -220,14 +233,14 @@
     border-radius: 0;
     padding: 0 6px;
   }
-  .tri .k:first-child {
+  :is(.duo, .tri) .k:first-child {
     border-radius: 7px 0 0 7px;
   }
-  .tri .k:last-child {
+  :is(.duo, .tri) .k:last-child {
     border-radius: 0 7px 7px 0;
   }
   .tri b {
-    font-size: 18px;
+    font-size: 17px;
   }
   .side {
     grid-area: side;
@@ -437,16 +450,27 @@
   }
   @media (max-aspect-ratio: 1/1) {
     & {
-      grid-template: 40px minmax(0, 1fr) 34px 220px 52px 72px 72px / minmax(0, 1fr) 148px;
-      grid-template-areas: 'head head' 'room side' 'beat side' 'score side' 'night side' 'keys side' 'keys side';
+      grid-template: 40px minmax(0, 1fr) 34px 220px 52px repeat(3, 72px) / minmax(0, 1fr) 148px;
+      grid-template-areas: 'head head' 'room side' 'beat side' 'score side' 'night side' 'keys side' 'keys side' 'keys side';
     }
     .keys {
       grid-template-columns: 1fr 1fr 1fr;
-      grid-template-rows: 1fr 1fr;
+      grid-template-rows: repeat(3, 1fr);
+    }
+    .keys .duo {
+      grid-column: 1/-1;
+      grid-row: 1;
     }
     .keys .tri {
       grid-column: 1/-1;
-      grid-row: 1;
+      grid-row: 2;
+    }
+    .beat {
+      gap: 12px;
+      font-size: 15px;
+    }
+    .beat b {
+      font-size: 22px;
     }
     .head {
       gap: 18px;
@@ -465,7 +489,7 @@
     }
     .hand {
       right: 164px;
-      bottom: 168px;
+      bottom: 248px;
     }
     .pads {
       grid-template-columns: repeat(2, 1fr);

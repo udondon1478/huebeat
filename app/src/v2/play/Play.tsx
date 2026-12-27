@@ -13,6 +13,7 @@ type Action =
   | 'keep'
   | 'auto'
   | 'panel'
+  | { cue: PlayView['cue'] | null }
   | { look: number }
   | { palette: number }
   | { strength: number }
@@ -35,7 +36,8 @@ function History({
   black: boolean
 }) {
   const ref = useRef<HTMLCanvasElement>(null)
-  const label = !p.streaming ? '届いていません' : black ? '消灯中' : 'このまま続くと'
+  const label = !p.streaming ? '届いていません' : black ? '消灯中' : 'この先は音しだい'
+  const predict = p.open && p.cue === 'beat' && p.src === 'grid'
   useLayoutEffect(() => {
     const cv = ref.current!
     const L = layout(lamps)
@@ -55,8 +57,10 @@ function History({
       if (night) drawNight(cv, L, last.rows, last.start, at)
       else {
         const a = last.ahead
-        const fresh = p.streaming && !black && a && at - a.at_ms <= 600 ? a : null
-        drawScore(cv, L, last.rows, at, fresh, label)
+        const fresh = predict && p.streaming && !black && a?.frames.length && at - a.at_ms <= 600 ? a : null
+        const heading = fresh ? 'このまま続くと' : label
+        cv.setAttribute('aria-label', '灯ごとの光　' + heading)
+        drawScore(cv, L, last.rows, at, fresh, heading)
       }
     }
     async function fetchHistory() {
@@ -89,7 +93,7 @@ function History({
       clearTimeout(timer)
       clearInterval(paintTimer)
     }
-  }, [night, p.started_ms, p.streaming, black, label, JSON.stringify(lamps)])
+  }, [night, p.started_ms, p.streaming, black, label, predict, JSON.stringify(lamps)])
   return <canvas ref={ref} role="img" aria-label={night ? '今夜の光' : '灯ごとの光　' + label} />
 }
 function Strobe({ p }: { p: PlayView }) {
@@ -130,19 +134,33 @@ function Strobe({ p }: { p: PlayView }) {
 }
 
 function Beat({ p, low, ahead }: { p: PlayView; low: boolean; ahead: number }) {
-  if (!p.signal)
+  if (!p.open)
     return (
       <>
-        <b>小さな灯だけにしています</b>
-        <span>押すものはありません</span>
+        <b>{p.ever ? '音が止まったので、消しています' : '小さな灯だけにしています'}</b>
+        <span>{p.ever ? '鳴れば、すぐ点きます' : '曲が鳴れば、すぐ始まります'}</span>
       </>
     )
   if (low) return <b>おだやか出力　入</b>
-  if (p.w <= 0.5 || !p.period_ms || p.anchor_ms === null)
+  if (p.cue === 'sound')
     return (
       <>
-        <b>拍を探しています</b>
-        <span>わかるまで、音の強さと低音の流れで光らせます</span>
+        <b>音に反応しています</b>
+        <span>拍の予想は使っていません</span>
+      </>
+    )
+  if (p.src === 'sound')
+    return (
+      <>
+        <b>音の立ち上がりで光っています</b>
+        <span>拍が分かりしだい、先回りに移ります</span>
+      </>
+    )
+  if (p.src !== 'grid' || !p.period_ms || p.anchor_ms === null)
+    return (
+      <>
+        <b>ゆっくり光らせています</b>
+        <span>はっきりした音が来たら、合わせて光ります</span>
       </>
     )
   const phase = (p.at_ms + ahead - p.anchor_ms) / p.period_ms,
@@ -207,6 +225,10 @@ export function Play({
       const action = playKey(e, !!hand)
       if (!action || action === 'black') return
       e.preventDefault()
+      if (action === 'cue') {
+        if (!s.low) void control({ cue: null })
+        return
+      }
       if (typeof action === 'object' && 'look' in action && s.low && action.look >= 3) return
       void control(action)
     }
@@ -298,6 +320,23 @@ export function Play({
         <History black={black} p={p} lamps={s.lamps} night />
       </div>
       <div className="keys">
+        <div className="duo" role="group" aria-label="動き方">
+          {(['beat', 'sound'] as const).map((cue) => (
+            <button
+              key={cue}
+              className={'k' + on(p.cue === cue)}
+              aria-pressed={p.cue === cue}
+              disabled={s.low}
+              onClick={() => control({ cue })}
+            >
+              <b>{cue === 'beat' ? '拍に合わせる' : '音に反応'}</b>
+              <small>
+                {s.low ? 'おだやか出力では使いません' : cue === 'beat' ? '先回りして光る' : '鳴ったら光る'}
+              </small>
+              {cue === 'sound' && <kbd>T</kbd>}
+            </button>
+          ))}
+        </div>
         <button className={'k' + on(p.keep)} onClick={() => control('keep')}>
           <b>続ける</b>
           <small>いまの光り方のまま</small>

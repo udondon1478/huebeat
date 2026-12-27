@@ -16,6 +16,8 @@ globalThis.HTMLElement = class {
 test('performance keys, hold, repeat and manual pad scope', () => {
   const key = (code, opts = {}, hand = false) => shortcut({ code, ...opts }, hand)
   assert.equal(key('KeyB'), 'black')
+  assert.equal(key('KeyT'), 'cue')
+  assert.equal(key('KeyT', {}, true), 'cue')
   assert.equal(key('KeyH'), 'keep')
   assert.equal(key('KeyN'), 'next')
   assert.equal(key('KeyM'), 'panel')
@@ -23,10 +25,10 @@ test('performance keys, hold, repeat and manual pad scope', () => {
   assert.deepEqual(key('ArrowDown'), { adjust: -5 })
   assert.equal(key('Digit8'), undefined)
   assert.deepEqual(key('Digit8', {}, true), { look: 7 })
-  for (const code of ['KeyB', 'KeyH', 'KeyN', 'KeyM', 'Digit1']) {
+  for (const code of ['KeyB', 'KeyT', 'KeyH', 'KeyN', 'KeyM', 'Digit1']) {
     assert.equal(key(code, { repeat: true }, true), undefined)
   }
-  for (const code of ['KeyB', 'ArrowDown', 'KeyM', 'Digit2']) {
+  for (const code of ['KeyB', 'KeyT', 'ArrowDown', 'KeyM', 'Digit2']) {
     for (const flag of ['metaKey', 'ctrlKey', 'shiftKey', 'altKey', 'isComposing']) {
       assert.equal(key(code, { [flag]: true }, true), undefined)
     }

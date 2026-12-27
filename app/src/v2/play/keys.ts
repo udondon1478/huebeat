@@ -2,7 +2,7 @@
 export function shortcut(
   e: KeyboardEvent,
   hand: boolean,
-): 'black' | 'keep' | 'next' | 'panel' | { adjust: number } | { look: number } | undefined {
+): 'black' | 'cue' | 'keep' | 'next' | 'panel' | { adjust: number } | { look: number } | undefined {
   if (
     e.isComposing ||
     e.keyCode === 229 ||
@@ -16,6 +16,8 @@ export function shortcut(
   )
     return
   switch (e.code) {
+    case 'KeyT':
+      return 'cue'
     case 'KeyB':
       return 'black'
     case 'KeyH':
