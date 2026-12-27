@@ -40,7 +40,7 @@ impl Output {
         sent: &guard::Light,
     ) {
         let periodic = now >= self.next_update;
-        let cycle = h.grid.map(|_| v.k.floor() as u64);
+        let cycle = (v.src == conductor::Source::Grid).then(|| v.k.floor() as u64);
         let pulse = cycle.is_some() && self.cycle.is_some() && cycle != self.cycle;
         let changed = self.palette != Some(v.palette);
         let flow_changed = self.flow != Some(v.kind);
@@ -67,7 +67,7 @@ impl Output {
                 } else {
                     Band::LowMid
                 };
-                (band, h.grid.unwrap().confidence.clamp(0., 1.))
+                (band, v.confidence.clamp(0., 1.))
             }),
             flow: flow_changed.then(|| format!("{:?}", v.kind)),
             palette: changed.then(|| Palette {
@@ -128,9 +128,12 @@ async fn v2_updates_reach_all_five_legacy_addresses() {
     let mut output = Output::new(&socket.local_addr().unwrap().to_string());
     let h = conductor::audition_heard(0);
     let mut view = conductor::Conductor::new(&[], 7, None).view();
+    view.src = conductor::Source::Grid;
+    view.confidence = 0.83;
     let dark = vec![[0.; 3]];
     output.update(0, &h, &view, &dark);
     view.k += 1.;
+    let h = Heard { grid: None, ..h };
     output.update(20, &h, &view, &dark);
     for address in ["bpm", "intensity", "genre", "palette", "beat"] {
         let mut buf = [0; 512];
@@ -139,8 +142,20 @@ async fn v2_updates_reach_all_five_legacy_addresses() {
             .unwrap()
             .unwrap();
         assert!(buf[..n].starts_with(format!("/hue2/{address}\0").as_bytes()));
+        if address == "beat" {
+            assert_eq!(&buf[n - 4..n], &0.83f32.to_be_bytes());
+        }
         if address == "palette" {
             assert!(buf[..n].windows(7).any(|x| x == b"#000000"));
         }
     }
+    view.src = conductor::Source::Sound;
+    view.k += 1.;
+    output.update(40, &h, &view, &dark);
+    let mut buf = [0; 512];
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), socket.recv(&mut buf))
+            .await
+            .is_err()
+    );
 }

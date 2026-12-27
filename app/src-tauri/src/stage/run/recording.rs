@@ -10,6 +10,8 @@ const CLOSE_LIMIT: Duration = Duration::from_secs(1);
 
 pub(super) struct Row {
     pub ms: u64,
+    pub heard: core_types::Heard,
+    pub view: conductor::ConductorView,
     pub flow: Kind,
     pub look: LookId,
     pub palette: PaletteId,
@@ -23,24 +25,72 @@ pub(super) struct Row {
 }
 
 fn drain(rows: Receiver<Row>, mut out: impl Write) -> std::io::Result<()> {
+    let mut next_audio = 0;
     let mut deadline = Instant::now() + FLUSH_INTERVAL;
     loop {
         match rows.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(row) => writeln!(
-                out,
-                "{},{:?},{:?},{:?},{},{},{},{},{},{},{}",
-                row.ms,
-                row.flow,
-                row.look,
-                row.palette,
-                row.beat,
-                row.held,
-                row.send_ms,
-                row.reconnect,
-                row.black,
-                row.flashes,
-                row.master
-            )?,
+            Ok(row) => {
+                let v = row.view;
+                let h = row.heard;
+                let cue = match v.cue {
+                    Cue::Beat => "b",
+                    Cue::Sound => "s",
+                };
+                let src = match v.src {
+                    Source::Free => "f",
+                    Source::Sound => "s",
+                    Source::Grid => "g",
+                };
+                use conductor::Why;
+                let why = if !v.cued {
+                    ""
+                } else {
+                    match v.why {
+                        Why::Beat => "B",
+                        Why::Hold => "H",
+                        Why::Low => "l",
+                        Why::Mid => "m",
+                        Why::High => "h",
+                        Why::Free => "f",
+                    }
+                };
+                write!(
+                    out,
+                    "{},{:?},{:?},{:?},{},{},{},{},{},{},{},{cue},{src},{why}",
+                    row.ms,
+                    row.flow,
+                    row.look,
+                    row.palette,
+                    row.beat,
+                    row.held,
+                    row.send_ms,
+                    row.reconnect,
+                    row.black,
+                    row.flashes,
+                    row.master
+                )?;
+                if row.ms >= next_audio {
+                    write!(
+                        out,
+                        ",{:.0},{:.0},{:.0},{:.0},{:.2}",
+                        h.low,
+                        h.mid,
+                        h.high,
+                        h.loud,
+                        h.grid.map_or(0., |g| g.confidence)
+                    )?;
+                    next_audio = row.ms + 100;
+                } else {
+                    write!(out, ",,,,,")?;
+                }
+                for (fresh, hit) in v.fresh_hits.into_iter().zip(h.hits) {
+                    write!(out, ",")?;
+                    if let Some(hit) = hit.filter(|_| fresh) {
+                        write!(out, "{:.0}:{:.2}", h.at_ms as f64 - hit.at_ms, hit.strength)?;
+                    }
+                }
+                writeln!(out)?;
+            }
             Err(RecvTimeoutError::Disconnected) => return out.flush(),
             Err(RecvTimeoutError::Timeout) => {}
         }
@@ -140,6 +190,8 @@ async fn full_queue_counts_loss_and_close_is_bounded() {
     for ms in 0..CAPACITY + 7 {
         assert!(log.push(Row {
             ms: ms as u64,
+            heard: conductor::audition_heard(0),
+            view: Conductor::new(&[], 7, None).view(),
             flow: Kind::Idle,
             look: LookId::Tide,
             palette: PaletteId::Embers,
@@ -159,4 +211,43 @@ async fn full_queue_counts_loss_and_close_is_bounded() {
         received.recv_timeout(Duration::from_secs(1)).unwrap(),
         CAPACITY
     );
+}
+
+#[test]
+fn audio_columns_are_sparse_and_hits_are_not_repeated() {
+    let (send, recv) = mpsc::channel();
+    let mut c = Conductor::new(&[], 7, None);
+    let mut h = conductor::audition_heard(40);
+    for ms in [0, 20, 100] {
+        h.at_ms = ms + 40;
+        c.step(&h, h.at_ms + 40);
+        let view = c.view();
+        send.send(Row {
+            ms,
+            heard: h,
+            view,
+            flow: view.kind,
+            look: view.look,
+            palette: view.palette,
+            beat: true,
+            held: false,
+            send_ms: 1,
+            reconnect: false,
+            black: false,
+            flashes: 0,
+            master: 1.,
+        })
+        .unwrap();
+    }
+    drop(send);
+    let mut out = Vec::new();
+    drain(recv, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let rows: Vec<Vec<_>> = text.lines().map(|l| l.split(',').collect()).collect();
+    assert!(rows.iter().all(|r| r.len() == 22));
+    assert_eq!(&rows[0][11..13], ["b", "g"]);
+    assert_eq!(rows[0][19], "40:0.90");
+    assert!(rows[1][14..].iter().all(|v| v.is_empty()));
+    assert_eq!(rows[2][18], "0.95");
+    assert!(rows[2][19..].iter().all(|v| v.is_empty()));
 }

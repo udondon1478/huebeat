@@ -21,8 +21,12 @@ impl AudioSource for Signal {
         let InputSelection::Synthetic { fixture } = input else {
             panic!("changed input")
         };
-        assert!(self.fixture.is_empty() || &self.fixture == fixture);
+        assert!(self.fixture.is_empty() || &self.fixture == fixture || self.fixture == "pause");
         self.fixture = fixture.clone();
+        #[cfg(feature = "isolated-desktop")]
+        if std::env::var_os("HUEBEAT_TEST_PAUSE").is_some() {
+            self.fixture = "pause".into();
+        }
         self.source.open(
             &InputSelection::Synthetic {
                 fixture: "click".into(),
@@ -51,7 +55,9 @@ impl AudioSource for Signal {
         } else {
             now
         };
-        if self.fixture == "unplug" && elapsed > 700 && !self.disconnected {
+        if self.fixture == "unplug" && elapsed > 700 && !self.disconnected
+            || self.fixture == "pause" && (10000..13000).contains(&elapsed)
+        {
             self.disconnected = true;
             return Ok(AudioRead::Lost {
                 at_ms: now,
@@ -63,7 +69,9 @@ impl AudioSource for Signal {
             if matches!(self.fixture.as_str(), "slow" | "slow100") {
                 b.captured_at_ms = real;
             }
-            if self.fixture == "silence" && elapsed < 300000 {
+            if self.fixture == "silence" && elapsed < 300000
+                || self.fixture == "pause" && (3000..7000).contains(&elapsed)
+            {
                 return Ok(AudioRead::Silent {
                     since_ms: self.epoch.unwrap(),
                     next_sample: b.first_sample + 960,

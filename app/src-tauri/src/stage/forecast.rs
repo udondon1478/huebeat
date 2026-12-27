@@ -36,6 +36,12 @@ impl Step {
 
     fn predict(&self, c: &Conductor) -> Forecast {
         // One sample every 80 ms, with headroom for scrolling between updates.
+        if c.view().src != conductor::Source::Grid {
+            return Forecast {
+                at_ms: self.at + 20,
+                frames: vec![],
+            };
+        }
         let frames = c
             .ahead(&self.heard, 10.4)
             .into_iter()
@@ -139,6 +145,8 @@ fn identical_delivered_frames_with_and_without_forecast() {
             heard = sound::quiet(at)
         }
         let actions = match i {
+            3000 => vec![Hand::Cue(Cue::Sound)],
+            3500 => vec![Hand::Cue(Cue::Beat)],
             400 | 2400 | 6800 => vec![Hand::Next],
             1350 => vec![Hand::Look(conductor::LookId::Call)],
             1600 => vec![Hand::Palette(conductor::PaletteId::Ice)],
@@ -166,7 +174,14 @@ fn identical_delivered_frames_with_and_without_forecast() {
         assert_eq!(frame.replay(&mut mirror), current);
         if i % 17 == 0 && !frame.black {
             let forecast = frame.predict(&mirror);
-            assert_eq!(forecast.frames.len(), 130);
+            assert_eq!(
+                forecast.frames.len(),
+                if mirror.view().src == conductor::Source::Grid {
+                    130
+                } else {
+                    0
+                }
+            );
             if i == 340 {
                 // Compare to an independent full-resolution preview before
                 // checking expiry and invalidation by a newer control.

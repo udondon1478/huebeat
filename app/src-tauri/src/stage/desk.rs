@@ -6,6 +6,7 @@ use view::SentLight;
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Control {
+    Cue(Option<Cue>),
     Panel,
     Keep,
     Next,
@@ -79,6 +80,7 @@ impl Desk {
             return Err(());
         }
         match action {
+            Control::Cue(_) => return Err(()),
             Control::Panel => self.panel = !self.panel,
             Control::Master(v) => self.master = v.min(100),
             Control::Adjust(d) => self.master = self.master.saturating_add_signed(d).min(100),
@@ -100,7 +102,7 @@ impl Desk {
             Control::Look(_) | Control::Palette(_) => {
                 let choice = match action {
                     Control::Look(i) if !low || i < 3 => Hand::Look(
-                        *[Drift, Rest, Tide, Pass, Swap, Heart, Call, Full]
+                        *[Drift, Rest, Tide, Pass, Swap, Heart, Call, Full, Rise]
                             .get(i)
                             .ok_or(())?,
                     ),
@@ -146,6 +148,19 @@ pub fn play_control(stage: tauri::State<'_, Arc<Stage>>, action: Control) -> Res
         return Ok(());
     }
     let (keep, low, allowed) = (p.keep, s.prefs.low, s.prefs.setup.strobe_allowed);
+    if let Control::Cue(choice) = action {
+        if low || s.desk.pending.len() >= 32 {
+            return Err(());
+        }
+        let cue = choice.unwrap_or(match s.prefs.cue {
+            Cue::Beat => Cue::Sound,
+            Cue::Sound => Cue::Beat,
+        });
+        s.desk.pending.push(Hand::Cue(cue));
+        s.prefs.cue = cue;
+        drop(s);
+        return stage.persist();
+    }
     s.desk.apply(action, now, low, allowed, keep)
 }
 
@@ -298,6 +313,7 @@ fn bounded_history_and_deadlines() {
     assert_eq!(a.night[359].rgb, [[0.1; 3]; 4]);
     let mut d = Desk::default();
     let mut c = conductor::Conductor::new(&[], 1, None);
+    c.hand(Hand::Cue(Cue::Sound));
     d.apply(Control::Palette(2), 0, false, false, false)
         .unwrap();
     d.apply(Control::Panel, 1, false, false, false).unwrap();
@@ -322,4 +338,8 @@ fn bounded_history_and_deadlines() {
         c.hand(action);
     }
     assert!(!d.panel && c.view().remaining_s == 0.);
+    for hand in [Hand::Next, Hand::Keep(true), Hand::Auto] {
+        c.hand(hand);
+        assert_eq!(c.view().cue, Cue::Sound);
+    }
 }

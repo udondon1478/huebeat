@@ -877,9 +877,9 @@ async fn recording_and_view_stalls_do_not_pause_frames() {
             .flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "csv")).unwrap();
         let data = fs::read_to_string(csv).unwrap();
         let mut lines = data.lines();
-        assert_eq!(lines.next().unwrap(), "ms,flow,look,palette,beat,held,send_ms,reconnect,black,flashes,master");
+        assert_eq!(lines.next().unwrap(), "ms,flow,look,palette,beat,held,send_ms,reconnect,black,flashes,master,cue,src,why,low,mid,high,loud,conf,hit_low,hit_mid,hit_high");
         let sent: Vec<u64> = lines.map(|line| {
-            assert_eq!(line.split(',').count(), 11);
+            assert_eq!(line.split(',').count(), 22);
             line.split_once(',').unwrap().0.parse().unwrap()
         }).collect();
         let received: Vec<_> = f.frames.lock().unwrap().iter().map(|(at, _)| *at).collect();

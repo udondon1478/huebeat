@@ -1,6 +1,6 @@
 use super::*;
 mod recording;
-use conductor::{Conductor, Kind, LookId, PaletteId};
+use conductor::{Conductor, Kind, LookId, PaletteId, Source};
 use core_types::{Delivery, LightChannel, LightFrame, OutputLamp, SinkHealth};
 use guard::{Guard, Policy};
 use recording::{Recording, Row};
@@ -81,7 +81,7 @@ fn record(dir: &Path, seed: u64) -> std::io::Result<BufWriter<std::fs::File>> {
     }
     writeln!(
         out,
-        "ms,flow,look,palette,beat,held,send_ms,reconnect,black,flashes,master"
+        "ms,flow,look,palette,beat,held,send_ms,reconnect,black,flashes,master,cue,src,why,low,mid,high,loud,conf,hit_low,hit_mid,hit_high"
     )?;
     Ok(out)
 }
@@ -187,9 +187,9 @@ impl Stage {
     ) {
         let places = crate::adapters::places(lamps);
         let seed = seed();
-        let (previewing, noise) = {
+        let (previewing, noise, cue) = {
             let s = self.inner.lock().unwrap();
-            (s.preview, s.prefs.noise_floor_db)
+            (s.preview, s.prefs.noise_floor_db, s.prefs.cue)
         };
         let out = if previewing {
             None
@@ -229,6 +229,7 @@ impl Stage {
         let start = self.clock.now_ms();
         let mut pending =
             std::collections::VecDeque::<(u64, u64, guard::Light, &'static str)>::with_capacity(8);
+        let mut initial_cue = Some(cue);
         let mut playing_since = None;
         loop {
             if !c.is_cancelled() {
@@ -238,7 +239,7 @@ impl Stage {
             }
             let now = self.clock.now_ms();
             due = now + 20;
-            let (strobe, actions) = match self.inner.try_lock() {
+            let (strobe, mut actions) = match self.inner.try_lock() {
                 Ok(mut s) => {
                     s.frame = Cancellation::default();
                     let enabled =
@@ -251,6 +252,9 @@ impl Stage {
                 Err(std::sync::TryLockError::WouldBlock) => (false, Vec::new()),
                 Err(std::sync::TryLockError::Poisoned(_)) => panic!("stage state poisoned"),
             };
+            if let Some(cue) = initial_cue.take() {
+                actions.insert(0, conductor::Hand::Cue(cue));
+            }
             conductor.set_low_stimulation(p.low);
             for &action in &actions {
                 conductor.hand(action);
@@ -305,6 +309,11 @@ impl Stage {
                 }
             }
             let v = show.view();
+            let kind = if v.open || previewing {
+                v.kind
+            } else {
+                Kind::Idle
+            };
             if !previewing {
                 if black || !actions.is_empty() {
                     since = now + 1;
@@ -376,7 +385,9 @@ impl Stage {
                 if let Some(log) = &out {
                     record_failed |= !log.push(Row {
                         ms: done - start,
-                        flow: v.kind,
+                        flow: kind,
+                        heard: h,
+                        view: v,
                         look: v.look,
                         palette: v.palette,
                         beat: h.grid.is_some(),
@@ -399,28 +410,35 @@ impl Stage {
                             archive.record(at, part, &rgb, kind);
                         }
                         if !black {
-                            archive.record(done, segment, &sent, flow(v.kind));
+                            archive.record(done, segment, &sent, flow(kind));
                         }
                     } else if !black {
                         if pending.len() == 8 {
                             pending.pop_front();
                         }
-                        pending.push_back((done, segment, sent.clone(), flow(v.kind)));
+                        pending.push_back((done, segment, sent.clone(), flow(kind)));
                     }
                 }
                 resumed = false;
                 let play = PlayView {
-                    flow: flow(v.kind),
+                    flow: flow(kind),
                     look: format!("{:?}", v.look),
                     palette: format!("{:?}", v.palette),
-                    w: v.w,
-                    beat: h.grid.map(|_| v.k),
-                    downbeat: h.grid.and_then(|g| g.downbeat),
-                    period_ms: h.grid.map(|g| g.period_ms),
+                    cue: v.cue,
+                    src: match v.src {
+                        Source::Grid => "grid",
+                        Source::Free => "free",
+                        Source::Sound => "sound",
+                    },
+                    open: v.open,
+                    ever: v.ever,
+                    beat: (v.src == Source::Grid).then_some(v.k),
+                    downbeat: v.downbeat,
+                    period_ms: v.period_ms,
                     started_ms: start,
                     connected_since_ms: Some(reconnected.unwrap_or(start)),
-                    confidence: h.grid.map_or(0., |g| g.confidence),
-                    anchor_ms: h.grid.map(|g| g.anchor_ms),
+                    confidence: v.confidence,
+                    anchor_ms: v.anchor_ms,
                     remaining_s: v.remaining_s,
                     keep: v.keep,
                     strength: p.strength,
@@ -459,7 +477,7 @@ impl Stage {
                     s.trouble.model = !previewing && missing;
                     s.trouble.lost = !previewing && lost;
                     s.trouble.audio_stopped = audio_stopped;
-                    if h.signal && v.kind == Kind::Idle {
+                    if h.signal && !v.open {
                         s.trouble.waiting.get_or_insert(now);
                     } else {
                         s.trouble.waiting = None
