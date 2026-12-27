@@ -174,7 +174,7 @@ fn rgb<'a>(out: &Light, expected: impl Iterator<Item = &'a str>, at: u64) {
     let mut e = expected;
     for v in out.iter().flatten() {
         let x = e.next().unwrap().parse::<f64>().unwrap();
-        assert!((x - v).abs() < 0.01, "{at} {v} != {x}");
+        assert!((x - v).abs() < 0.0005, "{at} {v} != {x}");
     }
     assert!(e.next().is_none());
 }
@@ -320,4 +320,71 @@ fn audition_does_not_rush_the_next_drive_beat() {
     c.sec.kind = Drive;
     c.clock.every = 4.;
     assert!(!c.entering_drive(true));
+}
+
+#[test]
+fn dim_contract() {
+    for (csv, expected) in [
+        (include_str!("../../../design/v2/contract/dim.csv"), 14880),
+        (
+            include_str!("../../../design/v2/contract/dim-start.csv"),
+            2148,
+        ),
+    ] {
+        let mut c = room(1, &[0., -0.8, 0.2, 0.8]);
+        let mut count = 0;
+        for p in rows(csv) {
+            let at = p[0].parse().unwrap();
+            let [low, mid, high, loud] = [1, 2, 3, 4].map(|i| p[i].parse().unwrap());
+            let f = Heard {
+                hits: [None; 3],
+                at_ms: at,
+                low,
+                mid,
+                high,
+                loud,
+                signal: p[5] == "1",
+                grid: None,
+            };
+            let out = c.step(&f, at + 50);
+            assert_eq!(p[6], format!("{:?}", c.sec.kind).to_lowercase(), "{at}");
+            let lit = out.iter().flatten().copied().fold(0., f64::max);
+            for (name, v, x) in [
+                ("env", Some(c.sec.env), p[7]),
+                ("top", c.sec.top, p[8]),
+                ("base", c.sec.base, p[9]),
+                ("still", Some(c.sec.still_for), p[10]),
+                ("want", Some(c.sec.dim), p[11]),
+                ("dim", Some(c.dim), p[12]),
+                ("lit", Some(lit), p[13]),
+            ] {
+                let x = x.parse::<f64>().ok();
+                assert_eq!(v.is_some(), x.is_some(), "{at} {name}");
+                if let (Some(v), Some(x)) = (v, x) {
+                    assert!((v - x).abs() < 0.0002, "{at} {name} {v} != {x}");
+                }
+            }
+            count += 1;
+        }
+        assert_eq!(count, expected);
+    }
+}
+
+#[test]
+fn audition_ignores_quiet_music() {
+    let mut c = single(None);
+    for i in 0..3000 {
+        let mut f = audition_heard(i * 20);
+        if i > 1500 {
+            f.low -= 40.;
+            f.mid -= 20.;
+            f.high -= 20.;
+            f.loud -= 20.;
+        }
+        c.step(&f, f.at_ms);
+    }
+    assert!(c.dim < 0.5);
+    c.audition(Full, 0.56, PaletteId::Embers);
+    c.step(&audition_heard(60000), 60000);
+    assert_eq!(c.dim, 1.);
 }
