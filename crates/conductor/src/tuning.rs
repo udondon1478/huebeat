@@ -58,6 +58,59 @@ mod dim {
     pub(super) const BULB: f64 = 0.5;
     pub(super) const WOKE: f64 = 0.6;
 }
+mod arrive {
+    pub(super) const MUTE: f64 = 0.8;
+    pub(super) const TENSE: f64 = 0.5;
+    pub(super) const HOLE: f64 = 0.75;
+    pub(super) const DEEP: f64 = 10.0;
+    pub(super) const SPAN: f64 = 6.0;
+    pub(super) const LATE: f64 = 0.12;
+    pub(super) const LOW: f64 = 3.5;
+    pub(super) const LOUD: f64 = 1.5;
+    pub(super) const APART: f64 = 5.0;
+    pub(super) const FILL: f64 = 20.0;
+    pub(super) const CALM: f64 = 10.0;
+    pub(super) const SOFT: f64 = 4.0;
+    pub(super) const FAINT: [f64; 2] = [-7.0, -3.0];
+    pub(super) const SINK: f64 = 1.2;
+    pub(super) const ANEW: f64 = 1.0;
+    pub(super) const RESUME: f64 = 20.0;
+    pub(super) const RENEW: f64 = 20.0;
+    pub(super) const PROMPT: [f64; 2] = [0.6, 1.3];
+    pub(super) const VAIN: f64 = 12.0;
+    pub(super) const SURE: [f64; 2] = [0.36, 0.8];
+    pub(super) const HELD: [f64; 3] = [3.0, 0.5, 2.0];
+    pub(super) const EARLY: f64 = 1.2;
+    pub(super) const SHORT: f64 = 3.5;
+    pub(super) const TRIAL: f64 = 3.5;
+    pub(super) const NEAR: f64 = 3.0;
+    pub(super) const SAME: f64 = 8.0;
+    pub(super) const TONE: f64 = 3.0;
+    pub(super) const BY: f64 = 2.0;
+    pub(super) const BACK: f64 = 8.0;
+    pub(super) const REST: f64 = 5.0;
+    pub(super) const THIN: f64 = 9.0;
+    pub(super) const AGE: f64 = 40.0;
+    pub(super) const GAP: f64 = 1.15;
+    pub(super) const LOOK: f64 = 40.0;
+    pub(super) const GOING: f64 = 29.0;
+    pub(super) const RISE: f64 = 2.0;
+    pub(super) const AGAIN: f64 = 45.0;
+    pub(super) const SOON: f64 = 8.0;
+    pub(super) const OVER: f64 = 1.4;
+    pub(super) const UNDER: f64 = -1.0;
+    pub(super) const FULL: f64 = 28.0;
+    pub(super) const STAY: f64 = 38.0;
+}
+mod tier {
+    pub(super) const FROM: f64 = 0.35;
+    pub(super) const TO: f64 = 0.7;
+    pub(super) const LOW: f64 = 0.7;
+    pub(super) const BULB: f64 = 0.78;
+    pub(super) const FALL: f64 = 7.0;
+    pub(super) const SLOW: f64 = 8.0;
+    pub(super) const THIN: [f64; 2] = [4.0, 7.0];
+}
 mod breath {
     pub(super) const BASE: f64 = 0.42;
     pub(super) const DEPTH: f64 = 0.42;
@@ -210,7 +263,7 @@ impl LookId {
         }
     }
 }
-const SPARK: f64 = 0.3;
+const SPARK: f64 = 0.4;
 const FINE: f64 = 0.22;
 const SNARE: f64 = 0.4;
 const APART: f64 = 4.0;
