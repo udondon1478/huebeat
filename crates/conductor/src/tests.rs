@@ -300,3 +300,24 @@ fn every_contract() {
         c.t += 0.1;
     }
 }
+
+#[test]
+fn entering_drive_uses_the_previous_spacing() {
+    let mut c = single(None);
+    c.sec.kind = Drive;
+    c.clock.every = 1.;
+    assert!(!c.entering_drive(true));
+    c.clock.every = 4.;
+    assert_eq!(c.every(Drive, 0.02), 1.);
+    assert!(c.entering_drive(true));
+    assert!(!c.entering_drive(false));
+}
+
+#[test]
+fn audition_does_not_rush_the_next_drive_beat() {
+    let mut c = single(None);
+    c.audition(Drift, 0.56, PaletteId::Embers);
+    c.sec.kind = Drive;
+    c.clock.every = 4.;
+    assert!(!c.entering_drive(true));
+}

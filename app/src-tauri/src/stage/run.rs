@@ -229,8 +229,8 @@ fn ahead_advances_the_rendered_beat_by_the_selected_delay() {
         times
     };
     let early = beats(120);
-    // Ten beats in the window, with the first downbeat at 6380 ms.
-    assert_eq!(early, [6380, 8380]);
+    // At this groove level the ribbon lights every other beat.
+    assert_eq!(early, [5380, 6380, 7380, 8380, 9380]);
     assert_eq!(
         beats(40),
         early.into_iter().map(|t| t + 80).collect::<Vec<_>>()

@@ -30,6 +30,7 @@ mod cue {
 mod soft {
     pub(super) const LOW: f64 = 0.22;
     pub(super) const HIGH: f64 = 0.38;
+    pub(super) const SLOW: f64 = 0.5;
 }
 mod ramp {
     pub(super) const BARS: f64 = 1.5;
@@ -223,7 +224,7 @@ fn solo(id: LookId) -> f64 {
         Rise => 2.0,
     }
 }
-/// 流れと力強くで、既定と違う間隔の光り方。
+/// 「流れ」の強さが soft::SLOW 未満の時だけ、既定と違う間隔の光り方。
 fn slow(id: LookId) -> Option<f64> {
     match id {
         Drift => Some(4.0),

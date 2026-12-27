@@ -435,6 +435,10 @@ struct Aim {
     tension: f64,
 }
 impl Conductor {
+    fn entering_drive(&self, changed: bool) -> bool {
+        self.fixed.is_none() && changed && self.sec.kind == Drive && self.clock.every > 1.
+    }
+
     fn spacing(&mut self, kind: Kind) -> f64 {
         if self.fixed.is_some() {
             return solo(self.look);
@@ -456,7 +460,9 @@ impl Conductor {
             return 4.;
         }
         if matches!(kind, Groove | Drive) {
-            n = slow(self.look).unwrap_or(n);
+            if kind == Groove && self.sec.heat < soft::SLOW {
+                n = slow(self.look).unwrap_or(n);
+            }
             if self.bias < 1. {
                 n = (2. * n).min(4.);
             } else if self.bias > 1. {
@@ -818,6 +824,7 @@ impl Conductor {
             self.level = self.level.max(0.45);
         }
         let kind = self.sec.kind;
+        let enter = self.entering_drive(ev.changed);
         let every = self.every(kind, dt);
         let quiet = |after| !fixed && (!self.gate.open || self.gate.calm > after);
         self.clock.step(
@@ -825,7 +832,7 @@ impl Conductor {
             output_at_ms as f64,
             clock::Options {
                 every,
-                swift: ev.drop > 0.45 || ev.back,
+                swift: ev.drop > 0.45 || ev.back || enter,
                 cue: self.cue,
                 ahead: self.ahead,
                 still: self.low_stimulation || (!fixed && !self.gate.ever),
