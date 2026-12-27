@@ -32,7 +32,8 @@ cargo test --locked --release -p listen -p audio-capture --lib -j 6 -- --include
 
 - Windows の20ms生成専用スレッドでは、開始時に let _audio = listen::AudioThread::register().ok() を実行し、終了まで保持する。MMCSS の Audio に登録し、Drop で解除する。UI スレッドや推定スレッドには登録しない。推定側は優先度を通常より下げる。登録できない環境では高負荷時の期限は未保証。
 - Listener::new(rate, channels, first_ms, Neural::live(Final0::load(dir)?)?) に選択済みのチャンネルを渡す。push はインターリーブされたフレームを受け取り、20msごとの末尾時刻で Heard を返す。入力の中断・シーク・形式変更時には新しい Listener と BeatSource を作る。無音の区間もゼロを供給する。
-- 推定は最大1件。800ms超でそのセッション中は2秒間隔・確信度0.85倍。推定が古くなると確信度を減らし3秒で破棄。ステータスは source().stats()。通常時は6秒窓の末尾から1.3秒、低速時は2.2秒を超えると減衰する。
+- 実時間の推定は最大1件で、通常は1秒間隔。推定が3回続けて800msを超えると2秒間隔になり、5回続けて600ms未満になると1秒間隔に戻る。戻ってから音声の5分以内にまた2秒間隔になると、次の復帰に必要な連続回数を倍にする（最大40回）。5分を超えてからの再移行では5回に戻す。source().stats() の last_ms は推定だけの所要時間で、共有モデルの順番待ちと格子の計算を含まない。slow は現在2秒間隔かを表す。
+- 結果を受け取ってから推定間隔に0.5秒を足した時間までは確信度を保ち、そこから1.7秒かけて直線的に0まで下げて格子を破棄する。2秒間隔に切り替わっても確信度に一律の割引はしない。0.4秒を超える無音の後に音が戻ったら、その途切れまでの音だけで計算した格子を隠す。
 - wav と wav_csv は PCM / float WAV 用。Neural::offline は毎秒の計算を待つ。20ms未満の末尾は捨てる。CSV は contract の列順で、拍は毎正秒のスナップショット。拍が無ければ3欄を空にして確信度0。rehearse からはこの列またはコールバックを使用できる。
 - audio_capture::monitor_all() の各 Probe::read() でチャンネル別にレベル、または OpenReason を取得する。準備の終了時に全 Probe を破棄する。
 - 再現手順は examples/quality/README.md、種類別の測定は RESULTS.md。
