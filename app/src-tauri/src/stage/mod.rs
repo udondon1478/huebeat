@@ -69,7 +69,7 @@ struct State {
     preview: bool,
     emitting: Option<String>,
     shown_cap: Option<u8>,
-    release_by: Option<Instant>,
+    retry_release_until: Option<Instant>,
     black_revision: u64,
     saving_cue: bool,
 }
@@ -203,7 +203,7 @@ impl Stage {
                 preview: false,
                 emitting: None,
                 shown_cap: None,
-                release_by: None,
+                retry_release_until: None,
                 black_revision: 0,
                 saving_cue: false,
             }),
@@ -279,7 +279,7 @@ impl Stage {
         let mut s = self.inner.lock().unwrap();
         let now = self.clock.now_ms();
         // While a release is pending, another toggle requests darkness again.
-        let release = !force && s.prefs.blackout && s.release_by.is_none();
+        let release = !force && s.prefs.blackout && s.retry_release_until.is_none();
         if s.invalid || (release && now.saturating_sub(s.last_black) < 400) {
             return false;
         }
@@ -288,7 +288,7 @@ impl Stage {
         s.view.blackout_at_start = false;
         s.desk.release(now);
         s.desk.panel = false;
-        s.release_by = release.then(|| Instant::now() + Duration::from_millis(200));
+        s.retry_release_until = release.then(|| Instant::now() + Duration::from_millis(200));
         s.prefs.blackout = true;
         s.emitting = None;
         s.shown_cap = None;
@@ -333,11 +333,11 @@ impl Stage {
         mut remove: impl FnMut(&Path) -> std::io::Result<()>,
     ) -> Result<(), ()> {
         let _write = self.writer.lock().unwrap();
-        let (mut prefs, release_by, revision) = {
+        let (mut prefs, retry_release_until, revision) = {
             let s = self.inner.lock().unwrap();
-            (s.prefs.clone(), s.release_by, s.black_revision)
+            (s.prefs.clone(), s.retry_release_until, s.black_revision)
         };
-        let release = release_by.is_some();
+        let release = retry_release_until.is_some();
         after_snapshot();
         let marker = self.dir.join("blackout.pending");
         let mark_black = || crate::settings::write_atomic(&marker, b"black");
@@ -354,7 +354,7 @@ impl Stage {
             };
             let mut s = self.inner.lock().unwrap();
             if s.black_revision == revision {
-                s.release_by = None;
+                s.retry_release_until = None;
             }
             return result.map_err(|_| ());
         }
@@ -365,15 +365,12 @@ impl Stage {
                 mark_black()?;
             }
             prefs.save(&self.dir)?;
-            if let Some(deadline) = release_by {
-                // Only deletion is retryable. Never sleep with the frame lock held.
+            if let Some(deadline) = retry_release_until {
+                // Always try once, even after a slow save. Only retries have a deadline.
                 let mut waits = [5, 10, 15].into_iter();
                 loop {
                     if self.inner.lock().unwrap().black_revision != revision {
                         return Ok(());
-                    }
-                    if Instant::now() >= deadline {
-                        return Err(std::io::ErrorKind::TimedOut.into());
                     }
                     match remove(&marker) {
                         Ok(()) => break,
@@ -386,6 +383,9 @@ impl Stage {
                                 return Err(e);
                             }
                             std::thread::sleep(delay);
+                            if Instant::now() >= deadline {
+                                return Err(e);
+                            }
                         }
                     }
                 }
@@ -394,15 +394,12 @@ impl Stage {
             }
             Ok(())
         };
-        let mut failed = save().is_err();
+        let failed = save().is_err();
         let recording_blackout = prefs.blackout || release;
         let mut s = self.inner.lock().unwrap();
-        // A filesystem call can outlast the deadline or race a new blackout.
+        // A filesystem call can race a new blackout.
         // Restore the marker before handing the writer to the next request.
         let superseded = release && s.black_revision != revision;
-        if !superseded && release_by.is_some_and(|d| Instant::now() >= d) {
-            failed = true;
-        }
         if (failed && recording_blackout) || superseded {
             drop(s);
             let _ = mark_black();
@@ -412,7 +409,7 @@ impl Stage {
             if release && !failed {
                 s.prefs.blackout = false;
             }
-            s.release_by = None;
+            s.retry_release_until = None;
         }
         s.trouble.save_failed = failed;
         if !failed {

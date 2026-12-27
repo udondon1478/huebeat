@@ -217,9 +217,57 @@ fn blackout_release_retries_only_while_current() {
         .unwrap();
     assert!(stage.view().blackout && make().view().blackout);
     request();
-    stage.inner.lock().unwrap().release_by = Some(Instant::now());
-    assert!(stage.persist_using(|| {}, |_| panic!("expired")).is_err());
+    stage.inner.lock().unwrap().retry_release_until = Some(Instant::now());
+    let mut attempts = 0;
+    assert!(stage
+        .persist_using(
+            || {},
+            |_| {
+                attempts += 1;
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            }
+        )
+        .is_err());
+    assert_eq!(attempts, 1);
     assert!(stage.view().blackout && make().view().blackout);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn slow_blackout_release_accepts_success_unless_superseded() {
+    let dir = location();
+    let clock = Arc::new(ManualClock::default());
+    let make = || {
+        Stage::new(
+            clock.clone(),
+            Arc::new(Service::new(dir.clone(), clock.clone())),
+            dir.clone(),
+            PathBuf::new(),
+            &crate::settings::defaults().settings,
+        )
+    };
+    let stage = make();
+    for supersede in [false, true] {
+        stage.black(true);
+        clock.advance(500);
+        assert!(stage.begin_black(false));
+        stage
+            .persist_using(
+                || std::thread::sleep(Duration::from_millis(210)),
+                |path| {
+                    assert!(stage.view().blackout);
+                    std::fs::remove_file(path)?;
+                    if supersede {
+                        assert!(stage.begin_black(true));
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert!(!stage.inner.lock().unwrap().trouble.save_failed);
+        assert_eq!(stage.view().blackout, supersede);
+        assert_eq!(make().view().blackout, supersede);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
