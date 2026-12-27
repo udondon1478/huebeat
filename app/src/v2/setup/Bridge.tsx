@@ -21,6 +21,7 @@ function reason(p: NonNullable<SetupView['problem']>) {
 }
 export function Bridge({s,screen,send}:{s:SetupView,screen:string,send:(a:Action)=>void}){
   const [selected,select]=useState('')
+  const [confirmRepair,setConfirmRepair]=useState(false)
   const [retry,setRetry]=useState('')
   const find=screen==='setup-find', press=screen==='setup-press', ok=screen==='setup-pressed'
   const seconds=s.pairing_seconds
@@ -31,6 +32,13 @@ export function Bridge({s,screen,send}:{s:SetupView,screen:string,send:(a:Action
   const chosen=rows.find(r=>r.key===selected)??rows[0]
   const message=s.problem&&reason(s.problem)
   const again=()=>send(find?'find':'areas')
+  if(find&&s.registry_unreadable)return <>
+    <h1>登録を読めません</h1>
+    <p>元の登録ファイルは別名で残します。登録し直すと、使うブリッジと灯を選び直せます。</p>
+    <div className="body">{confirmRepair&&<p>今の登録を別名で残し、準備をやり直しますか？</p>}</div>
+    <footer><span/>{confirmRepair?<><button onClick={()=>setConfirmRepair(false)}>やめる</button>
+      <button className="go" onClick={()=>{setConfirmRepair(false);send({repair_registry:{confirmed:true}})}}>別名で残して準備へ</button></>
+      :<button onClick={()=>setConfirmRepair(true)}>読めない登録を別名で残して、登録し直す</button>}</footer></>
   if(find&&s.trust){
     const {ip,fingerprint_sha256}=s.trust
     return <>

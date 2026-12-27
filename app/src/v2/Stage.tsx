@@ -10,7 +10,7 @@ import { Setup } from './setup/Setup'
 export type SetupView = {
   inherited:boolean[],
   lit:boolean, searching:boolean, input_label:string,
-  complete: [boolean,boolean,boolean,boolean], discoveries: Discovery[], selected_bridge: Bridge | null, trust: Trust | null,
+  registry_unreadable: boolean, complete: [boolean,boolean,boolean,boolean], discoveries: Discovery[], selected_bridge: Bridge | null, trust: Trust | null,
   problem: 'timeout'|'identity'|'save_failed'|'unreachable'|'button_not_pressed'|'key_rejected'|'certificate_changed'|{unsupported:number}|'no_area'|'area_gone'|'lamp_unmapped'|'area_busy'|{stream_failed:string}|null,
   devices: Device[], meters: number[], input: Input | null, signal_ms: number,
   noise_floor_db: number | null, measuring_ms: number | null, bridges: BridgeStatus[],
@@ -35,7 +35,7 @@ export type AppView = {
   trouble: string | null, blackout: boolean, pending: number, restored: boolean
 }
 export type Action = 'find'|'areas'|'lamps'|'dark'|'retry_lamp'|'done'|'restore'|'close'|{pair:string}|{registered:string}|{migrate_bridge:string}|{area:number}|{omit:string}|{place:{id:string,x:number}}|{allow_strobe:boolean}|
- 'enable_shortcut' | 'sound' | 'bright' | 'noise' | 'accept_input' | 'confirm' | 'black' | 'end' | 'start' | 'records' | 'diagnostics' | {archive_restore:{reset_lights:true}} |
+ 'enable_shortcut' | 'sound' | 'bright' | 'noise' | 'accept_input' | 'confirm' | 'black' | 'end' | 'start' | 'records' | 'diagnostics' | {repair_registry:{confirmed:true}} | {archive_restore:{reset_lights:true}} |
  {select: number} | {low: boolean} | {cap: number} | {ahead: number}
 
 export function Stage(){

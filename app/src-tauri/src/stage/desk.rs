@@ -135,6 +135,10 @@ impl Desk {
 
 #[tauri::command]
 pub fn play_control(stage: tauri::State<'_, Arc<Stage>>, action: Control) -> Result<(), ()> {
+    control(&stage, action)
+}
+
+pub(super) fn control(stage: &Arc<Stage>, action: Control) -> Result<(), ()> {
     let mut s = stage.inner.lock().unwrap();
     let now = stage.clock.now_ms();
     if matches!(action, Control::Strobe(false)) {
@@ -149,7 +153,12 @@ pub fn play_control(stage: tauri::State<'_, Arc<Stage>>, action: Control) -> Res
     }
     let (keep, low, allowed) = (p.keep, s.prefs.low, s.prefs.setup.strobe_allowed);
     if let Control::Cue(choice) = action {
-        if low || s.desk.pending.len() >= 32 {
+        if low {
+            return Err(());
+        }
+        // Only the final choice before the next frame affects the conductor.
+        s.desk.pending.retain(|h| !matches!(h, Hand::Cue(_)));
+        if s.desk.pending.len() >= 32 {
             return Err(());
         }
         let cue = choice.unwrap_or(match s.prefs.cue {
@@ -158,8 +167,21 @@ pub fn play_control(stage: tauri::State<'_, Arc<Stage>>, action: Control) -> Res
         });
         s.desk.pending.push(Hand::Cue(cue));
         s.prefs.cue = cue;
-        drop(s);
-        return stage.persist();
+        if !s.saving_cue {
+            s.saving_cue = true;
+            drop(s);
+            let worker = stage.clone();
+            if std::thread::Builder::new()
+                .name("save-cue".into())
+                .spawn(move || worker.save_cue())
+                .is_err()
+            {
+                let mut s = stage.inner.lock().unwrap();
+                s.saving_cue = false;
+                s.trouble.cue_save_failed = true;
+            }
+        }
+        return Ok(());
     }
     s.desk.apply(action, now, low, allowed, keep)
 }

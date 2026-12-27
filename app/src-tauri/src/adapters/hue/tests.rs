@@ -259,7 +259,7 @@ async fn pairing_replaces_orphaned_fixture_key_with_corrupt_legacy_file() {
     fs::write(&legacy, b"bridge = [broken").unwrap();
     let mut reopened = Service::new(fixture.dir.clone(), fixture.clock.clone());
     reopened.fixture_keys = fixture.service.fixture_keys.clone();
-    reopened.repair_registry().unwrap();
+    reopened.repair_registry(|| Ok(())).unwrap();
     let trust = reopened.probe_endpoint(fixture.endpoint).await.unwrap();
     fixture
         .clip

@@ -7,6 +7,7 @@ pub struct Trouble {
     pub excluded: usize,
     pub unplaced: usize,
     pub save_failed: bool,
+    pub cue_save_failed: bool,
     pub shortcut: bool,
     pub model: bool,
     pub record: bool,
@@ -22,6 +23,8 @@ impl Trouble {
                 Some("音の処理が止まりました。演奏を始め直してください")
             } else if self.lost {
                 Some("音の入力が外れています")
+            } else if self.cue_save_failed {
+                Some("動き方を保存できません。演奏は続けます")
             } else if self.shortcut {
                 Some("消灯キーを登録できません。ほかのアプリの設定を確認してください")
             } else if self

@@ -154,6 +154,11 @@ struct Controls {
 }
 
 impl Controls {
+    fn render(&self, show: &mut Conductor, heard: &core_types::Heard, now: u64) -> guard::Light {
+        show.set_low_stimulation(self.low);
+        show.step(heard, now + self.ahead_ms)
+    }
+
     fn strobe_allowed(s: &State) -> bool {
         !s.preview && s.prefs.setup.strobe_allowed && s.prefs.confirmed && !s.prefs.low
     }
@@ -174,6 +179,61 @@ impl Controls {
             dark_test: s.view.screen == "setup-dark",
         }
     }
+}
+
+#[test]
+fn ahead_advances_the_rendered_beat_by_the_selected_delay() {
+    let dir = super::tests::location();
+    let clock = Arc::new(core_types::sim::ManualClock::default());
+    let stage = Stage::new(
+        clock.clone(),
+        Arc::new(Service::new(dir.clone(), clock)),
+        dir,
+        PathBuf::new(),
+        &crate::settings::defaults().settings,
+    );
+    let beats = |ahead_ms| {
+        let controls = {
+            let mut s = stage.inner.lock().unwrap();
+            s.prefs.low = false;
+            s.prefs.ahead_ms = ahead_ms;
+            Controls::read(&s)
+        };
+        let mut show = Conductor::new(
+            &[core_types::LampPlace {
+                lamp: "fixture".into(),
+                kind: core_types::LampKind::Ribbon,
+                x: 0.,
+            }],
+            7,
+            None,
+        );
+        let mut times = vec![];
+        for now in (20..=10000).step_by(20) {
+            let mut heard = conductor::audition_heard(now - 10);
+            heard.hits = [None; 3];
+            heard.grid = Some(core_types::BeatGrid {
+                period_ms: 500.,
+                anchor_ms: (now / 500 * 500) as f64,
+                downbeat: None,
+                confidence: 1.,
+            });
+            let light = controls.render(&mut show, &heard, now);
+            let v = show.view();
+            if now > 5000 && v.cued {
+                assert_eq!(v.src, Source::Grid);
+                assert!(light[0].iter().any(|x| *x > 0.));
+                times.push(now);
+            }
+        }
+        times
+    };
+    let early = beats(120);
+    assert_eq!(early.len(), 10);
+    assert_eq!(
+        beats(40),
+        early.into_iter().map(|t| t + 80).collect::<Vec<_>>()
+    );
 }
 
 impl Stage {
@@ -297,8 +357,7 @@ impl Stage {
                 preview.audition(LookId::Tide, 1., PaletteId::Embers);
                 &mut preview
             };
-            show.set_low_stimulation(p.low);
-            let mut light = show.step(&h, now + p.ahead_ms);
+            let mut light = p.render(show, &h, now);
             if let Some(id) = &identify {
                 for (lamp, rgb) in lamps.iter().zip(&mut light) {
                     *rgb = if !p.dark_test && &lamp.id == id {

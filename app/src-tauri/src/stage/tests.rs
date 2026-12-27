@@ -34,7 +34,7 @@ impl Stage {
     }
 }
 
-fn location() -> PathBuf {
+pub(super) fn location() -> PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);
     std::env::temp_dir().join(format!(
         "stage-test-{}-{}",
@@ -355,7 +355,46 @@ fn damaged_registration_returns_to_bridge_setup() {
     assert_eq!(std::fs::read(&path).unwrap(), before);
     let after = Preferences::load(&dir, &old).unwrap();
     assert!(after.confirmed && after.ready() && after.blackout);
-    assert_eq!(std::fs::read(registry).unwrap(), b"{broken");
+    assert!(stage.view().setup.registry_unreadable);
+    assert!(stage
+        .reset_registration(false, setup::Recovery::Registry)
+        .is_err());
+    let journal = dir.join("hue-restore-v1.json");
+    std::fs::write(&journal, b"{").unwrap();
+    assert!(stage
+        .reset_registration(true, setup::Recovery::Registry)
+        .is_err());
+    std::fs::remove_file(journal).unwrap();
+    std::fs::write(&registry, b"{}").unwrap();
+    assert!(stage
+        .reset_registration(true, setup::Recovery::Registry)
+        .is_err());
+    assert_eq!(std::fs::read(&registry).unwrap(), b"{}");
+    std::fs::write(&registry, b"{broken").unwrap();
+    assert_eq!(std::fs::read(&registry).unwrap(), b"{broken");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    stage
+        .reset_registration(true, setup::Recovery::Registry)
+        .unwrap();
+    assert!(!stage.view().setup.registry_unreadable);
+    assert!(!registry.exists());
+    let backup = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .find(|f| {
+            f.file_name()
+                .to_string_lossy()
+                .starts_with("bridges-v1.corrupt-")
+        })
+        .unwrap();
+    assert_eq!(std::fs::read(backup.path()).unwrap(), b"{broken");
+    let reset = Preferences::load(&dir, &old).unwrap();
+    assert!(reset.blackout && !reset.confirmed && reset.target.is_none());
+    assert_eq!(reset.next(), "setup-find");
+    assert!(stage.hue.list().unwrap().is_empty());
+    assert!(stage
+        .reset_registration(true, setup::Recovery::Registry)
+        .is_err());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -376,4 +415,132 @@ impl Stage {
         let _view = self.inner.lock().unwrap();
         std::thread::sleep(Duration::from_millis(1500));
     }
+}
+
+fn playing_stage() -> Arc<Stage> {
+    let dir = location();
+    let clock = Arc::new(ManualClock::default());
+    let stage = Stage::new(
+        clock.clone(),
+        Arc::new(Service::new(dir.clone(), clock)),
+        dir,
+        PathBuf::new(),
+        &crate::settings::defaults().settings,
+    );
+    {
+        let mut s = stage.inner.lock().unwrap();
+        s.view.screen = "play";
+        s.view.play = Some(PlayView {
+            streaming: true,
+            ..Default::default()
+        });
+        s.prefs.low = false;
+        s.prefs.setup.strobe_allowed = true;
+    }
+    stage
+}
+
+fn wait_for_cue(stage: &Stage) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while stage.inner.lock().unwrap().saving_cue {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn unavailable_cue_destination_warns_without_blackout() {
+    let stage = playing_stage();
+    let file = stage.dir.join("performance.json");
+    std::fs::create_dir_all(&file).unwrap();
+    desk::control(&stage, desk::Control::Cue(None)).unwrap();
+    wait_for_cue(&stage);
+    assert!(stage.view().trouble.unwrap().contains("動き方"));
+    {
+        let s = stage.inner.lock().unwrap();
+        assert!(!s.prefs.blackout && !s.frame.is_cancelled());
+        assert!(s.prefs.setup.strobe_allowed && s.view.play.as_ref().unwrap().streaming);
+        assert_eq!(s.prefs.cue, Cue::Sound);
+    }
+    assert!(!stage.dir.join("blackout.pending").exists());
+    std::fs::remove_dir(&file).unwrap();
+    desk::control(&stage, desk::Control::Cue(Some(Cue::Beat))).unwrap();
+    wait_for_cue(&stage);
+    assert!(stage.view().trouble.is_none());
+    assert_eq!(
+        Preferences::load(&stage.dir, &crate::settings::defaults().settings)
+            .unwrap()
+            .cue,
+        Cue::Beat
+    );
+    std::fs::remove_dir_all(&stage.dir).unwrap();
+}
+
+#[tokio::test]
+async fn blackout_interrupts_frames_while_cue_writer_is_blocked() {
+    let stage = playing_stage();
+    let frame = stage.inner.lock().unwrap().frame.clone();
+    let (locked, ready) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let writer = stage.clone();
+    let held = std::thread::spawn(move || {
+        let _guard = writer.writer.lock().unwrap();
+        locked.send(()).unwrap();
+        resume.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    ready.recv().unwrap();
+    for _ in 0..65 {
+        desk::control(&stage, desk::Control::Cue(None)).unwrap();
+    }
+    let action = stage.clone();
+    let off = tokio::spawn(async move { setup::operate(&action, setup::Action::Black).await });
+    time::timeout(Duration::from_secs(2), async {
+        while !frame.is_cancelled() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(stage.view().blackout);
+    release.send(()).unwrap();
+    held.join().unwrap();
+    off.await.unwrap().unwrap();
+    wait_for_cue(&stage);
+    let saved = Preferences::load(&stage.dir, &crate::settings::defaults().settings).unwrap();
+    assert_eq!(saved.cue, Cue::Sound);
+    assert!(saved.blackout);
+    std::fs::remove_dir_all(&stage.dir).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn locked_preferences_keep_the_previous_file_until_the_last_choice_can_be_saved() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let stage = playing_stage();
+    stage.persist().unwrap();
+    let file = stage.dir.join("performance.json");
+    let original = std::fs::read(&file).unwrap();
+    // Readers allow writes but not deletion, so atomic replacement must fail.
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(&file)
+        .unwrap();
+    desk::control(&stage, desk::Control::Cue(Some(Cue::Sound))).unwrap();
+    wait_for_cue(&stage);
+    assert!(!stage.view().blackout);
+    assert!(stage.view().trouble.unwrap().contains("動き方"));
+    assert_eq!(std::fs::read(&file).unwrap(), original);
+    drop(lock);
+
+    let guard = stage.writer.lock().unwrap();
+    for _ in 0..64 {
+        desk::control(&stage, desk::Control::Cue(None)).unwrap();
+    }
+    drop(guard);
+    wait_for_cue(&stage);
+    let saved = Preferences::load(&stage.dir, &crate::settings::defaults().settings).unwrap();
+    assert_eq!(saved.cue, Cue::Sound);
+    assert!(!saved.blackout && stage.view().trouble.is_none());
+    std::fs::remove_dir_all(&stage.dir).unwrap();
 }

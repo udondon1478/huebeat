@@ -793,12 +793,24 @@ impl Service {
         }))
     }
 
-    #[cfg(test)]
-    pub fn repair_registry(&self) -> Result<(), Fault> {
+    pub(crate) fn repair_registry(
+        &self,
+        prepare: impl FnOnce() -> std::io::Result<()>,
+    ) -> Result<(), Fault> {
         let _mutation = self
             .mutations
             .try_lock()
             .map_err(|_| failure(FaultCode::Busy, "A bridge setup operation is active"))?;
+        let _lease = self.lease_lock()?;
+        // Another process may have fixed the registration since startup.
+        if !self.registry_unreadable()
+            || self.read_journal()?.is_some()
+            || !self.registry_path().is_file()
+            || read_json::<BTreeMap<Id, Entry>>(&self.registry_path()).is_ok()
+        {
+            return Err(save_fault());
+        }
+        prepare().map_err(|_| save_fault())?;
         self.archive_bad_registry()
     }
 

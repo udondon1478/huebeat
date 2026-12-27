@@ -70,6 +70,7 @@ struct State {
     emitting: Option<String>,
     shown_cap: Option<u8>,
     releasing: bool,
+    saving_cue: bool,
 }
 impl Stage {
     pub fn begin_close(&self) -> bool {
@@ -202,6 +203,7 @@ impl Stage {
                 emitting: None,
                 shown_cap: None,
                 releasing: false,
+                saving_cue: false,
             }),
             wake: Default::default(),
             #[cfg(test)]
@@ -235,6 +237,7 @@ impl Stage {
                 play.reconnect_ms = Some(self.clock.now_ms().saturating_sub(start));
             }
         }
+        v.setup.registry_unreadable = self.hue.registry_unreadable();
         v.setup.input = Some(p.input.clone());
         v.setup.target = p.target.clone();
         v.setup.cap = p.cap;
@@ -266,10 +269,15 @@ impl Stage {
         v
     }
     pub fn black(&self, force: bool) {
+        if self.begin_black(force) {
+            let _ = self.persist();
+        }
+    }
+    fn begin_black(&self, force: bool) -> bool {
         let mut s = self.inner.lock().unwrap();
         let now = self.clock.now_ms();
         if s.invalid || (s.prefs.blackout && !force && now.saturating_sub(s.last_black) < 400) {
-            return;
+            return false;
         }
         s.last_black = now;
         s.view.blackout_at_start = false;
@@ -281,8 +289,31 @@ impl Stage {
         s.shown_cap = None;
         s.frame.cancel();
         self.wake.notify_one();
-        drop(s);
-        let _ = self.persist();
+        true
+    }
+
+    // One outstanding writer per stage, regardless of how many times T is pressed.
+    // Snapshot only under the same writer lock as blackout and setup. A pending
+    // blackout (including release) owns persistence of the entire preferences.
+    fn save_cue(&self) {
+        loop {
+            let _write = self.writer.lock().unwrap();
+            let prefs = {
+                let mut s = self.inner.lock().unwrap();
+                if s.prefs.blackout || self.hue.registry_unreadable() {
+                    s.saving_cue = false;
+                    return;
+                }
+                s.prefs.clone()
+            };
+            let failed = prefs.save(&self.dir).is_err();
+            let mut s = self.inner.lock().unwrap();
+            s.trouble.cue_save_failed = failed;
+            if s.prefs.cue == prefs.cue {
+                s.saving_cue = false;
+                return;
+            }
+        }
     }
     // Serialize disk writes, but never hold the performance lock over fsync.
     fn persist(&self) -> Result<(), ()> {
@@ -299,8 +330,7 @@ impl Stage {
         // is unreadable. Persist blackout independently of the progress marks.
         if self.hue.registry_unreadable() {
             let result = if prefs.blackout {
-                std::fs::create_dir_all(&self.dir)
-                    .and_then(|_| std::fs::write(&marker, b"black"))
+                std::fs::create_dir_all(&self.dir).and_then(|_| std::fs::write(&marker, b"black"))
             } else {
                 Ok(())
             };
@@ -310,7 +340,8 @@ impl Stage {
         }
         let failed = prefs.save(&self.dir).is_err()
             || (marker.exists() && std::fs::remove_file(&marker).is_err());
-        if failed {
+        let recording_blackout = prefs.blackout || release;
+        if failed && recording_blackout {
             let _ = std::fs::write(marker, b"black");
         }
         let mut s = self.inner.lock().unwrap();
@@ -319,11 +350,16 @@ impl Stage {
         }
         s.releasing = false;
         s.trouble.save_failed = failed;
+        if !failed {
+            s.trouble.cue_save_failed = false;
+        }
         if failed {
-            s.prefs.blackout = true;
             s.prefs.setup.strobe_allowed = false;
-            s.frame.cancel();
-            self.wake.notify_one();
+            if recording_blackout {
+                s.prefs.blackout = true;
+                s.frame.cancel();
+                self.wake.notify_one();
+            }
             return Err(());
         }
         Ok(())

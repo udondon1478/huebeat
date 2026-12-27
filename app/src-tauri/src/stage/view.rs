@@ -19,6 +19,7 @@ pub struct AppView {
 }
 #[derive(Default, Clone, Serialize)]
 pub struct SetupView {
+    pub registry_unreadable: bool,
     pub inherited: [bool; 4],
     pub lit: bool,
     pub input_label: String,

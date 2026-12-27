@@ -147,6 +147,7 @@ pub enum Action {
     Records,
     Diagnostics,
     ArchiveRestore { reset_lights: bool },
+    RepairRegistry { confirmed: bool },
     EnableShortcut,
 }
 #[tauri::command]
@@ -197,6 +198,10 @@ pub(crate) async fn operate(stage: &Arc<Stage>, action: Action) -> Result<AppVie
     match action {
         Action::Restore => stage.retry_restore().await?,
         Action::ArchiveRestore { reset_lights } => stage.archive_restore(reset_lights)?,
+        Action::RepairRegistry { confirmed } => {
+            stage.reset_registration(confirmed, Recovery::Registry)?;
+            stage.continue_setup();
+        }
         Action::Diagnostics => stage.save_diagnostics()?,
         Action::Find | Action::Lamps | Action::Done | Action::Sound | Action::Bright => {
             stage.stop().await;
@@ -296,7 +301,13 @@ pub(crate) async fn operate(stage: &Arc<Stage>, action: Action) -> Result<AppVie
             stage.persist()?;
         }
         Action::End => stage.stop().await,
-        Action::Black => stage.black(false),
+        Action::Black => {
+            if stage.begin_black(false) {
+                let stage = stage.clone();
+                // The frame is cancelled already. Keep disk waits off the IPC executor.
+                let _ = tokio::task::spawn_blocking(move || stage.persist()).await;
+            }
+        }
         Action::Records => {
             let dir = stage.dir.join("performances");
             std::fs::create_dir_all(&dir).map_err(|_| ())?;
@@ -540,13 +551,28 @@ impl Stage {
     }
 }
 
+pub(super) enum Recovery {
+    Registry,
+    Restore,
+}
+
 impl Stage {
     pub(crate) fn archive_restore(self: &Arc<Self>, reset_lights: bool) -> Result<(), ()> {
+        self.reset_registration(reset_lights, Recovery::Restore)?;
+        self.continue_setup();
+        Ok(())
+    }
+
+    pub(super) fn reset_registration(&self, confirmed: bool, recovery: Recovery) -> Result<(), ()> {
         let _write = self.writer.lock().unwrap();
         let mut s = self.inner.lock().unwrap();
-        if !reset_lights || s.active.is_some() || s.closing
-            || !matches!(s.view.screen, "endfail" | "error")
-        {
+        let eligible = match recovery {
+            Recovery::Registry => {
+                s.view.screen == "setup-find" && !s.invalid && self.hue.registry_unreadable()
+            }
+            Recovery::Restore => matches!(s.view.screen, "endfail" | "error"),
+        };
+        if !confirmed || s.active.is_some() || s.closing || !eligible {
             return Err(());
         }
         // Never resume automatically after the move, even if the process
@@ -562,11 +588,16 @@ impl Stage {
         next.target = None;
         next.confirmed = false;
         let mut written = false;
-        if self.hue.archive_restore(|| {
+        let prepare = || {
             next.save(&self.dir)?;
             written = true;
             Ok(())
-        }).is_err() {
+        };
+        let result = match recovery {
+            Recovery::Registry => self.hue.repair_registry(prepare),
+            Recovery::Restore => self.hue.archive_restore(prepare),
+        };
+        if result.is_err() {
             if written {
                 let _ = s.prefs.save(&self.dir);
             }
@@ -585,9 +616,6 @@ impl Stage {
         s.view.play = None;
         s.view.setup = Default::default();
         s.page("setup-find");
-        drop(s);
-        drop(_write);
-        self.continue_setup();
         Ok(())
     }
 }
