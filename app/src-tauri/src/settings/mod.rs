@@ -83,7 +83,6 @@ impl Store {
     }
 }
 
-#[cfg(test)]
 pub(crate) fn archive_corrupt(path: &Path) -> io::Result<()> {
     if !path.try_exists()? {
         return Ok(());
