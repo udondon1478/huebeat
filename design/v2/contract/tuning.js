@@ -1,6 +1,6 @@
 // Render the same look parameters, section rules and palette table for Rust.
 // The public LOOKS array has a separate, fixed audition order.
-module.exports = function tuning({ T, LOOKS, PALETTES, LEVEL, HEAT, EVEN, GATE, CUE, SPARK, FINE, SNARE }) {
+module.exports = function tuning({ T, LOOKS, PALETTES, LEVEL, HEAT, EVEN, GATE, CUE, SPARK, FINE, SNARE, APART, EVENLY }) {
   const cap = s => s[0].toUpperCase() + s.slice(1)
   const number = n => Number.isInteger(n) ? n + '.0' : String(n)
   const ids = Object.keys(LOOKS)
@@ -9,7 +9,7 @@ module.exports = function tuning({ T, LOOKS, PALETTES, LEVEL, HEAT, EVEN, GATE, 
     lines.push('mod ' + id + ' {')
     for (const [key, value] of Object.entries(values)) {
       const name = key.replace(/[A-Z]/g, c => '_' + c).toUpperCase()
-      lines.push('    pub(super) const ' + name + ': f64 = ' + number(value) + ';')
+      lines.push('    pub(super) const ' + name + (Array.isArray(value) ? ': [f64; ' + value.length + '] = [' + value.map(number).join(', ') + '];' : ': f64 = ' + number(value) + ';'))
     }
     lines.push('}')
   }
@@ -21,7 +21,7 @@ module.exports = function tuning({ T, LOOKS, PALETTES, LEVEL, HEAT, EVEN, GATE, 
   for (const id of ids) lines.push('            ' + cap(id) + ' => ' + number(EVEN[id]) + ',')
   lines.push('        }', '    }', '    fn fits(self, k: Kind) -> bool {', '        match self {')
   for (const id of ids) lines.push('            ' + cap(id) + ' => matches!(k, ' + LOOKS[id].in.map(cap).join(' | ') + '),')
-  lines.push('        }', '    }', '}', 'const SPARK: f64 = ' + number(SPARK) + ';', 'const FINE: f64 = ' + number(FINE) + ';', 'const SNARE: f64 = ' + number(SNARE) + ';',
+  lines.push('        }', '    }', '}', 'const SPARK: f64 = ' + number(SPARK) + ';', 'const FINE: f64 = ' + number(FINE) + ';', 'const SNARE: f64 = ' + number(SNARE) + ';', 'const APART: f64 = ' + number(APART) + ';', 'const EVENLY: f64 = ' + number(EVENLY) + ';',
     'const HEAT: [f64; 2] = [' + HEAT.map(number).join(', ') + '];',
     '/// 流れと力強くは HEAT で決めるので None。', 'fn level(k: Kind) -> Option<f64> {', '    match k {')
   for (const [k, v] of Object.entries(LEVEL)) lines.push('        ' + cap(k) + ' => Some(' + number(v) + '),')
