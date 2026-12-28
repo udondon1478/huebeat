@@ -1,7 +1,16 @@
 // node --experimental-strip-types --test src/v2/play/keys.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { shortcut, relative } from './keys.ts'
+import { shortcut, relative, releasePointerFocus } from './keys.ts'
+
+test('persistent controls release pointer focus and retain keyboard focus', () => {
+  let blurred = 0
+  const currentTarget = { blur: () => blurred++ }
+  releasePointerFocus({ detail: 0, currentTarget })
+  assert.equal(blurred, 0)
+  releasePointerFocus({ detail: 1, currentTarget })
+  assert.equal(blurred, 1)
+})
 
 globalThis.HTMLElement = class {
   constructor(tag) {

@@ -1,3 +1,8 @@
+// Keyboard activation produces a click with detail zero. Keep its focus.
+export function releasePointerFocus(e: { detail: number, currentTarget: { blur(): void } }) {
+  if (e.detail > 0) e.currentTarget.blur()
+}
+
 // Called from the window handler, including during Japanese composition.
 export function shortcut(
   e: KeyboardEvent,

@@ -1,5 +1,5 @@
 import { beatText } from './beat'
-import { shortcut as playKey, relative } from './keys'
+import { shortcut as playKey, relative, releasePointerFocus } from './keys'
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import type { AppView, PlayView } from '../Stage'
@@ -450,8 +450,11 @@ export function Play({
           <section className="styles" aria-label="自動演出">
             <header>
               <b>自動演出</b>
-              <span>{s.low ? 'おだやか出力の間は設定だけ保存します' : '色は次の大きな一打から変わります'}</span>
-              <button onClick={() => control({ style: { color: enableAll, duck: enableAll, looks: enableAll } })}>
+              <span>{s.low ? 'おだやか出力の間は設定だけ保存します' : '色は次の大きな一打から変わります'}。次回も残ります</span>
+              <button onClick={(e) => {
+                releasePointerFocus(e)
+                void control({ style: { color: enableAll, duck: enableAll, looks: enableAll } })
+              }}>
                 {enableAll ? '全部入れる' : '全部切る'}
               </button>
             </header>
@@ -462,7 +465,10 @@ export function Play({
                 ['looks', '型', '山場に塗り替えを足す'],
               ] as const).map(([key, title, hint]) => (
                 <button key={key} className={on(p.style[key])} aria-pressed={p.style[key]}
-                  onClick={() => control({ style: { [key]: !p.style[key] } })}>
+                  onClick={(e) => {
+                    releasePointerFocus(e)
+                    void control({ style: { [key]: !p.style[key] } })
+                  }}>
                   <b>{title}　{p.style[key] ? '入' : '切'}</b>
                   <small>{hint}</small>
                 </button>

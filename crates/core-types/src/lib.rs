@@ -8,9 +8,15 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Style {
+    #[serde(default = "enabled")]
     pub color: bool,
+    #[serde(default = "enabled")]
     pub duck: bool,
+    #[serde(default = "enabled")]
     pub looks: bool,
+}
+fn enabled() -> bool {
+    true
 }
 impl std::fmt::Display for Style {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

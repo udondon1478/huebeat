@@ -399,9 +399,11 @@
   .styles > div button {
     background: var(--key);
     border-radius: 7px;
-    padding: 6px;
+    padding: 10px;
   }
-  .styles small { display: block; font-size: 12px; }
+  .styles button:not(.on):hover { background: var(--key2); }
+  .styles button.on:hover { filter: brightness(1.1); }
+  .styles small { display: block; font-size: 12px; color: var(--sub); }
   .pads {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));

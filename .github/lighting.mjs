@@ -56,6 +56,15 @@ await delay(800)
 if(!await run("!!document.querySelector('.styles')"))throw Error('no panel')
 await snap('hand')
 await size(1024,720);await snap('small');await size(1280,840)
+// Exercise the four mounted buttons through both click paths.
+assert.equal(await run("document.querySelectorAll('.styles button').length"),4)
+for(let i=0;i<4;i++){
+ const button="document.querySelectorAll('.styles button')["+i+"]"
+ assert(await run("(()=>{const b="+button+";b.focus();b.click();return b===document.activeElement})()"))
+ await delay(300)
+ assert(await run("(()=>{const b="+button+";b.focus();b.dispatchEvent(new MouseEvent('click',{detail:1,bubbles:true}));return b!==document.activeElement})()"))
+ await delay(300)
+}
 await run("document.querySelector('.styles header button').click()")
 await delay(500)
 assert.equal(await run("document.querySelectorAll('.styles [aria-pressed=true]').length"),0)
@@ -95,8 +104,8 @@ const rows=lines.map(line=>{
 })
 const summary={}
 const gap=times=>times.reduce((max,t,i)=>i?Math.max(max,t-times[i-1]):max,0)
-const first=rows.findIndex(r=>r.style==='s000')
-const second=rows.findIndex((r,i)=>i>first && r.style==='s111')
+const second=rows.findIndex(r=>+r.ms>300000 && r.style==='s111')
+const first=rows.findIndex(r=>+r.ms>=+rows[second].ms-600000)
 const third=rows.findIndex((r,i)=>i>second && r.style!=='s111')
 assert(first>=0 && second>first && third>second)
 const starts=[first,second,third]

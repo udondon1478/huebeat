@@ -67,6 +67,15 @@ fn legacy_performance_defaults_to_beat_and_persists_sound() {
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["cue"], "sound");
     assert_eq!(Preferences::load(&dir, &old).unwrap().cue, Cue::Sound);
+    for (name, bits) in [("color", "s100"), ("duck", "s010"), ("looks", "s001")] {
+        let mut partial = saved.clone();
+        partial["style"] = serde_json::json!({"color":false,"duck":false,"looks":false});
+        partial["style"].as_object_mut().unwrap().remove(name);
+        std::fs::write(&path, serde_json::to_vec(&partial).unwrap()).unwrap();
+        let loaded = Preferences::load(&dir, &old).unwrap();
+        assert_eq!(loaded.style.to_string(), bits);
+        assert_eq!((loaded.cap, loaded.cue), (84, Cue::Sound));
+    }
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(dir).unwrap();
 }
@@ -657,7 +666,11 @@ fn unavailable_cue_destination_warns_without_blackout() {
     std::fs::create_dir_all(&file).unwrap();
     desk::control(&stage, desk::Control::Cue(None)).unwrap();
     wait_for_cue(&stage);
-    assert!(stage.view().trouble.unwrap().contains("設定を保存できません"));
+    assert!(stage
+        .view()
+        .trouble
+        .unwrap()
+        .contains("設定を保存できません"));
     {
         let s = stage.inner.lock().unwrap();
         assert!(!s.prefs.blackout && !s.frame.is_cancelled());
@@ -741,7 +754,11 @@ fn locked_preferences_keep_the_previous_file_until_the_last_choice_can_be_saved(
     desk::control(&stage, desk::Control::Cue(Some(Cue::Sound))).unwrap();
     wait_for_cue(&stage);
     assert!(!stage.view().blackout);
-    assert!(stage.view().trouble.unwrap().contains("設定を保存できません"));
+    assert!(stage
+        .view()
+        .trouble
+        .unwrap()
+        .contains("設定を保存できません"));
     assert_eq!(std::fs::read(&file).unwrap(), original);
     drop(lock);
 
