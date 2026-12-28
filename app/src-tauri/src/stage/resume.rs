@@ -23,10 +23,19 @@ pub struct Preferences {
     pub low: bool,
     #[serde(default)]
     pub cue: Cue,
+    #[serde(default = "initial_style")]
+    pub style: conductor::Style,
     pub ahead_ms: u64,
     pub noise_floor_db: Option<f32>,
     pub confirmed: bool,
     pub blackout: bool,
+}
+pub(super) fn initial_style() -> conductor::Style {
+    conductor::Style {
+        color: true,
+        duck: true,
+        looks: true,
+    }
 }
 impl Preferences {
     pub fn load(dir: &Path, old: &PublicSettings) -> std::io::Result<Self> {
@@ -40,6 +49,7 @@ impl Preferences {
                 cap: 100,
                 low: old.output.low_stimulation,
                 cue: Cue::Beat,
+                style: initial_style(),
                 ahead_ms: 40,
                 noise_floor_db: None,
                 confirmed: false,

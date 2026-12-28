@@ -8,6 +8,8 @@ const rows = file => fs.readFileSync(path.join(dir, 'contract', file), 'utf8')
   .trim().split(/\r?\n/).slice(1).map(line => line.split(','))
 const grids = rows('grids.csv'), ops = rows('ops.csv')
 const c = new Conductor([{x:0, strip:true}, {x:-.8}, {x:.2}, {x:.8}], 7)
+const bits = process.argv[2]
+if (bits) c.setStyle({color: bits[0] === '1', duck: bits[1] === '1', looks: bits[2] === '1'})
 const d = new Desk(.5), g = new Guard(4)
 d.strobe_allowed = true
 const changes=rows('hits.csv'), hits=Array.from({length:3},()=>({at_ms:-1e9,strength:0}))

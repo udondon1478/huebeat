@@ -7,6 +7,11 @@ use view::SentLight;
 #[serde(rename_all = "snake_case")]
 pub enum Control {
     Cue(Option<Cue>),
+    Style {
+        color: Option<bool>,
+        duck: Option<bool>,
+        looks: Option<bool>,
+    },
     Panel,
     Keep,
     Next,
@@ -80,7 +85,7 @@ impl Desk {
             return Err(());
         }
         match action {
-            Control::Cue(_) => return Err(()),
+            Control::Cue(_) | Control::Style { .. } => return Err(()),
             Control::Panel => self.panel = !self.panel,
             Control::Master(v) => self.master = v.min(100),
             Control::Adjust(d) => self.master = self.master.saturating_add_signed(d).min(100),
@@ -102,7 +107,7 @@ impl Desk {
             Control::Look(_) | Control::Palette(_) => {
                 let choice = match action {
                     Control::Look(i) if !low || i < 3 => Hand::Look(
-                        *[Drift, Rest, Tide, Pass, Swap, Heart, Call, Full, Rise]
+                        *[Drift, Rest, Tide, Pass, Swap, Heart, Call, Full, Rise, Wipe]
                             .get(i)
                             .ok_or(())?,
                     ),
@@ -152,7 +157,20 @@ pub(super) fn control(stage: &Arc<Stage>, action: Control) -> Result<(), ()> {
         return Ok(());
     }
     let (keep, low, allowed) = (p.keep, s.prefs.low, s.prefs.setup.strobe_allowed);
-    if let Control::Cue(choice) = action {
+    if let Control::Style { color, duck, looks } = action {
+        s.desk.pending.retain(|h| !matches!(h, Hand::Style(_)));
+        if s.desk.pending.len() >= 32 {
+            return Err(());
+        }
+        let prev = s.prefs.style;
+        let style = conductor::Style {
+            color: color.unwrap_or(prev.color),
+            duck: duck.unwrap_or(prev.duck),
+            looks: looks.unwrap_or(prev.looks),
+        };
+        s.prefs.style = style;
+        s.desk.pending.push(Hand::Style(style));
+    } else if let Control::Cue(choice) = action {
         if low {
             return Err(());
         }
@@ -167,23 +185,24 @@ pub(super) fn control(stage: &Arc<Stage>, action: Control) -> Result<(), ()> {
         });
         s.desk.pending.push(Hand::Cue(cue));
         s.prefs.cue = cue;
-        if !s.saving_cue {
-            s.saving_cue = true;
-            drop(s);
-            let worker = stage.clone();
-            if std::thread::Builder::new()
-                .name("save-cue".into())
-                .spawn(move || worker.save_cue())
-                .is_err()
-            {
-                let mut s = stage.inner.lock().unwrap();
-                s.saving_cue = false;
-                s.trouble.cue_save_failed = true;
-            }
-        }
-        return Ok(());
+    } else {
+        return s.desk.apply(action, now, low, allowed, keep);
     }
-    s.desk.apply(action, now, low, allowed, keep)
+    if !s.saving_cue {
+        s.saving_cue = true;
+        drop(s);
+        let worker = stage.clone();
+        if std::thread::Builder::new()
+            .name("save-cue".into())
+            .spawn(move || worker.save_cue())
+            .is_err()
+        {
+            let mut s = stage.inner.lock().unwrap();
+            s.saving_cue = false;
+            s.trouble.cue_save_failed = true;
+        }
+    }
+    Ok(())
 }
 
 // Independent of the fast view. Keep just one actual sample per score column

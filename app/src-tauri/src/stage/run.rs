@@ -86,7 +86,7 @@ fn record(
     }
     writeln!(
         out,
-        "ms,flow,look,palette,beat,held,send_ms,reconnect,black,flashes,master,cue,src,why,low,mid,high,loud,conf,hit_low,hit_mid,hit_high"
+        "ms,flow,look,palette,beat,held,send_ms,reconnect,black,flashes,master,cue,src,why,low,mid,high,loud,conf,hit_low,hit_mid,hit_high,style,duck"
     )?;
     Ok(out)
 }
@@ -283,6 +283,9 @@ fn ahead_advances_the_rendered_beat_by_the_selected_delay() {
             });
             let light = controls.render(&mut show, &heard, now);
             let v = show.view();
+            if !previewing && !black {
+                review.capture(now - start, segment, v.changes);
+            }
             if now > 5000 && v.cued {
                 assert_eq!(v.src, Source::Grid);
                 assert!(light[0].iter().any(|x| *x > 0.));
@@ -311,9 +314,14 @@ impl Stage {
     ) {
         let places = crate::adapters::places(lamps);
         let seed = seed();
-        let (previewing, noise, cue) = {
+        let (previewing, noise, cue, style) = {
             let s = self.inner.lock().unwrap();
-            (s.preview, s.prefs.noise_floor_db, s.prefs.cue)
+            (
+                s.preview,
+                s.prefs.noise_floor_db,
+                s.prefs.cue,
+                s.prefs.style,
+            )
         };
         let mut review = notes::Review::default();
         let out = if previewing {
@@ -378,6 +386,7 @@ impl Stage {
             };
             if let Some(cue) = initial_cue.take() {
                 actions.insert(0, conductor::Hand::Cue(cue));
+                actions.insert(0, conductor::Hand::Style(style));
             }
             conductor.set_low_stimulation(p.low);
             for &action in &actions {
@@ -576,6 +585,7 @@ impl Stage {
                     look: format!("{:?}", v.look),
                     palette: format!("{:?}", v.palette),
                     cue: v.cue,
+                    style: v.style,
                     src: match v.src {
                         Source::Grid => "grid",
                         Source::Free => "free",
@@ -667,6 +677,7 @@ impl Stage {
             self.inner.lock().unwrap().trouble.record = true;
         }
         if !previewing {
+            review.finish_pull();
             self.archive.lock().unwrap().review = Some(Arc::new(Mutex::new(review)));
         }
     }

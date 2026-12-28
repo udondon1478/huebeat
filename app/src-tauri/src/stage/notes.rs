@@ -4,12 +4,14 @@ mod tests;
 use conductor::{ConductorView, Kind, LookId, PaletteId};
 use std::collections::{BTreeMap, VecDeque};
 
-const LIMIT: usize = 2000;
+const LIMIT: usize = 4000;
 
 #[derive(Clone, Copy, Serialize, Debug, PartialEq, Eq)]
 enum Event {
     Peak,
     Palette,
+    Swap,
+    Pull(u64),
     Look,
     Hit,
 }
@@ -18,7 +20,7 @@ impl Event {
     fn priority(self) -> usize {
         match self {
             Self::Peak => 2,
-            Self::Palette | Self::Look => 1,
+            Self::Swap | Self::Pull(_) | Self::Palette | Self::Look => 1,
             Self::Hit => 0,
         }
     }
@@ -31,7 +33,7 @@ struct Scene {
     flow: Kind,
     look: LookId,
     palette: PaletteId,
-    style: u8, // Reserved for the three independent colour/build/pattern flags.
+    style: conductor::Style,
 }
 
 struct Span {
@@ -53,7 +55,7 @@ struct Moment {
     flow: &'static str,
     look: String,
     palette: String,
-    style: u8,
+    style: conductor::Style,
     nearest: Option<(u64, Event)>,
     choice: Option<Choice>,
 }
@@ -63,7 +65,7 @@ pub(super) struct Review {
     pub path: Arc<std::sync::OnceLock<PathBuf>>,
     spans: Vec<Span>,
     events: [VecDeque<(u64, Event)>; 3],
-    last_strike: Option<f64>,
+    pull: Option<(u64, u64)>,
     saved: BTreeMap<u64, Moment>,
 }
 
@@ -80,28 +82,50 @@ impl Review {
         self.events[rank].push_back((ms, event));
     }
 
+    pub fn finish_pull(&mut self) {
+        if let Some((at, _)) = self.pull.take() {
+            let end = self.spans.last().map_or(at, |s| s.end);
+            self.push(at, Event::Pull(end.saturating_sub(at)));
+        }
+    }
+
+    // Capture transitions even when a late frame cannot be sent.
+    pub fn capture(&mut self, ms: u64, segment: u64, changes: conductor::Changes) {
+        if changes.peak {
+            self.push(ms, Event::Peak);
+        }
+        if changes.palette {
+            self.push(ms, Event::Palette);
+        }
+        if changes.swap {
+            self.push(ms, Event::Swap);
+        }
+        if changes.look.is_some() {
+            self.push(ms, Event::Look);
+        }
+        if changes.hit {
+            self.push(ms, Event::Hit);
+        }
+        if self.pull.is_some_and(|(_, part)| part != segment) {
+            self.finish_pull();
+        }
+        if changes.pull {
+            self.pull = Some((ms, segment));
+        }
+        if changes.release {
+            if let Some((at, _)) = self.pull.take() {
+                self.push(at, Event::Pull(ms.saturating_sub(at)));
+            }
+        }
+    }
+
     pub fn observe(&mut self, ms: u64, segment: u64, flow: Kind, v: ConductorView) {
         let scene = Scene {
             flow,
             look: v.look,
             palette: v.palette,
-            style: 0,
+            style: v.style,
         };
-        let prev = self.spans.last().map(|s| s.scene);
-        if flow == Kind::Peak && prev.is_none_or(|s| s.flow != Kind::Peak) {
-            self.push(ms, Event::Peak);
-        }
-        if prev.is_some_and(|s| s.palette != scene.palette) {
-            self.push(ms, Event::Palette);
-        }
-        if prev.is_some_and(|s| s.look != scene.look) {
-            self.push(ms, Event::Look);
-        }
-        // The first delivered frame after ev.hit, even if the original frame was dropped.
-        if v.last_strike.is_some() && v.last_strike != self.last_strike {
-            self.push(ms, Event::Hit);
-        }
-        self.last_strike = v.last_strike;
         if let Some(last) = self.spans.last_mut().filter(|s| s.segment == segment) {
             last.end = ms;
             if last.scene == scene {

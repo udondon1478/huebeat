@@ -130,6 +130,7 @@ impl Stage {
             cap: 100,
             low: true,
             cue: Cue::Beat,
+            style: resume::initial_style(),
             ahead_ms: 40,
             noise_floor_db: None,
             confirmed: false,
@@ -330,7 +331,7 @@ impl Stage {
             let failed = prefs.save(&self.dir).is_err();
             let mut s = self.inner.lock().unwrap();
             s.trouble.cue_save_failed = failed;
-            if s.prefs.cue == prefs.cue {
+            if s.prefs.cue == prefs.cue && s.prefs.style == prefs.style {
                 s.saving_cue = false;
                 return;
             }

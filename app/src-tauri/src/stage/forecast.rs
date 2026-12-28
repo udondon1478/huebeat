@@ -138,13 +138,14 @@ fn identical_delivered_frames_with_and_without_forecast() {
     let make = || Conductor::new(&lamps, 12345, None);
     let (mut plain, mut live, mut mirror) = (make(), make(), make());
     let (mut a, mut b) = (guard::Guard::new(4), guard::Guard::new(4));
-    for i in 0..7500 {
+    for i in 0..30000 {
         let at = i * 20;
         let mut heard = conductor::audition_heard(at);
         if (900..1100).contains(&i) {
             heard = sound::quiet(at)
         }
         let actions = match i {
+            0 => vec![Hand::Style(super::resume::initial_style())],
             3000 => vec![Hand::Cue(Cue::Sound)],
             3500 => vec![Hand::Cue(Cue::Beat)],
             400 | 2400 | 6800 => vec![Hand::Next],

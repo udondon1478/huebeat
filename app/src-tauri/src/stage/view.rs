@@ -91,6 +91,7 @@ pub struct PlayView {
     pub look: String,
     pub palette: String,
     pub cue: Cue,
+    pub style: conductor::Style,
     pub src: &'static str,
     pub open: bool,
     pub ever: bool,

@@ -23,7 +23,7 @@ export type PlayView = {
   strobe_held:boolean, strobe_cooldown_ms:number, connected_since_ms:number|null,
   started_ms:number, confidence:number, anchor_ms:number|null,
   flow: string, look: string, palette: string, beat: number | null,
-  cue: 'beat' | 'sound', src: 'grid' | 'sound' | 'free', open: boolean, ever: boolean,
+  style: { color: boolean, duck: boolean, looks: boolean }, cue: 'beat' | 'sound', src: 'grid' | 'sound' | 'free', open: boolean, ever: boolean,
   downbeat: number | null, period_ms: number | null, remaining_s: number, keep: boolean,
   strength: number, master: number, sent: RGB[], ahead: RGB[][], at_ms: number,
   reconnect_ms: number | null, signal: boolean, held: boolean, streaming: boolean

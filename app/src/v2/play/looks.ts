@@ -38,7 +38,7 @@ export const wave = (x: number) => 0.5 - 0.5 * Math.cos(2 * Math.PI * x),
       : Math.exp(-(p - 0.12) * d) * clamp((1 - p) * 8)
   }
 export const SOLO: Record<string, number> = {
-  drift: 4, rest: 4, tide: 2, pass: 2, swap: 2, heart: 1, call: 1, full: 1, rise: 2,
+  drift: 4, rest: 4, tide: 2, pass: 2, swap: 2, heart: 1, call: 1, full: 1, rise: 2, wipe: 1,
 }
 export function tail(run: number, span: number, d: number) {
   const p = Math.min(run / span, 0.985)
@@ -154,6 +154,7 @@ export const T = {
     key: 0.55,
     tint: 1,
   },
+  wipe: { decay: 3, beats: 4, lead: 0.2, leadDepth: 0.8, base: 0.5, depth: 0.28 },
 }
 const turn = (a: number[], k: number) => a[((k % a.length) + a.length) % a.length]
 // 主役の形。立ち上がりが無い時は、ゆっくりした息に替わる
@@ -299,6 +300,18 @@ export const LOOKS: Record<string, Pattern> = {
       return L.lead
         ? lead(q.lead + q.leadSlope * s.tension, q.leadDepth, q.decay, s, c)
         : [q.base + q.slope * s.tension + q.depth * noise(s.t / q.period, L.all * q.spread), c, 0]
+    },
+  },
+  wipe: {
+    name: '塗り替え',
+    in: ['drive', 'peak'],
+    beat: 1,
+    f: (L, s) => {
+      const q = T.wipe
+      const b = ((s.k % q.beats) + q.beats) % q.beats
+      const side = ((Math.floor(s.k / q.beats) % 2) + 2) % 2
+      const c = b >= (L.lead ? 0 : 1 + L.i % (q.beats - 1)) ? side : 1 - side
+      return L.lead ? lead(q.lead, q.leadDepth, q.decay, s, c) : [q.base + q.depth * s.hit(q.decay), c, 0]
     },
   },
 }

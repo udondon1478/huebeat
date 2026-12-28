@@ -6,6 +6,22 @@ pub mod sim;
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Style {
+    pub color: bool,
+    pub duck: bool,
+    pub looks: bool,
+}
+impl std::fmt::Display for Style {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "s{}{}{}",
+            self.color as u8, self.duck as u8, self.looks as u8
+        )
+    }
+}
+
 /// Preferred timing source for lighting cues.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

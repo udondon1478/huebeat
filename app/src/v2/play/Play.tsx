@@ -14,6 +14,7 @@ type Action =
   | 'keep'
   | 'auto'
   | 'panel'
+  | { style: Partial<PlayView['style']> }
   | { cue: PlayView['cue'] | null }
   | { look: number }
   | { palette: number }
@@ -240,6 +241,7 @@ export function Play({
   const label = s.devices.find((d) => d.id === device)?.label
   const flow = p.flow === '待つ' ? '音を待っています' : p.flow
   const look = p.look.toLowerCase()
+  const enableAll = !Object.values(p.style).some(Boolean)
   const m = p.brightness
   const detail = black
     ? view.blackout_at_start
@@ -424,7 +426,7 @@ export function Play({
                 onClick={() => control({ look: i })}
               >
                 <b>{LOOKS[id].name}</b>
-                <kbd>{i + 1}</kbd>
+                <kbd>{(i + 1) % 10}</kbd>
                 <canvas />
               </button>
             ))}
@@ -445,6 +447,28 @@ export function Play({
               </button>
             ))}
           </div>
+          <section className="styles" aria-label="自動演出">
+            <header>
+              <b>自動演出</b>
+              <span>{s.low ? 'おだやか出力の間は設定だけ保存します' : '色は次の大きな一打から変わります'}</span>
+              <button onClick={() => control({ style: { color: enableAll, duck: enableAll, looks: enableAll } })}>
+                {enableAll ? '全部入れる' : '全部切る'}
+              </button>
+            </header>
+            <div>
+              {([
+                ['color', '色', '大きな一打で部屋の色が動く'],
+                ['duck', '溜め', '低音が抜けると電球が暗くなる'],
+                ['looks', '型', '山場に塗り替えを足す'],
+              ] as const).map(([key, title, hint]) => (
+                <button key={key} className={on(p.style[key])} aria-pressed={p.style[key]}
+                  onClick={() => control({ style: { [key]: !p.style[key] } })}>
+                  <b>{title}　{p.style[key] ? '入' : '切'}</b>
+                  <small>{hint}</small>
+                </button>
+              ))}
+            </div>
+          </section>
         </div>
       )}
     </main>

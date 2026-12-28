@@ -60,19 +60,22 @@ fn audition() {
 }
 #[test]
 fn ten_minutes() {
-    compare(None)
+    compare(None, "000")
 }
 #[test]
 #[ignore = "requires Node.js"]
 fn ten_minutes_every_frame() {
-    let js = std::process::Command::new("node")
-        .arg("../guard/tests/contract.cjs")
-        .output()
-        .unwrap();
-    assert!(js.status.success());
-    compare(Some(std::str::from_utf8(&js.stdout).unwrap()));
+    for bits in ["000", "111", "100", "010", "001"] {
+        let js = std::process::Command::new("node")
+            .arg("../guard/tests/contract.cjs")
+            .arg(bits)
+            .output()
+            .unwrap();
+        assert!(js.status.success());
+        compare(Some(std::str::from_utf8(&js.stdout).unwrap()), bits);
+    }
 }
-fn compare(all: Option<&str>) {
+fn compare(all: Option<&str>, bits: &str) {
     let mut frames = all.map(str::lines);
     let mut max = [0.0_f64; 2];
     let mut count = 0;
@@ -95,6 +98,11 @@ fn compare(all: Option<&str>) {
         .skip(1)
         .peekable();
     let mut c = new();
+    c.hand(Hand::Style(style(bits)));
+    if bits != "000" {
+        before.by_ref().for_each(drop);
+        after.by_ref().for_each(drop);
+    }
     let mut g = Guard::new(4);
     let mut d = Desk::default();
     d.policy.strobe_allowed = true;
@@ -171,7 +179,7 @@ fn compare(all: Option<&str>) {
             assert_eq!(row[0].parse::<u64>().unwrap(), t);
             for (v, x) in out.iter().flatten().zip(&row[7..19]) {
                 let delta = (v - x.parse::<f64>().unwrap()).abs();
-                assert!(delta < 0.01, "conductor {t}: {delta}");
+                assert!(delta < 0.0005, "conductor {t}: {delta}");
                 max[0] = max[0].max(delta);
             }
             count += 1;
@@ -183,7 +191,7 @@ fn compare(all: Option<&str>) {
             assert_eq!(ticket.strobe as u8, row[6].parse::<u8>().unwrap());
             for (v, x) in ticket.out().iter().flatten().zip(&row[19..]) {
                 let delta = (v - x.parse::<f64>().unwrap()).abs();
-                assert!(delta < 0.01, "guard {t}: {delta}");
+                assert!(delta < 0.0005, "guard {t}: {delta}");
                 max[1] = max[1].max(delta);
             }
         }
@@ -204,6 +212,72 @@ fn compare(all: Option<&str>) {
     if let Some(mut lines) = frames {
         assert!(lines.next().is_none());
         assert_eq!(count, 30_000);
-        eprintln!("frames={count}, max errors={max:?}");
+        eprintln!("{bits} frames={count}, max errors={max:?}");
+    }
+}
+
+fn style(bits: &str) -> conductor::Style {
+    let b = bits.as_bytes();
+    conductor::Style {
+        color: b[0] == b'1',
+        duck: b[1] == b'1',
+        looks: b[2] == b'1',
+    }
+}
+
+#[test]
+fn wipe_rooms() {
+    for (name, xs, ribbons) in [
+        ("bulbs", &[-0.7, 0., 0.7][..], 0),
+        ("ribbons", &[-0.4, 0.5, -0.9, 0.9], 2),
+        ("ribbon", &[0.], 1),
+        ("many", &[0., -0.9, -0.5, -0.1, 0.3, 0.7], 1),
+        ("wipe", &[0., -0.8, 0.2, 0.8], 1),
+    ] {
+        let places = xs
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| LampPlace {
+                lamp: i.to_string(),
+                kind: if i < ribbons {
+                    LampKind::Ribbon
+                } else {
+                    LampKind::Bulb
+                },
+                x,
+            })
+            .collect::<Vec<_>>();
+        let mut c = Conductor::new(&places, 7, None);
+        c.audition(conductor::LookId::Wipe, 0.56, PaletteId::Embers);
+        let mut t = 0;
+        let mut count = 0;
+        for row in include_str!("../../../design/v2/contract/expected-wipe.csv")
+            .lines()
+            .chain(include_str!("../../../design/v2/contract/expected-wipe-rooms.csv").lines())
+            .filter(|r| r.split(',').next() == Some(name))
+        {
+            let a: Vec<_> = row.split(',').collect();
+            let at = a[1].parse().unwrap();
+            while t < at {
+                c.step(&conductor::audition_heard(t), t);
+                t += 20;
+            }
+            let values = if name == "wipe" {
+                a[2..].to_vec()
+            } else {
+                assert_eq!(a[2], "wipe");
+                a[3].split_whitespace().collect()
+            };
+            check(
+                c.step(&conductor::audition_heard(t), t)
+                    .into_iter()
+                    .flatten(),
+                &values,
+                t,
+            );
+            t += 20;
+            count += 1;
+        }
+        assert_eq!(count, if name == "wipe" { 200 } else { 100 });
     }
 }

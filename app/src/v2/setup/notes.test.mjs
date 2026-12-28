@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { elapsed, feedback, position, seek } from './notes.ts'
+import { near, elapsed, feedback, position, seek } from './notes.ts'
 
 test('night selection uses elapsed CSV time including the delay before first light', () => {
   assert.equal(position(450,900,36_000_000),18_000_000)
@@ -16,4 +16,8 @@ test('copy includes only the selected description, event, choice, time and versi
     device:'private', area:'private', ip:'private', path:'private', style:7 }
   assert.equal(feedback([note],'1.2.3',n=>n.flow+'　鼓動　熾火'),
     '00:00:04　よかった　流れ　鼓動　熾火　一打 00:00:03　v1.2.3')
+})
+
+test('pull shows the start and duration together', () => {
+  assert.equal(near({ nearest: [5000, { Pull: 1200 }] }), '溜め 1.2秒 00:00:05')
 })

@@ -2,7 +2,7 @@
 mod clock;
 use clock::BeatClock;
 pub use clock::{Source, Why};
-pub use core_types::Cue;
+pub use core_types::{Cue, Style};
 mod section;
 #[path = "gate.rs"]
 mod silence;
@@ -25,9 +25,10 @@ pub enum LookId {
     Swap,
     Full,
     Rise,
+    Wipe,
 }
 use LookId::*;
-pub const LOOKS: [LookId; 9] = [Drift, Pass, Rest, Heart, Tide, Call, Swap, Full, Rise];
+pub const LOOKS: [LookId; 10] = [Drift, Pass, Rest, Heart, Tide, Call, Swap, Full, Rise, Wipe];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaletteId {
     Embers,
@@ -319,6 +320,25 @@ impl Lamp {
                     ]
                 }
             }
+            Wipe => {
+                use wipe::*;
+                let side = (k / BEATS).floor().rem_euclid(2.);
+                let threshold = if self.lead {
+                    0.
+                } else {
+                    1. + self.i % (BEATS - 1.)
+                };
+                let c = if k.rem_euclid(BEATS) >= threshold {
+                    side
+                } else {
+                    1. - side
+                };
+                if self.lead {
+                    lead(LEAD, LEAD_DEPTH, DECAY, c, 0.)
+                } else {
+                    [BASE + DEPTH * live(DECAY), c, 0.]
+                }
+            }
             Rise => {
                 use rise::*;
                 let c = mix(KEY, TINT, s.tension);
@@ -335,8 +355,19 @@ impl Lamp {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Changes {
+    pub hit: bool,
+    pub palette: bool,
+    pub swap: bool,
+    pub pull: bool,
+    pub release: bool,
+    pub look: Option<LookId>,
+    pub peak: bool,
+}
 #[derive(Clone, Copy, Debug)]
 pub enum Hand {
+    Style(Style),
     Cue(Cue),
     Keep(bool),
     Next,
@@ -347,6 +378,10 @@ pub enum Hand {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ConductorView {
+    pub style: Style,
+    pub changes: Changes,
+    pub duck: f64,
+    pub fade: f64,
     /// Last strong arrival (ev.hit), in conductor seconds, independent of beat cues.
     pub last_strike: Option<f64>,
     pub kind: Kind,
@@ -374,6 +409,11 @@ pub struct ConductorView {
 }
 #[derive(Clone)]
 pub struct Conductor {
+    style: Style,
+    changes: Changes,
+    palette_pending: bool,
+    prior_look: LookId,
+    duck: f64,
     lamps: Vec<Lamp>,
     sec: Section,
     clock: BeatClock,
@@ -524,6 +564,11 @@ impl Conductor {
             })
             .collect();
         let mut conductor = Self {
+            style: Style::default(),
+            changes: Changes::default(),
+            palette_pending: false,
+            prior_look: Drift,
+            duck: 1.,
             lamps,
             clock: BeatClock::new(),
             sec: Section::new(),
@@ -593,6 +638,7 @@ impl Conductor {
         self.seed as f64 / 2147483647.
     }
     fn palette(&mut self, p: PaletteId, dur: f64) {
+        self.palette_pending = true;
         self.from = self.pal;
         self.pal = p;
         self.pal_t = 0.;
@@ -644,6 +690,9 @@ impl Conductor {
     fn choose_from(&mut self, peak: bool, dur: f64, fits: impl Fn(LookId) -> bool) {
         let mut best = (f64::INFINITY, self.look);
         for id in ORDER {
+            if id == Wipe && !self.style.looks {
+                continue;
+            }
             if self.low_stimulation && id.uses_beat() {
                 continue;
             }
@@ -725,6 +774,7 @@ impl Conductor {
     }
     pub fn hand(&mut self, h: Hand) {
         match h {
+            Hand::Style(style) => self.style = style,
             Hand::Cue(cue) => self.cue = cue,
             Hand::Keep(v) => self.keep = v,
             Hand::Next => {
@@ -769,6 +819,10 @@ impl Conductor {
             every: self.clock.every,
             span: self.clock.span,
             run: self.clock.run,
+            style: self.style,
+            changes: self.changes,
+            duck: self.duck,
+            fade: self.pal_t,
             fresh_hits: self.clock.fresh_hits,
             open: self.gate.open,
             ever: self.gate.ever,
@@ -836,6 +890,9 @@ impl Conductor {
                 )
             };
         let away = first || self.gate.shut > APART;
+        let prior_kind = self.sec.kind;
+        let prior_duck = self.duck;
+        self.changes = Changes::default();
         let ev = self.sec.step(
             &Heard {
                 signal: sound,
@@ -1051,6 +1108,13 @@ impl Conductor {
         };
         self.x = (self.x + dt / self.duration).min(1.);
         self.pal_t = (self.pal_t + dt / self.pal_dur).min(1.);
+        self.changes.hit = ev.hit && !fixed;
+        self.changes.palette = std::mem::take(&mut self.palette_pending);
+        self.changes.look = (self.prior_look != self.look).then_some(self.look);
+        self.prior_look = self.look;
+        self.changes.peak = kind == Peak && prior_kind != Peak;
+        self.changes.pull = prior_duck >= 0.6 && self.duck < 0.6;
+        self.changes.release = prior_duck < 0.6 && self.duck >= 0.6;
         self.render(dt, snap);
         // Lift only the entire-room minimum, preserving hue and lamp ratios.
         if self.fixed.is_none() && self.bias > 0. {

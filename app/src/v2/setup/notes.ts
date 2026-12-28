@@ -1,12 +1,12 @@
 export type Choice = 'Good' | 'Different'
 export const choices = { Good: 'よかった', Different: 'ちがう' }
-const events = { Peak: '山場の始まり', Palette: '配色替え', Look: '光り方の変化', Hit: '一打' }
+const events = { Peak: '山場の始まり', Palette: '配色替え', Look: '光り方の変化', Hit: '一打', Swap: '色の入れ替え' }
 export type Moment = {
   ms: number
   flow: string
   look: string
   palette: string
-  nearest: [number, keyof typeof events] | null
+  nearest: [number, keyof typeof events | { Pull: number }] | null
   choice: Choice | null
 }
 export type Snapshot = { peaks: number[], point: Moment | null, saved: Moment[], version: string }
@@ -17,7 +17,10 @@ export function elapsed(ms: number) {
     .map(n => String(n).padStart(2, '0')).join(':')
 }
 export function near(n: Moment) {
-  return n.nearest ? events[n.nearest[1]] + ' ' + elapsed(n.nearest[0]) : 'なし'
+  if (!n.nearest) return 'なし'
+  const [at, event] = n.nearest
+  const label = typeof event === 'string' ? events[event] : '溜め ' + (event.Pull / 1000).toFixed(1) + '秒'
+  return label + ' ' + elapsed(at)
 }
 export function feedback(saved: Moment[], version: string, scene: (n: Moment) => string) {
   return saved.map(n => [elapsed(n.ms), choices[n.choice!], scene(n), near(n), 'v' + version].join('　')).join('\n')

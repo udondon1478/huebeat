@@ -59,6 +59,7 @@ fn legacy_performance_defaults_to_beat_and_persists_sound() {
     .unwrap();
     let mut prefs = Preferences::load(&dir, &old).unwrap();
     assert_eq!(prefs.cue, Cue::Beat);
+    assert_eq!(prefs.style.to_string(), "s111");
     assert!(prefs.low && prefs.blackout);
     assert_eq!((prefs.cap, prefs.ahead_ms), (84, 70));
     prefs.cue = Cue::Sound;
@@ -632,6 +633,24 @@ fn wait_for_cue(stage: &Stage) {
 }
 
 #[test]
+fn partial_style_changes_coalesce_and_save_during_low_stimulation() {
+    let stage = playing_stage();
+    stage.inner.lock().unwrap().prefs.low = true;
+    for json in [
+        r#"{"style":{"color":false}}"#,
+        r#"{"style":{"duck":false}}"#,
+    ] {
+        desk::control(&stage, serde_json::from_str(json).unwrap()).unwrap();
+    }
+    let (_, actions) = stage.inner.lock().unwrap().desk.tick(0, false);
+    assert!(matches!(actions.as_slice(), [conductor::Hand::Style(s)] if s.to_string() == "s001"));
+    wait_for_cue(&stage);
+    let saved = Preferences::load(&stage.dir, &crate::settings::defaults().settings).unwrap();
+    assert_eq!(saved.style.to_string(), "s001");
+    std::fs::remove_dir_all(&stage.dir).unwrap();
+}
+
+#[test]
 fn unavailable_cue_destination_warns_without_blackout() {
     let stage = playing_stage();
     let file = stage.dir.join("performance.json");
@@ -672,7 +691,16 @@ async fn blackout_interrupts_frames_while_cue_writer_is_blocked() {
         resume.recv_timeout(Duration::from_secs(5)).unwrap();
     });
     ready.recv().unwrap();
-    for _ in 0..65 {
+    for i in 0..65 {
+        desk::control(
+            &stage,
+            desk::Control::Style {
+                color: Some(i % 2 == 1),
+                duck: None,
+                looks: Some(false),
+            },
+        )
+        .unwrap();
         desk::control(&stage, desk::Control::Cue(None)).unwrap();
     }
     let action = stage.clone();
@@ -692,6 +720,7 @@ async fn blackout_interrupts_frames_while_cue_writer_is_blocked() {
     let saved = Preferences::load(&stage.dir, &crate::settings::defaults().settings).unwrap();
     assert_eq!(saved.cue, Cue::Sound);
     assert!(saved.blackout);
+    assert_eq!(saved.style.to_string(), "s010");
     std::fs::remove_dir_all(&stage.dir).unwrap();
 }
 

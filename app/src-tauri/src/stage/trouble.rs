@@ -24,7 +24,7 @@ impl Trouble {
             } else if self.lost {
                 Some("音の入力が外れています")
             } else if self.cue_save_failed {
-                Some("動き方を保存できません。演奏は続けます")
+                Some("設定を保存できません。演奏は続けます")
             } else if self.shortcut {
                 Some("消灯キーを登録できません。ほかのアプリの設定を確認してください")
             } else if self

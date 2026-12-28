@@ -24,6 +24,7 @@ test('performance keys, hold, repeat and manual pad scope', () => {
   assert.deepEqual(key('ArrowUp', { repeat: true }), { adjust: 5 })
   assert.deepEqual(key('ArrowDown'), { adjust: -5 })
   assert.equal(key('Digit8'), undefined)
+  assert.deepEqual(key('Digit0', {}, true), { look: 9 })
   assert.deepEqual(key('Digit9', {}, true), { look: 8 })
   assert.deepEqual(key('Digit8', {}, true), { look: 7 })
   for (const code of ['KeyB', 'KeyT', 'KeyH', 'KeyN', 'KeyM', 'Digit1']) {

@@ -365,6 +365,8 @@
     left: 8px;
     right: 224px;
     bottom: 88px;
+    max-height: calc(100vh - 108px);
+    overflow-y: auto;
     background: var(--up);
     border-radius: 7px;
     padding: 14px;
@@ -383,9 +385,26 @@
     color: var(--sub);
     flex: 1;
   }
-  .pads {
+  .styles {
+    margin-top: 14px;
+  }
+  .styles header { margin-bottom: 6px; }
+  .styles header b { font-size: 16px; }
+  .styles header span { font-size: 14px; }
+  .styles > div {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+  .styles > div button {
+    background: var(--key);
+    border-radius: 7px;
+    padding: 6px;
+  }
+  .styles small { display: block; font-size: 12px; }
+  .pads {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: 8px;
   }
   .pad {
@@ -489,8 +508,10 @@
     }
     .hand {
       right: 164px;
+      max-height: calc(100vh - 268px);
       bottom: 248px;
     }
+    .pads { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .cols {
       grid-template-columns: repeat(4, 1fr);
     }

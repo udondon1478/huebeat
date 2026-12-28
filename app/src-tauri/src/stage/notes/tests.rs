@@ -11,7 +11,15 @@ fn four_and_ten_hours_keep_early_peaks_and_exact_state() {
         let mut band = desk::Archive::default();
         band.start = 7800;
         for ms in (300..hours * 3600000).step_by(500) {
-            v.last_strike = Some(ms as f64 / 1000.);
+            r.capture(
+                ms,
+                0,
+                conductor::Changes {
+                    hit: true,
+                    peak: ms % 60000 == 300,
+                    ..Default::default()
+                },
+            );
             let flow = if ms % 60000 < 1000 {
                 Kind::Peak
             } else {
@@ -36,15 +44,21 @@ fn four_and_ten_hours_keep_early_peaks_and_exact_state() {
 }
 
 #[test]
-fn ordinary_cues_do_not_mask_the_first_delivered_strike() {
+fn ordinary_cues_do_not_mask_an_unsent_strike() {
     let mut r = Review::default();
     let mut v = conductor::Conductor::new(&[], 1, None).view();
     v.open = true;
     v.cued = true;
     r.observe(10, 0, Kind::Drive, v);
     assert_eq!(r.moment(10).unwrap().nearest, None);
-    v.last_strike = Some(0.5);
-    r.observe(510, 0, Kind::Drive, v);
+    r.capture(
+        510,
+        0,
+        conductor::Changes {
+            hit: true,
+            ..Default::default()
+        },
+    );
     r.observe(1010, 0, Kind::Drive, v);
     assert_eq!(r.moment(1010).unwrap().nearest, Some((510, Event::Hit)));
 }
@@ -56,6 +70,14 @@ fn reconnect_gap_and_nearest_future_event_do_not_change_selected_scene() {
     v.palette = PaletteId::Ice;
     r.observe(500, 0, Kind::Build, v);
     v.palette = PaletteId::Dusk;
+    r.capture(
+        600,
+        0,
+        conductor::Changes {
+            palette: true,
+            ..Default::default()
+        },
+    );
     r.observe(600, 0, Kind::Build, v);
     r.observe(5000, 1, Kind::Peak, v);
     let n = r.moment(590).unwrap();
@@ -74,6 +96,14 @@ fn stopped_recording_notes_survive_reopen_and_failed_replace() {
     let mut r = Review::default();
     r.path.set(csv.clone()).unwrap();
     let v = conductor::Conductor::new(&[], 1, None).view();
+    r.capture(
+        30000,
+        0,
+        conductor::Changes {
+            peak: true,
+            ..Default::default()
+        },
+    );
     r.observe(30000, 0, Kind::Peak, v);
     let mut n = r.moment(30000).unwrap();
     r.toggle(&mut n, Choice::Good).unwrap();
@@ -81,7 +111,7 @@ fn stopped_recording_notes_survive_reopen_and_failed_replace() {
     assert_eq!(
         saved.lines().nth(1).unwrap(),
         format!(
-            "30000,Good,山場,{:?},{:?},0,30000,Peak,{}",
+            "30000,Good,山場,{:?},{:?},s000,30000,Peak,{}",
             v.look,
             v.palette,
             env!("CARGO_PKG_VERSION")
@@ -103,4 +133,39 @@ fn stopped_recording_notes_survive_reopen_and_failed_replace() {
         .unwrap()
         .contains("30000,Different,"));
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_pull_with_duration_and_style_at_cursor() {
+    let mut r = Review::default();
+    let mut v = conductor::Conductor::new(&[], 7, None).view();
+    v.style = conductor::Style {
+        color: true,
+        duck: true,
+        looks: false,
+    };
+    r.capture(
+        100,
+        0,
+        conductor::Changes {
+            pull: true,
+            ..Default::default()
+        },
+    );
+    r.observe(100, 0, Kind::Drive, v);
+    r.observe(200, 0, Kind::Drive, v);
+    r.capture(
+        600,
+        0,
+        conductor::Changes {
+            release: true,
+            ..Default::default()
+        },
+    );
+    v.style.looks = true;
+    r.observe(600, 0, Kind::Drive, v);
+    assert_eq!(r.events[1].len(), 1);
+    let m = r.moment(200).unwrap();
+    assert_eq!(m.nearest, Some((100, Event::Pull(500))));
+    assert_eq!(m.style.to_string(), "s110");
 }

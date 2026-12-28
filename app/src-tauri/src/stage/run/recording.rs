@@ -89,7 +89,7 @@ fn drain(rows: Receiver<Row>, mut out: impl Write) -> std::io::Result<()> {
                         write!(out, "{:.0}:{:.2}", h.at_ms as f64 - hit.at_ms, hit.strength)?;
                     }
                 }
-                writeln!(out)?;
+                writeln!(out, ",{},{:.2}", v.style, v.duck)?;
             }
             Err(RecvTimeoutError::Disconnected) => return out.flush(),
             Err(RecvTimeoutError::Timeout) => {}
@@ -248,10 +248,11 @@ fn audio_columns_are_sparse_and_hits_are_not_repeated() {
     drain(recv, &mut out).unwrap();
     let text = String::from_utf8(out).unwrap();
     let rows: Vec<Vec<_>> = text.lines().map(|l| l.split(',').collect()).collect();
-    assert!(rows.iter().all(|r| r.len() == 22));
+    assert!(rows.iter().all(|r| r.len() == 24));
+    assert_eq!(&rows[0][22..], ["s000", "1.00"]);
     assert_eq!(&rows[0][11..13], ["b", "g"]);
     assert_eq!(rows[0][19], "40:0.90");
-    assert!(rows[1][14..].iter().all(|v| v.is_empty()));
+    assert!(rows[1][14..22].iter().all(|v| v.is_empty()));
     assert_eq!(rows[2][18], "0.95");
-    assert!(rows[2][19..].iter().all(|v| v.is_empty()));
+    assert!(rows[2][19..22].iter().all(|v| v.is_empty()));
 }

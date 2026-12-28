@@ -31,6 +31,7 @@ export function shortcut(
     case 'ArrowDown':
       return { adjust: -5 }
     default:
+      if (hand && e.code === 'Digit0') return { look: 9 }
       if (hand && /^Digit[1-9]$/.test(e.code)) return { look: Number(e.code[5]) - 1 }
   }
 }
