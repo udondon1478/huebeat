@@ -47,6 +47,9 @@ fn ordinary_cues_do_not_mask_the_first_delivered_strike() {
     r.observe(510, 0, Kind::Drive, v);
     r.observe(1010, 0, Kind::Drive, v);
     assert_eq!(r.moment(1010).unwrap().nearest, Some((510, Event::Hit)));
+    r.observe(30511, 0, Kind::Drive, v);
+    assert_eq!(r.moment(30510).unwrap().nearest, Some((510, Event::Hit)));
+    assert_eq!(r.moment(30511).unwrap().nearest, None);
 }
 
 #[test]
@@ -81,7 +84,7 @@ fn stopped_recording_notes_survive_reopen_and_failed_replace() {
     assert_eq!(
         saved.lines().nth(1).unwrap(),
         format!(
-            "30000,Good,山場,{:?},{:?},0,30000,Peak,{}",
+            "30000,Good,Peak,{:?},{:?},0,30000,Peak,{}",
             v.look,
             v.palette,
             env!("CARGO_PKG_VERSION")

@@ -51,6 +51,8 @@ pub enum Choice {
 struct Moment {
     ms: u64,
     flow: &'static str,
+    #[serde(skip)]
+    csv_flow: Kind,
     look: String,
     palette: String,
     style: u8,
@@ -130,10 +132,12 @@ impl Review {
             .rev()
             .flatten()
             .min_by_key(|(at, _)| at.abs_diff(ms))
+            .filter(|(at, _)| at.abs_diff(ms) <= 30_000)
             .copied();
         Some(Moment {
             ms,
             flow: run::flow(scene.flow),
+            csv_flow: scene.flow,
             look: format!("{:?}", scene.look),
             palette: format!("{:?}", scene.palette),
             style: scene.style,
@@ -163,10 +167,10 @@ impl Review {
                 .map_or_else(|| ",".into(), |(at, e)| format!("{at},{e:?}"));
             writeln!(
                 csv,
-                "{},{:?},{},{},{},{},{},{}",
+                "{},{:?},{:?},{},{},{},{},{}",
                 n.ms,
                 n.choice.unwrap(),
-                n.flow,
+                n.csv_flow,
                 n.look,
                 n.palette,
                 n.style,

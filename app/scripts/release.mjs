@@ -8,8 +8,6 @@ import { notices } from './notices.mjs'
 import { spawnSync } from 'node:child_process'
 const pubkey=readFileSync('src-tauri/updater.pub','utf8').trim()
 if(!pubkey) throw Error('Missing updater public key: src-tauri/updater.pub')
-if(!process.env.TAURI_SIGNING_PRIVATE_KEY || !process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD)
-  throw Error('Run scripts/sign.ps1 Release')
 const dir=process.env.LISTEN_MODEL_DIR
 if(process.platform==='win32'){
   const home=homedir()
@@ -65,7 +63,7 @@ try{
   files[basename(staging)+'/Libraries.txt']='licenses/Libraries.txt'
   files['../src/assets/fonts/OFL.txt']='licenses/LINESeedJP-OFL.txt'
   for(const [file,dest] of Object.entries(resources))files[basename(staging)+'/model/'+file]=dest
-  writeFileSync(config,JSON.stringify({plugins:{updater:{pubkey}},bundle:{createUpdaterArtifacts:true,resources:files}}))
+  writeFileSync(config,JSON.stringify({plugins:{updater:{pubkey}},bundle:{resources:files}}))
   const cli=resolve('node_modules/@tauri-apps/cli/tauri.js')
   const result=spawnSync(process.execPath,[cli,'build','--bundles','nsis','--config',config,...process.argv.slice(2)],{stdio:'inherit'})
   if(result.error) throw result.error

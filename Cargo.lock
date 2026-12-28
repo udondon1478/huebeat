@@ -118,6 +118,7 @@ dependencies = [
  "osc-io",
  "rcgen",
  "rehearse",
+ "reqwest",
  "rustls",
  "serde",
  "serde_json",

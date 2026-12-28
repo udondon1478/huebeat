@@ -280,7 +280,10 @@ async fn stop_restore_exclude_rejoin_and_preserve_blackout() {
         .filter(|(t, p)| *t >= at && dark(p))
         .map(|f| f.0)
         .collect();
-    assert!(black.len() >= 3 && black.windows(2).all(|w| w[1] - w[0] >= 18));
+    assert!(black.len() >= 3);
+    let sends: Vec<_> = f.service.black_sends.lock().unwrap().iter().copied()
+        .filter(|t| *t >= at).collect();
+    assert!(sends.len() >= 3 && sends.windows(2).all(|w| w[1] - w[0] >= 18));
     assert!(stage.start());
     let (_, packet) = f.frame_after(f.clock.now_ms(), Some(false)).await;
     assert_eq!(packet.len(), 52 + 7 * 2);

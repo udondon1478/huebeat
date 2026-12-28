@@ -2,6 +2,7 @@ use super::*;
 #[derive(Default, Clone, Serialize)]
 pub struct AppView {
     pub updated: bool,
+    pub unfinished: bool,
     pub offer: Option<update::Offer>,
     pub diagnostics_saved: bool,
     pub preview: bool,
