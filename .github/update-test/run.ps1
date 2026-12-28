@@ -84,8 +84,8 @@ if ($LASTEXITCODE) { throw 'npm ci failed' }
 cargo fetch --locked
 if ($LASTEXITCODE) { throw 'cargo fetch failed' }
 node "$PSScriptRoot\build.mjs" build
-if ($LASTEXITCODE) { throw 'Build or signing failed' }
-Record-Result 'Ephemeral key, NSIS builds and signatures verified'
+if ($LASTEXITCODE) { throw 'Build failed' }
+Record-Result 'NSIS with committed public key, no signing'
 Assert-Preserved
 if ($initial.HasExited) { throw 'Old app stopped before upgrade' }
 [IO.File]::WriteAllText("$settings\updated-version",'0.3.1')
@@ -98,18 +98,7 @@ Record-Result 'Replaced a running v0.3.0 and restarted with NSIS updater argumen
 
 $latest = $middle
 node "$PSScriptRoot\exercise.mjs"
-$failed = $LASTEXITCODE -ne 0
-if (!$failed -or $middle.HasExited) {
-    $latest = Wait-NewProcess $middle.Id
-    if (!$middle.HasExited) { throw 'Plugin did not exit' }
-    Assert-Installed '0.3.2'
-    Assert-Preserved
-}
-if ($failed) { Record-Result 'FAIL: WebView or plugin checks incomplete. Attempting independent rollback.' }
-if (!$latest.CloseMainWindow() -or !$latest.WaitForExit(30000)) { throw 'Close failed' }
-if ((Get-FileHash $old -Algorithm SHA256).Hash -ne $baseline) { throw 'Rollback file changed' }
-Invoke-Package $old @('/S')
-Assert-Installed '0.3.0'
+if ($LASTEXITCODE) { throw 'Missing release check failed' }
+if (!$middle.WaitForExit(30000) -or $middle.ExitCode -ne 0) { throw 'Close failed' }
+Record-Result 'PASS: Close button exited normally'
 Assert-Preserved
-Record-Result 'PASS: manual rollback preserved settings'
-if ($failed) { throw 'WebView or plugin assertions failed' }

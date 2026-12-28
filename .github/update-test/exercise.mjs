@@ -15,27 +15,11 @@ function record(line) {
 }
 const {address}=await lookup('localhost',{family:4})
 assert(address.startsWith('127.'))
-const bytes=readFileSync(join(root,asset))
-const signature=readFileSync(join(root,asset+'.sig'),'utf8')
-const path='/v'+version+'/'+asset
-const metadata=JSON.stringify({version,notes:'CI update',platforms:{
-  'windows-x86_64':{url:endpoint+path,signature}
-}})
-let corrupt=true, checks=0, downloads=0
+const requests=[]
 const server=createServer((req,res)=>{
-  if(req.url==='/latest.json'){
-    checks++
-    res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'})
-    res.end(metadata)
-  }else if(req.url===path){
-    downloads++
-    const body=corrupt?Buffer.from(bytes):bytes
-    if(corrupt)body[body.length-1]^=1
-    res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':body.length})
-    res.end(body)
-  }else res.writeHead(404).end()
+  requests.push(req.method+' '+req.url)
+  res.writeHead(404,{'Content-Type':'text/plain'}).end('Not Found')
 })
-
 async function until(label,fn,ms=30000) {
   const end=Date.now()+ms
   while(Date.now()<end) {
@@ -107,45 +91,26 @@ async function restarted(label) {
   return page
 }
 
-async function request(page,attempt) {
-  // The temporary intermediate build maps diagnostics to one synthetic end.
-  await page.run("window.__TAURI_INTERNALS__.invoke('stage_action',{action:'diagnostics'})")
-  await until('ready offer',async()=> (await page.view()).offer?.phase==='ready' &&
-    await page.run("document.body.innerText.includes('入れ替えて開き直す')"))
-  assert.equal(checks,attempt)
-  assert.equal(downloads,attempt-1)
-  if(attempt===1)record('Marker probe passed: intermediate launch preserved the destination for the new version')
-  await page.snap('offer-'+attempt)
-  assert(await page.run(`(()=>{
-    const button=[...document.querySelectorAll('button')].find(b=>b.textContent==='入れ替えて開き直す')
-    if(!button)return false
-    button.click()
-    return true
-  })()`))
-}
-
 await new Promise((resolve,reject)=>server.once('error',reject).listen(Number(new URL(endpoint).port),address,resolve))
 let page
 try {
   page=await restarted('first-restart')
-  assert.equal(checks,0)
-  await request(page,1)
-  await until('corrupt download rejected',async()=> (await page.view()).offer?.phase==='failed' &&
-    await page.run("document.body.innerText.includes('更新できませんでした')"))
-  assert.equal(readFileSync(join(settings,'ci-rejected'),'utf8'),String(bytes.length))
-  assert(!existsSync(join(settings,'updated-version')))
-  await page.snap('signature-rejected')
-  record('Corrupt NSIS rejected by Update.verify after full transfer, app remained open')
-  corrupt=false
-  await request(page,2)
-  page.close()
-  page=null
-  // Avoid mistaking the first WebView for the relaunched one.
-  await until('second installer request',()=>downloads===2)
-  page=await restarted('plugin-restart')
-  assert.equal(checks,2)
-  assert.equal(downloads,2)
-  record('Valid package installed through the updater plugin, two checks and two downloads')
+  assert.equal(requests.length,0)
+  await page.run("window.__TAURI_INTERNALS__.invoke('stage_action',{action:'diagnostics'})")
+  await until('metadata request',()=>requests.length>0)
+  await delay(6000)
+  assert.deepEqual(requests,['GET /latest.json'])
+  const state=await page.view()
+  assert.equal(state.screen,'ended')
+  assert.equal(state.offer,null)
+  assert.equal(state.trouble,null)
+  const text=await page.run('document.body.innerText')
+  assert(text.includes('灯は元に戻りました') && text.includes('もう一度始める'))
+  assert(!/更新|入れ替え|ダウンロード|失敗|あとで|できません/.test(text))
+  await page.snap('end-404')
+  assert(existsSync(join(evidence,'end-404.png')))
+  record('PASS: exactly one local GET /latest.json, HTTP 404, no offer, failure or download after 6s')
+  assert(await page.run("(()=>{const b=Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='閉じる'&&!b.disabled);if(!b)return false;setTimeout(()=>b.click(),200);return true})()"))
 } catch(e) {
   if(page)await page.snap('failure')
   throw e

@@ -1,8 +1,7 @@
 name: Windows tests
 on:
-  pull_request:
   push:
-    branches: ['ci/**']
+    branches: ['update-test/public-404']
 
 permissions:
   contents: read

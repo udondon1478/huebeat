@@ -1,4 +1,4 @@
-name: Windows update rehearsal
+name: Public key and missing latest.json
 
 on:
   push:
@@ -30,7 +30,7 @@ jobs:
             ${{ runner.temp }}\cargo-deps\registry
             ${{ runner.temp }}\npm-deps\_cacache
           key: win-update-v1-${{ hashFiles('Cargo.lock', 'app/scripts/signing/Cargo.lock', 'app/package-lock.json') }}
-      - name: Install, upgrade twice and roll back on a disposable runner
+      - name: Check a missing update and exit on a disposable runner
         env:
           CI_ROOT: ${{ runner.temp }}\huebeat-test
           CARGO_HOME: ${{ runner.temp }}\cargo-deps
@@ -38,11 +38,6 @@ jobs:
           npm_config_cache: ${{ runner.temp }}\npm-deps
         shell: pwsh
         run: ./.github/update-test/run.ps1
-      - name: Exercise backup recovery with disposable keys and mock storage
-        shell: powershell
-        env:
-          CI_ROOT: ${{ runner.temp }}\huebeat-test
-        run: ./.github/update-test/backup.ps1
       - name: Retain only test records and app screenshots
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

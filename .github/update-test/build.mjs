@@ -18,33 +18,9 @@ if (process.argv[2]==='seed') {
 } else if (process.argv[2]==='build') {
   instrument(source)
   const run=(file,args)=>execFileSync(file,args,{cwd:app,stdio:'inherit'})
-  const tools=join(root,'tools')
-  run('cargo',['build','--locked','--release','--manifest-path','scripts/signing/Cargo.toml','--target-dir',tools])
-  const key=join(root,'temporary.key')
-  const pub=join(root,'temporary.pub')
-  const password=randomBytes(48).toString('base64')+'\n'
-  const signer=(operation,...args)=>execFileSync(join(tools,'release/huebeat-signing.exe'),
-    [operation,key,pub,...args],{input:password,stdio:['pipe','ignore','inherit']})
-  function bundle(v) {
-    run(process.execPath,['scripts/release.mjs'])
-    const file='huebeat_'+v+'_x64-setup.exe'
-    copyFileSync(join(target,'release/bundle/nsis',file),join(root,file))
-    signer('sign',join(root,file),join(root,file+'.sig'),v)
-  }
-  try {
-    signer('create')
-    copyFileSync(pub,join(app,'src-tauri/updater.pub'))
-    // Increment the version first, so restoring the temporary config does not
-    // revert its version or window title when preparing the second build.
-    if(JSON.parse(read(join(app,'package.json'))).version!=='0.3.1')
-      run(process.execPath,['scripts/version.mjs','0.3.1'])
-    const restore=intermediate(source)
-    try { bundle('0.3.1') } finally { restore() }
-    run(process.execPath,['scripts/version.mjs',version])
-    bundle(version)
-  } finally {
-    for(const file of [key,pub]) {
-      try {unlinkSync(file)} catch(e) {if (e.code!=='ENOENT') throw e}
-    }
-  }
+  if (read(join(app,'src-tauri/updater.pub')).trim().length!==152) throw Error('Missing public key')
+  intermediate(source)
+  run(process.execPath,['scripts/release.mjs'])
+  const file='huebeat_0.3.1_x64-setup.exe'
+  copyFileSync(join(target,'release/bundle/nsis',file),join(root,file))
 } else throw Error('Expected seed or build')
