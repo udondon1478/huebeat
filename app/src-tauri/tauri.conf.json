@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "huebeat — audio reactive Hue lighting",
+        "title": "huebeat v0.1.0 — audio reactive Hue lighting",
         "width": 1280,
         "height": 840
       }
@@ -24,6 +24,12 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico"
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
