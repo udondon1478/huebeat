@@ -342,7 +342,7 @@ fn state(c: &Conductor, light: &guard::Light, a: &[&str]) {
 #[test]
 fn style_states() {
     let input = style_input();
-    for bits in ["000", "100", "010"] {
+    for bits in ["000", "100", "010", "001", "111"] {
         let mut c = new();
         c.hand(Hand::Style(style(bits)));
         let mut rows = include_str!("../../../design/v2/contract/expected-style.csv")
@@ -400,6 +400,81 @@ fn flash_limits_and_calm_equivalence() {
             }
             eprintln!("style={bits} low={low} peak={peak}");
             assert!(peak <= if low { 1 } else { 3 });
+        }
+    }
+}
+
+#[test]
+fn style_ops() {
+    let mut c = new();
+    let mut g = Guard::new(4);
+    let mut policy = guard::Policy::default();
+    let mut ops = include_str!("../../../design/v2/contract/style-ops.csv")
+        .lines()
+        .skip(1)
+        .map(|l| l.split(',').collect::<Vec<_>>())
+        .peekable();
+    let mut rows = include_str!("../../../design/v2/contract/expected-style-ops.csv")
+        .lines()
+        .skip(1);
+    for h in style_input() {
+        let t = h.at_ms;
+        while let Some(op) = ops.next_if(|p| p[0].parse::<u64>().unwrap() <= t) {
+            match op[1] {
+                "style" => c.hand(Hand::Style(style(&op[2][1..]))),
+                "low" => {
+                    policy.low_stimulation = op[2] == "1";
+                    c.set_low_stimulation(policy.low_stimulation);
+                }
+                "next" => c.hand(Hand::Next),
+                "cue" => c.hand(Hand::Cue(if op[2] == "beat" {
+                    Cue::Beat
+                } else {
+                    Cue::Sound
+                })),
+                "look" => {
+                    assert_eq!(op[2], "wipe");
+                    c.hand(Hand::Look(conductor::LookId::Wipe));
+                }
+                "keep" => c.hand(Hand::Keep(op[2] == "1")),
+                _ => panic!("{op:?}"),
+            }
+        }
+        let out = c.step(&h, t + 50);
+        let ticket = g.shape(t, out.clone(), &policy);
+        if t % 100 == 0 {
+            let a: Vec<_> = rows.next().unwrap().split(',').collect();
+            assert_eq!(a[0].parse::<u64>().unwrap(), t);
+            state(&c, &out, &a);
+            assert_eq!(ticket.held, a[21] == "1", "{t}");
+        }
+        g.sent(ticket, t);
+    }
+    assert!(rows.next().is_none() && ops.next().is_none());
+}
+
+#[test]
+fn style_ahead() {
+    let input = style_input();
+    for name in ["pull", "wipe", "hit"] {
+        let rows: Vec<_> = include_str!("../../../design/v2/contract/expected-style-ahead.csv")
+            .lines()
+            .filter(|l| l.split(',').next() == Some(name))
+            .map(|l| l.split(',').collect::<Vec<_>>())
+            .collect();
+        assert_eq!(rows.len(), 52);
+        let at = rows[0][1].parse::<u64>().unwrap() - 200;
+        let mut c = new();
+        c.hand(Hand::Style(style("111")));
+        for h in input.iter().take_while(|h| h.at_ms <= at) {
+            c.step(h, h.at_ms + 50);
+        }
+        let frames = c.ahead(input.iter().find(|h| h.at_ms == at).unwrap(), 10.4);
+        assert_eq!(frames.len(), 520);
+        for (i, row) in rows.iter().enumerate() {
+            let t = at + 200 * (i as u64 + 1);
+            assert_eq!(row[1].parse::<u64>().unwrap(), t);
+            check(frames[i * 10 + 9].iter().flatten().copied(), &row[10..], t);
         }
     }
 }

@@ -734,7 +734,11 @@ impl Conductor {
             let score = if id == self.look { 3. } else { 0. }
                 + recent
                 + self.rnd()
-                + if peak && id != Full { 0.8 } else { 0. };
+                + if peak && id != Full && !self.style.looks {
+                    0.8
+                } else {
+                    0.
+                };
             if score < best.0 {
                 best = (score, id)
             }
@@ -1050,6 +1054,8 @@ impl Conductor {
                 if self.t - self.pal_at > 180. {
                     self.choose_palette(1.2, false)
                 }
+            } else if self.look == Wipe && !self.style.looks {
+                self.choose(kind, 1.2);
             } else if ev.changed && kind != Idle && !self.look.fits(kind) {
                 self.choose(
                     kind,

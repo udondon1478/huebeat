@@ -657,7 +657,7 @@ fn unavailable_cue_destination_warns_without_blackout() {
     std::fs::create_dir_all(&file).unwrap();
     desk::control(&stage, desk::Control::Cue(None)).unwrap();
     wait_for_cue(&stage);
-    assert!(stage.view().trouble.unwrap().contains("動き方"));
+    assert!(stage.view().trouble.unwrap().contains("設定を保存できません"));
     {
         let s = stage.inner.lock().unwrap();
         assert!(!s.prefs.blackout && !s.frame.is_cancelled());
@@ -741,7 +741,7 @@ fn locked_preferences_keep_the_previous_file_until_the_last_choice_can_be_saved(
     desk::control(&stage, desk::Control::Cue(Some(Cue::Sound))).unwrap();
     wait_for_cue(&stage);
     assert!(!stage.view().blackout);
-    assert!(stage.view().trouble.unwrap().contains("動き方"));
+    assert!(stage.view().trouble.unwrap().contains("設定を保存できません"));
     assert_eq!(std::fs::read(&file).unwrap(), original);
     drop(lock);
 
