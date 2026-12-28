@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [workspace, contract, screen, types, clippy, lighting, model]
+        check: [workspace, contract, screen, types, clippy, lighting, model, desktop]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -41,7 +41,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked
       - if: matrix.check == 'lighting'
         run: cargo test --locked -p rehearse --test conductor -- --include-ignored --nocapture
-      - if: matrix.check == 'model'
+      - if: matrix.check == 'model' || matrix.check == 'desktop'
         name: Verify published model and runtime without installing
         shell: pwsh
         run: |
@@ -61,4 +61,35 @@ jobs:
               throw "Checksum mismatch for $name"
             }
           }
-          cargo test --locked -p listen model_across_rates -- --ignored
+          "LISTEN_MODEL_DIR=$env:LISTEN_MODEL_DIR" >> $env:GITHUB_ENV
+      - if: matrix.check == 'model'
+        run: cargo test --locked -p listen model_across_rates -- --ignored
+      - if: matrix.check == 'desktop'
+        name: Exercise four loopback lamps with isolated synthetic audio
+        shell: pwsh
+        run: |
+          npm ci --prefix app
+          if ($LASTEXITCODE) { throw 'npm ci failed' }
+          npm run build --prefix app
+          if ($LASTEXITCODE) { throw 'UI build failed' }
+          $env:TAURI_CONFIG = '{"identifier":"pw.hue2.rehearsal"}'
+          cargo build --locked -p app --features isolated-desktop,tauri/custom-protocol
+          if ($LASTEXITCODE) { throw 'Isolated build failed' }
+          cargo test --locked -p app --lib --no-run --features isolated-desktop,tauri/custom-protocol
+          if ($LASTEXITCODE) { throw 'Fixture build failed' }
+          $mock = @(Get-ChildItem target/debug/deps/app_lib-*.exe)
+          if ($mock.Count -ne 1) { throw 'Expected one fixture' }
+          Copy-Item -LiteralPath $mock[0].FullName -Destination mock.exe
+          Copy-Item -LiteralPath $env:LISTEN_MODEL_DIR -Destination target/debug/listen-model -Recurse
+          node .github/lighting.mjs
+      - if: always() && matrix.check == 'desktop'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: four-lamps
+          retention-days: 7
+          path: |
+            evidence/summary.json
+            evidence/hand.png
+            evidence/small.png
+            evidence/review.png
+          if-no-files-found: warn
