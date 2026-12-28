@@ -151,14 +151,16 @@ impl Stage {
         } else {
             prefs.next()
         };
-        let updated = update::consume(&dir.join("updated-version"), env!("CARGO_PKG_VERSION"))
-            && !tauri::is_dev()
+        let launch = update::consume(&dir.join("updated-version"), env!("CARGO_PKG_VERSION"));
+        let enabled = !tauri::is_dev()
             && !cfg!(any(
                 debug_assertions,
                 feature = "isolated-desktop",
                 feature = "update-fixture"
             ));
-        if updated && screen == "resume" {
+        let updated = enabled && launch == update::Launch::Updated;
+        let unfinished = enabled && launch == update::Launch::Unfinished;
+        if (updated || unfinished) && screen == "resume" {
             screen = "setup-done";
         }
         let mut failed_lamps = Vec::new();
@@ -194,6 +196,7 @@ impl Stage {
                 prefs,
                 view: AppView {
                     updated,
+                    unfinished,
                     screen,
                     setup: initial,
                     pending: failed_lamps.len(),

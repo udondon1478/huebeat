@@ -43,6 +43,7 @@ impl Stage {
         s.cancel_update();
         s.delivery.checked = false;
         s.view.updated = false;
+        s.view.unfinished = false;
         s.active = Some(c.clone());
         s.view.ended_at = 0;
         s.view.diagnostics_saved = false;

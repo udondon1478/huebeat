@@ -121,39 +121,41 @@ pub(super) fn prune(dir: &Path, current: &Path, limit: usize, bytes: u64) -> std
         };
         if note.is_some() {
             if !path.with_extension("").with_extension("csv").try_exists()? {
-                std::fs::remove_file(path)?;
+                let _ = std::fs::remove_file(path);
             }
         } else if path != current {
             let notes = path.with_extension("notes.csv");
             let mut size = entry.metadata()?.len();
-            let mut files = 1;
             if notes.try_exists()? {
                 size += notes.symlink_metadata()?.len();
-                files += 1;
             }
-            recordings.push((timestamp, path, size, files));
+            recordings.push((timestamp, path, size));
         }
     }
     recordings.sort_unstable();
     let mut total: u64 = recordings.iter().map(|entry| entry.2).sum();
-    let mut count: usize = recordings.iter().map(|entry| entry.3).sum();
-    for (_, path, size, files) in recordings {
+    let mut count = recordings.len();
+    for (_, path, size) in recordings {
         if count <= limit && total <= bytes {
             break;
         }
-        let notes = path.with_extension("notes.csv");
-        if notes.try_exists()? {
-            std::fs::remove_file(notes)?;
+        if std::fs::remove_file(&path).is_err() {
+            continue;
         }
-        std::fs::remove_file(path)?;
-        total -= size;
-        count -= files;
+        let notes = path.with_extension("notes.csv");
+        let retained = if std::fs::remove_file(&notes).is_err() {
+            notes.symlink_metadata().map_or(0, |m| m.len())
+        } else {
+            0
+        };
+        total = total.saturating_sub(size.saturating_sub(retained));
+        count -= 1;
     }
     Ok(())
 }
 
 #[test]
-fn rotation_counts_both_files_and_cleans_orphans() {
+fn rotation_counts_nights_and_cleans_orphans() {
     let dir = std::env::temp_dir().join(format!("huebeat-pairs-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     for name in [
@@ -169,7 +171,25 @@ fn rotation_counts_both_files_and_cleans_orphans() {
         std::fs::write(dir.join(name), b"data").unwrap();
     }
     let active = dir.join("4-4.csv");
-    prune(&dir, &active, 3, 100).unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let locked = std::fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(dir.join("1-1.csv"))
+            .unwrap();
+        prune(&dir, &active, 1, 100).unwrap();
+        assert!(dir.join("1-1.notes.csv").exists());
+        assert!(!dir.join("2-2.notes.csv").exists() && !dir.join("2-2.csv").exists());
+        drop(locked);
+        for name in ["2-2.csv", "2-2.notes.csv"] {
+            std::fs::write(dir.join(name), b"data").unwrap();
+        }
+    }
+    prune(&dir, &active, 2, 100).unwrap();
+    assert!(dir.join("1-1.notes.csv").exists());
+    prune(&dir, &active, 1, 100).unwrap();
     for name in ["1-1.csv", "1-1.notes.csv", "3-3.notes.csv"] {
         assert!(!dir.join(name).exists());
     }
@@ -283,9 +303,6 @@ fn ahead_advances_the_rendered_beat_by_the_selected_delay() {
             });
             let light = controls.render(&mut show, &heard, now);
             let v = show.view();
-            if !previewing && !black {
-                review.capture(now - start, segment, v.changes);
-            }
             if now > 5000 && v.cued {
                 assert_eq!(v.src, Source::Grid);
                 assert!(light[0].iter().any(|x| *x > 0.));
@@ -441,6 +458,9 @@ impl Stage {
                 }
             }
             let v = show.view();
+            if !previewing && !black {
+                review.capture(now - start, segment, v.changes);
+            }
             let kind = if v.open || previewing {
                 v.kind
             } else {

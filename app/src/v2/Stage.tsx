@@ -29,7 +29,7 @@ export type PlayView = {
   reconnect_ms: number | null, signal: boolean, held: boolean, streaming: boolean
 }
 export type AppView = {
-  updated:boolean, offer:null|{version:string,notes:string,phase:'ready'|'failed'|'download',received:number,total:number|null},
+  updated:boolean, unfinished:boolean, offer:null|{version:string,notes:string,phase:'ready'|'failed'|'download'|'installing',received:number,total:number|null},
   preview:boolean, unplaced:number, diagnostics_saved:boolean,
   ended_at:number, failed_lamps: Restore['pending'], blackout_at_start:boolean, shortcut_enabled:boolean,
   revision: number, screen: string, setup: SetupView, play: PlayView | null,

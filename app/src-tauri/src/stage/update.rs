@@ -47,9 +47,31 @@ impl State {
     }
 }
 
-pub(super) fn consume(path: &std::path::Path, version: &str) -> bool {
-    let marker = std::fs::read_to_string(path);
-    std::fs::remove_file(path).is_ok() && marker.as_deref().is_ok_and(|v| v == version)
+#[derive(PartialEq, Debug)]
+pub(super) enum Launch {
+    Normal,
+    Updated,
+    Unfinished,
+}
+
+pub(super) fn consume(path: &std::path::Path, version: &str) -> Launch {
+    let fresh = path
+        .metadata()
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().unwrap_or_default() < Duration::from_secs(600));
+    let Ok(marker) = std::fs::read_to_string(path) else {
+        return Launch::Normal;
+    };
+    // The installer may still be replacing an old version opened by hand.
+    if marker != version && fresh {
+        return Launch::Unfinished;
+    }
+    let _ = std::fs::remove_file(path);
+    if marker == version {
+        Launch::Updated
+    } else {
+        Launch::Normal
+    }
 }
 
 impl Stage {
@@ -65,6 +87,8 @@ impl Stage {
         }
         self.check_with(move || {
             app.updater_builder()
+                // Default cleanup hides all windows even if ShellExecuteW fails.
+                .on_before_exit(|| {})
                 .pubkey(KEY.trim())
                 .endpoints(vec![ENDPOINT.parse().unwrap()])
                 .ok()?
@@ -142,6 +166,9 @@ impl Stage {
                         if let Some(o) = &mut s.view.offer {
                             o.received += n as u64;
                             o.total = total;
+                            if total == Some(o.received) {
+                                o.phase = "installing";
+                            }
                         }
                     }
                 })
@@ -177,6 +204,9 @@ impl Stage {
         if let Some(data) = bytes {
             if matches!(self.hue.pending(), Ok(None)) {
                 s.delivery.installing = true;
+                if let Some(o) = &mut s.view.offer {
+                    o.phase = "installing";
+                }
                 drop(s);
                 if std::fs::write(&marker, version).is_ok() && install(data) {
                     return;
@@ -192,23 +222,49 @@ impl Stage {
     }
 }
 
+const MAX_DOWNLOAD: u64 = 300_000_000;
+
 async fn fetch(u: &Update, mut progress: impl FnMut(usize, Option<u64>)) -> Option<Vec<u8>> {
-    let (tx, mut rx) = tokio::sync::watch::channel(());
-    let download = u.download(
-        |n, total| {
-            if n > 0 {
-                progress(n, total);
-                tx.send_replace(());
-            }
-        },
-        || {},
-    );
-    tokio::pin!(download);
-    loop {
-        tokio::select! {
-            result=&mut download=>return result.ok(),
-            _=rx.changed()=>{},
-            _=time::sleep(Duration::from_secs(30))=>return None,
-        }
+    // The plugin callback cannot interrupt a chunked response. Bound each
+    // read before retaining bytes and use the plugin for both verifications.
+    let mut builder = reqwest::Client::builder().user_agent("huebeat-updater");
+    if u.no_proxy {
+        builder = builder.no_proxy();
     }
+    let response = builder
+        .build()
+        .ok()?
+        .get(u.download_url.clone())
+        .headers(u.headers.clone())
+        .send();
+    let stall = Duration::from_secs(30);
+    let mut response = time::timeout(stall, response)
+        .await
+        .ok()?
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    let total = response.content_length();
+    if total.is_some_and(|n| n > MAX_DOWNLOAD) {
+        return None;
+    }
+    let mut data = Vec::new();
+    let mut deadline = time::Instant::now() + stall;
+    while let Some(chunk) = time::timeout_at(deadline, response.chunk())
+        .await
+        .ok()?
+        .ok()?
+    {
+        if chunk.is_empty() {
+            continue;
+        }
+        if data.len() as u64 + chunk.len() as u64 > MAX_DOWNLOAD {
+            return None;
+        }
+        data.extend_from_slice(&chunk);
+        progress(chunk.len(), total);
+        deadline = time::Instant::now() + stall;
+    }
+    u.verify(&data).ok()?;
+    Some(data)
 }

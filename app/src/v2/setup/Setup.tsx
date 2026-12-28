@@ -44,7 +44,7 @@ export function Setup({view,send,error}:{view:AppView,send:(a:Action)=>void,erro
     <p>4つとも済むと演奏を<br/>始められます。<br/>途中で閉じても、済んだ所<br/>から続けられます。</p>
     {bright&&(view.shortcut_enabled?<span className="shortcut">{shortcut}</span>:<button onClick={()=>send('enable_shortcut')}>{shortcut}<br/>消灯キーを有効にする</button>)}{(identify||bright||view.blackout)&&black}{(identify||bright)&&end}</nav>
     <section>{trouble}
-    {done?<><h1>{!lamps.length||s.inherited.some(Boolean)?'前の設定を使います':'準備ができました'}</h1><p>{view.updated&&'更新しました。'}変えたい項目は左から選べます。</p>
+    {done?<><h1>{!lamps.length||s.inherited.some(Boolean)?'前の設定を使います':'準備ができました'}</h1><p>{view.unfinished?'更新の途中です。1分ほどで自動で開き直します。変わらなければ、演奏を始めてください。':<>{view.updated&&'更新しました。'}変えたい項目は左から選べます。</>}</p>
       <div className="body"><dl className="facts"><dt>音</dt><dd>{input(s)}</dd><dt>照明</dt><dd>{lamps.length?<>{lamps.length}灯 リボン{strips}、電球{lamps.length-strips}</>:'つながったら確かめます'}</dd>
       <dt>いちばん明るい時</dt><dd>{s.cap}%</dd><dt>点滅</dt><dd>毎秒{s.low?1:3}回まで</dd>
       <dt>ストロボ</dt><dd>{s.strobe_allowed?'許可済み（毎秒4回まで・5秒で停止・10秒休止）':'使わない'}

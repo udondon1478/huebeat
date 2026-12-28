@@ -6,11 +6,22 @@ fn marker_and_final_gate() {
     let stage = super::super::tests::playing_stage();
     fs::create_dir_all(&stage.dir).unwrap();
     let marker = stage.dir.join("updated-version");
-    for version in ["1.0.0", "2.0.0"] {
-        fs::write(&marker, version).unwrap();
-        assert_eq!(consume(&marker, "2.0.0"), version == "2.0.0");
-        assert!(!marker.exists());
-    }
+    fs::write(&marker, "2.0.0").unwrap();
+    assert_eq!(consume(&marker, "1.0.0"), Launch::Unfinished);
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "2.0.0");
+    assert_eq!(consume(&marker, "1.0.0"), Launch::Unfinished);
+    assert_eq!(consume(&marker, "2.0.0"), Launch::Updated);
+    assert!(!marker.exists());
+    assert_eq!(consume(&marker, "2.0.0"), Launch::Normal);
+    fs::write(&marker, "3").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&marker)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(601))
+        .unwrap();
+    assert_eq!(consume(&marker, "2"), Launch::Normal);
+    assert!(!marker.exists());
     stage.finish_update(0, "2", Some(vec![]), |_| panic!("playing"));
     {
         let mut s = stage.inner.lock().unwrap();
@@ -60,7 +71,8 @@ async fn local_release() {
         .unwrap();
     let current = app.package_info().version.to_string();
     for case in [
-        "none", "old", "same", "broken", "offline", "slow", "new", "bad", "cut", "stall", "start",
+        "none", "old", "same", "broken", "offline", "slow", "new", "bad", "cut", "large", "stall",
+        "start",
     ] {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -120,7 +132,13 @@ async fn local_release() {
                         (_, "cut" | "stall" | "start") => "f",
                         _ => "fixture",
                     };
-                    let size = if index == 1 { 7 } else { body.len() };
+                    let size = if index == 1 && case == "large" {
+                        300_000_001
+                    } else if index == 1 {
+                        7
+                    } else {
+                        body.len()
+                    };
                     write!(sock,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {size}\r\n\r\n{body}").unwrap();
                     if index == 1 && matches!(case, "stall" | "start") {
                         std::thread::sleep(Duration::from_secs(31));
