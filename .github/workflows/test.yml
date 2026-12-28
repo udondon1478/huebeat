@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [workspace, contract, screen, types, clippy, lighting, model, missing-update, desktop-off, desktop-bulb, desktop-ribbon, desktop-both, desktop-switch]
+        check: [workspace, contract, screen, types, clippy, lighting, model, missing-update, desktop-off, desktop-bulb, desktop-ribbon, desktop-both, desktop-switch, desktop-mix]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

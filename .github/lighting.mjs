@@ -60,27 +60,30 @@ assert(await run("document.querySelector('.hand').scrollHeight<=document.querySe
 await size(1280,840)
 const targets=['off','bulb','ribbon','both']
 const name=process.argv[2].replace(/^desktop-/,'')
-assert([...targets,'switch'].includes(name))
-const selected=()=>run("Array.from(document.querySelectorAll('.styles .duck button')).findIndex(b=>b.classList.contains('on')&&b.getAttribute('aria-pressed')==='true')")
-assert.equal(await selected(),2)
+assert([...targets,'switch','mix'].includes(name))
+const labels=['切','電球','リボン','両方']
+const group='.styles [aria-label="溜めの対象"]'
+const selected=()=>run("Array.from(document.querySelectorAll('"+group+" button.on[aria-pressed=true]'),b=>b.textContent).join(',')")
+assert.equal(await selected(),'リボン')
 assert(await run("document.querySelector('.hand').scrollHeight<=document.querySelector('.hand').clientHeight"))
 // Exercise keyboard and pointer focus on the mounted controls.
 assert.equal(await run("document.querySelectorAll('.styles button').length"),7)
-for(let i=0;i<7;i++){
- const button="document.querySelectorAll('.styles button')["+i+"]"
+for(const label of ['全部','色','型',...labels]){
+ const selector=labels.includes(label)?group:'.styles'
+ const button="Array.from(document.querySelectorAll('"+selector+" button')).find(b=>b.textContent.startsWith('"+label+"'))"
  assert(await run("(()=>{const b="+button+";b.focus();b.click();return b===document.activeElement})()"))
  await delay(300)
  assert(await run("(()=>{const b="+button+";b.focus();b.dispatchEvent(new MouseEvent('click',{detail:1,bubbles:true}));return b!==document.activeElement})()"))
  await delay(300)
- if(i>=3)assert.equal(await selected(),i-3)
+ if(labels.includes(label))assert.equal(await selected(),label)
 }
 await run("document.querySelector('.styles header button').click()")
 await delay(500)
 assert.equal(await run("document.querySelectorAll('.styles [aria-pressed=true]').length"),1)
-assert.equal(await selected(),0)
+assert.equal(await selected(),'切')
 await run("document.querySelector('.styles header button').click()")
 await delay(500)
-assert.equal(await selected(),2)
+assert.equal(await selected(),'リボン')
 assert.equal(await run("document.querySelectorAll('.styles [aria-pressed=true]').length"),3)
 await ctrl('panel')
 const marks=[]
@@ -92,20 +95,25 @@ const sample=async name=>{
 }
 const set=duck=>ctrl({style:{color:true,duck,looks:true}})
 // Mark the boundary in the CSV before keeping color and looks enabled.
-await ctrl({style:{color:false,duck:'off',looks:false}})
+await ctrl({style:{color:false,duck:'both',looks:false}})
 await delay(1000)
-await set(name==='switch'?'ribbon':name)
+const mix=name==='mix'
+const masks=Array.from({length:8},(_,i)=>'s'+(i&4?1:0)+(i&2?2:0)+(i&1?1:0))
+await set(mix||name==='switch'?'ribbon':name)
 await delay(1200)
 await sample(name)
 const end=Date.now()+600000
 while(Date.now()<end){
- if(name==='switch') await set(targets[Math.floor(Math.random()*targets.length)])
- await delay(Math.min(end-Date.now(),name==='switch'?2000+Math.random()*4000:600000))
+ if(mix){
+   const mask=Math.floor(Math.random()*8)
+   await ctrl({style:{color:!!(mask&4),duck:mask&2?'ribbon':'off',looks:!!(mask&1)}})
+ }else if(name==='switch') await set(targets[Math.floor(Math.random()*targets.length)])
+ await delay(Math.min(end-Date.now(),mix||name==='switch'?2000+Math.random()*4000:600000))
 }
 await sample(name+'End')
 
 // Leave a known style and event for the post-restore review.
-await set('both')
+await set(mix?'off':'both')
 await ctrl({palette: 0})
 await delay(700)
 await action('end')
@@ -119,7 +127,8 @@ const rows=lines.map(line=>{
 })
 const summary={}
 const gap=times=>times.reduce((max,t,i)=>i?Math.max(max,t-times[i-1]):max,0)
-const index=rows.findLastIndex(r=>r.style==='s000')+1
+// The marker is absent from both random sets.
+const index=rows.findLastIndex(r=>r.style==='s030')+1
 assert(index>0 && index<rows.length)
 {
  const [a,b]=marks
@@ -144,18 +153,19 @@ assert(index>0 && index<rows.length)
  assert.equal(report.dark,0)
  assert(report.flashes<=3)
  const codes=targets.map((_,i)=>'s1'+i+'1')
- assert.deepEqual(styles,name==='switch'?codes:[codes[targets.indexOf(name)]])
+ assert.deepEqual(styles,mix?masks:name==='switch'?codes:[codes[targets.indexOf(name)]])
 }
 const review=(ms,choice=null)=>run("window.__TAURI_INTERNALS__.invoke('review_night',"+JSON.stringify({ms,choice})+")")
-const cursor=rows.findLast(r=>r.style==='s131' && r.black==='false')
+const finalStyle=mix?'s101':'s131'
+const cursor=rows.findLast(r=>r.style===finalStyle && r.black==='false')
 const ms=Number(cursor.ms)
 const result=await review(ms,'Good')
 assert.equal(result.saved.length,1)
 assert(result.point.nearest)
-assert.deepEqual(result.point.style,{color:true,duck:'both',looks:true})
+assert.deepEqual(result.point.style,{color:true,duck:mix?'off':'both',looks:true})
 const notes=await readFile(join(dir,csv.replace('.csv','.notes.csv')),'utf8')
 const fields=notes.trim().split(/\r?\n/)[1].split(',')
-assert.deepEqual(fields.slice(0,6),[String(ms),'Good',cursor.flow,cursor.look,cursor.palette,'s131'])
+assert.deepEqual(fields.slice(0,6),[String(ms),'Good',cursor.flow,cursor.look,cursor.palette,finalStyle])
 assert(fields[7] && +fields[6]===result.point.nearest[0])
 summary.note={ms,event:fields[7],eventMs:+fields[6],style:fields[5],choice:fields[1]}
 await writeFile('evidence/summary.json',JSON.stringify(summary,null,2))
