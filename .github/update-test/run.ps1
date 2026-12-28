@@ -96,9 +96,12 @@ Assert-Installed '0.3.1'
 Assert-Preserved
 Record-Result 'Replaced a running v0.3.0 and restarted with NSIS updater arguments'
 
-$latest = $middle
+$null = $middle.Handle
 node "$PSScriptRoot\exercise.mjs"
 if ($LASTEXITCODE) { throw 'Missing release check failed' }
-if (!$middle.WaitForExit(30000) -or $middle.ExitCode -ne 0) { throw 'Close failed' }
+if (!$middle.WaitForExit(30000)) { throw 'Close timed out' }
+Record-Result "After Close: HasExited=$($middle.HasExited), ExitCode=$($middle.ExitCode)"
+if ($middle.ExitCode -ne 0) { throw 'Nonzero exit' }
+if (Get-Process -Id $middle.Id -ErrorAction SilentlyContinue) { throw 'Still alive' }
 Record-Result 'PASS: Close button exited normally'
 Assert-Preserved
