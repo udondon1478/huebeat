@@ -339,7 +339,8 @@ const DUCK = { from: .6, span: .3, depth: .7, pull: .12, open: .03, calm: .4, ba
 // SINK 主役の灯の溜め: 低音が from 秒抜け、しかも直前 mem 秒のいつもの抜けの usual 倍を超えたら、その時の色のまま、主役を floor まで(速さ pull)沈めて待つ。いつもの抜けは、小節に1回だけ低音が鳴るような曲で毎小節引かないため。long 秒以上の抜けは休みなので数えない。
 // 待つ間は全部の灯の拍の光と色替えを止める。点滅の回数は灯ごとに数えるが、1つでも使い切ると全部の灯が止まるので、電球が拍を続けるとドロップの瞬間に主役が光れない。残す灯は bulb まで、両方なら both までゆっくり(ease)下ろす
 // 小節の頭と、抜け始めから4拍ごとの合図では、いつもの拍の光に戻す。ドロップがそこに来れば先回りの光がそのまま当たり、来なくても拍が残る。lead: 抜けに気づくまでの遅れと先回りの分(秒)
-const SINK = { from: .45, usual: 1.15, long: 4, mem: 12, floor: .05, pull: .08, bulb: .8, both: .1, ease: .25, calm: .4, lead: .13 }
+// 1回の抜けで引くのは合わせて most 秒まで。一打が来なければ calm の速さで拍へ戻し、低音が戻るまで引き直さない。合図から after 秒は握り始めない(ドロップへ先回りした光を消さないため)
+const SINK = { from: .45, usual: 1.15, long: 4, mem: 12, floor: .05, pull: .08, bulb: .8, both: .1, ease: .25, calm: .4, lead: .13, most: 2.5, after: .3 }
 
 class Conductor {
   constructor(lamps, seed = 7, noiseFloor = null) {
@@ -347,7 +348,7 @@ class Conductor {
     const order = lamps.slice().sort((a, b) => a.x - b.x)
     this.lamps = lamps.map(l => { const lead = M.includes(l), g = lead ? M : R; return { ...l, lead, i: g.indexOf(l), n: g.length, all: order.indexOf(l), N: lamps.length } })
     this.gate = new Gate(noiseFloor); this.sec = new Section(); this.clock = new BeatClock(); this.prevOff = 0; this.lastAt = null; this.waveAt = null; this.lastBar = null; this.seed = seed; this.t = 0; this.pal = PALETTES[11]; this.palFrom = this.pal; this.palT = 1; this.palDur = 1; this.palHist = ['candle']; this.palAt = 0
-    this.look = 'drift'; this.prev = 'drift'; this.lookAt = 0; this.x = 1; this.xDur = 2; this.lookHist = []; this.dwell = 30; this.level = .05; this.out = lamps.map(() => [0, 0, 0]); this.pick = 0; this.accent = false; this.keep = false; this.bias = 1; this.manualUntil = -1; this.tier = 0; this.settled = -99; this.rest = 0; this.dropAt = -9; this.anim = 0; this.started = false; this.log = []; this.cue = 'beat'; this.low = false; this.ahead = false; this.still = 1; this.fine = 0; this.fineN = 0; this.back = [0, 0, 0, 0]; this.slot = 0; this.now = null; this.soft = false; this.tight = false; this.snap = 0; this.widen = 0; this.built = -99; this.dim = 1; this.style = { ...PLAIN }; this.flip = this.flipFrom = false; this.duck = 1; this.pulled = this.returning = false; this.gap = 0; this.gaps = []; this.pass = false; this.grip = null; this.sunk = 0
+    this.look = 'drift'; this.prev = 'drift'; this.lookAt = 0; this.x = 1; this.xDur = 2; this.lookHist = []; this.dwell = 30; this.level = .05; this.out = lamps.map(() => [0, 0, 0]); this.pick = 0; this.accent = false; this.keep = false; this.bias = 1; this.manualUntil = -1; this.tier = 0; this.settled = -99; this.rest = 0; this.dropAt = -9; this.anim = 0; this.started = false; this.log = []; this.cue = 'beat'; this.low = false; this.ahead = false; this.still = 1; this.fine = 0; this.fineN = 0; this.back = [0, 0, 0, 0]; this.slot = 0; this.now = null; this.soft = false; this.tight = false; this.snap = 0; this.widen = 0; this.built = -99; this.dim = 1; this.style = { ...PLAIN }; this.flip = this.flipFrom = false; this.duck = 1; this.pulled = this.returning = false; this.gap = 0; this.gaps = []; this.pass = false; this.grip = null; this.sunk = 0; this.spent = false; this.cuedAt = -9; this.sunkFor = 0
     for (let i = 0; i < 3; i++) this.rnd() } // 種は 1〜2147483646。演奏ごとに変える
   // 動き方の切り替え。光り方、配色、流れ、時計の位置は続くので、暗転も飛びも無い
   setCue(cue) { if (cue === this.cue) return; this.cue = cue; this.log.push([this.t, 'cue', cue, 'hand']) }
@@ -357,19 +358,21 @@ class Conductor {
   get pull() { return this.grip ? 1 - this.sunk * (1 - this.grip[this.lamps.findIndex(l => l.lead)].v) : this.duck }
   // 引いている間(途中で通す拍も含む)。記録と振り返りの始まりと終わりに使う
   get pulling() { return this.pulled || !!this.grip }
-  // 主役の灯の溜め。grip: 握った時の色と、その何倍まで沈めたか(v)。sunk: 握りの効き(1=握ったまま、0=いつもの光)。gaps: 直前の抜けの長さ
+  // 主役の灯の溜め。grip: 握った時の色と、その何倍まで沈めたか(v)。sunk: 握りの効き(1=握ったまま、0=いつもの光)。gaps: 直前の抜けの長さ。spent: この抜けの一打はもう来た。sunkFor: この抜けで引いた秒
   sink(dt, out, strike, rest, free, fixed) {
     const C = this.clock, S = this.sec, B = C.bar(), bar = B === null ? 2 : B % 4, on = (this.style.duck === 'ribbon' || this.style.duck === 'both') && !this.low && !fixed
     if (out) this.gap = S.hole; else { if (this.gap >= SINK.from && this.gap < SINK.long) this.gaps.push([this.t, this.gap]); this.gap = 0 }
     this.gaps = this.gaps.filter(g => this.t - g[0] < SINK.mem)
-    const can = on && out && !rest && !strike, deep = can && S.hole >= Math.max(SINK.from, SINK.usual * Math.max(0, ...this.gaps.map(g => g[1]))), take = () => { this.grip = this.out.map(rgb => ({ rgb, v: 1 })) }
-    if (C.cued) this.pass = bar < .5 || bar > 3.5 || Math.round((S.hole + SINK.lead) * 1000 / C.P) % 4 === 0
+    if (strike) this.spent = true; else if (!out) this.spent = false // 一打は低音の戻りより先に決まることがある。同じ抜けで握り直すと、明るくなりかけた灯が止まる
+    const can = on && out && !rest && !this.spent, deep = can && S.hole >= Math.max(SINK.from, SINK.usual * Math.max(0, ...this.gaps.map(g => g[1]))), take = () => { this.grip = this.out.map(rgb => ({ rgb, v: 1 })) }
+    this.sunkFor = out ? this.sunkFor + (this.grip ? dt : 0) : 0; const over = this.sunkFor >= SINK.most
+    if (C.cued) { this.cuedAt = this.t; this.pass = bar < .5 || bar > 3.5 || Math.round((S.hole + SINK.lead) * 1000 / C.P) % 4 === 0 }
     this.pass = this.pass && can
-    if (deep && !this.grip) { take(); this.pass = false }
+    if (deep && !over && !this.grip && this.t - this.cuedAt > SINK.after) { take(); this.pass = false }
     if (!this.grip) return
     if (this.pass) { take(); this.sunk = 0 }
-    else if (deep) { this.sunk = 1; this.grip.forEach((q, i) => { const lead = this.lamps[i].lead, peak = Math.max(...q.rgb, 1e-9), to = (lead ? SINK.floor : this.style.duck === 'both' ? SINK.both : SINK.bulb) * this.level * this.dim; q.v = Math.min(q.v, ema(q.v, to / peak, dt, lead ? SINK.pull : SINK.ease)) }) }
-    else if (on && rest && !strike) { this.sunk *= Math.exp(-dt / SINK.calm); if (this.sunk < .02) this.grip = null } // 静かな所と高まりに入ったら、ゆっくり渡す
+    else if (deep && !over) { this.sunk = 1; this.grip.forEach((q, i) => { const lead = this.lamps[i].lead, peak = Math.max(...q.rgb, 1e-9), to = (lead ? SINK.floor : this.style.duck === 'both' ? SINK.both : SINK.bulb) * this.level * this.dim; q.v = Math.min(q.v, ema(q.v, to / peak, dt, lead ? SINK.pull : SINK.ease)) }) }
+    else if (on && (rest || over) && !strike) { this.sunk *= Math.exp(-dt / SINK.calm); if (this.sunk < .02) this.grip = null } // 静かな所と高まりに入ったら、または most 秒を過ぎたら、ゆっくり渡す
     else if (!on || can || strike || free || C.cued) this.grip = null // 一打ならすぐ、低音だけ戻ったら次の合図か、低音がまた途切れた時から
     if (!this.grip) this.sunk = 0 }
   // おだやか出力。拍の格子も立ち上がりも使わず、毎拍光る光り方は、ゆっくりした光り方へすぐ替える

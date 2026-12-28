@@ -285,10 +285,13 @@ const TRY = ['drift', 'rest', 'tide', 'pass', 'swap', 'heart', 'call', 'full', '
   for (const [name, from] of Object.entries(at0)) { const c = new H.Conductor(LAMPS, 7), f = feed(NONE()); let h; c.setStyle(STYLE('111')); for (const q of Q) { if (q.at_ms > from) break; h = f(q); c.step(h, q.at_ms + LEAD) } c.foresee(); for (let i = 1; i <= 520; i++) { h = { ...h, at_ms: h.at_ms + 20 }; const o = c.step(h, h.at_ms + LEAD); if (i % 10 === 0) e4.push([name, h.at_ms, ...state(c, o)]) } }
   put('expected-style-ahead.csv', csv('from,' + HEAD, e4)); if (!CHECK) console.log('予告', JSON.stringify(at0))
   // 5e. 主役の灯の溜め。style の2桁目は 0 切、1 電球、2 リボン、3 両方。duck と pulled は「溜めの倍率」と「引いている間」。gap 直前の抜け、gaps いつもの抜けの数、pass 拍を通している、sunk 握りの効き
-  // 前半は style-heard.csv。後半は、低音が4拍に1回だけの所(毎小節は引かない)、2拍に1回の所、4拍の抜けの後のドロップ、格子の無い所、静かな所へ入る所
+  // 前半は style-heard.csv。後半は、低音が4拍に1回だけの所(毎小節は引かない)、2拍に1回の所、4拍の抜けの後のドロップ、格子の無い所、静かな所へ入る所。最後に、音が強いまま8拍抜ける所(2.5秒で拍へ戻す)と、低音が一度だけ短く鳴り、また抜けている間に音量だけ戻って一打が決まる所(同じ抜けで握り直さない)を3回
   const more = []; { const P = 60000 / 128, beats = (n, low, on = 1) => { for (let i = 0; i < n * P / 20; i++) more.push([low, on, i === 0]) }
     beats(32, k => k % 1 < .4); beats(48, k => k % 4 < 1.5); beats(16, k => k % 1 < .4); beats(24, k => k % 2 < .5); beats(24, k => k % 1 < .4); beats(4, () => false); beats(32, k => k % 1 < .4); beats(3, () => false); beats(16, k => k % 1 < .4); beats(12, k => k % 1 < .4, 0); beats(3, () => false, 0); beats(24, k => k % 1 < .4, 0); beats(24, () => false); beats(32, k => k % 1 < .4)
-    let was = false, last = ['', '']; more.forEach((m, i) => { const t = i * 20, k = t / P, on = m[0](k + 1e-6); if (on && !was) last = [t, .9]; was = on; more[i] = [t, on ? -6 : -34, -13, -19, on ? -5 : -12, 1, ...(m[1] ? [P.toFixed(3), (Math.floor(k) * P).toFixed(2), Math.floor(k) % 4, .95] : ['', '', '', 0]), ...last] }) }
+    beats(8, () => false); beats(32, k => k % 1 < .4)
+    for (const late of [.3, .4, .5]) { for (let i = 0; i < 310; i++) { const u = i / 50 - 4.6, on = u >= 0 && u < .08; more.push([() => on, 1, i === 0, u < late ? -12 : -5]) } beats(24, k => k % 1 < .4) }
+    beats(24, k => k % 1 < .75); beats(3, () => false); beats(24, k => k % 1 < .75) // 引き始めが合図の .3 秒後より遅い
+    let was = false, last = ['', '']; more.forEach((m, i) => { const t = i * 20, k = t / P, on = m[0](k + 1e-6); if (on && !was) last = [t, .9]; was = on; more[i] = [t, on ? -6 : -34, -13, -19, m[3] ?? (on ? -5 : -12), 1, ...(m[1] ? [P.toFixed(3), (Math.floor(k) * P).toFixed(2), Math.floor(k) % 4, .95] : ['', '', '', 0]), ...last] }) }
   const M = read(put('sink-heard.csv', csv('at_ms,low,mid,high,loud,signal,period_ms,anchor_ms,downbeat,confidence,low_ms,low_hit', more))).map(F32)
   const SH = 'at_ms,kind,look,palette,duck,pulled,gap,gaps,pass,sunk,' + cols, sunk = (c, o) => [c.sec.kind, c.look, c.pal.id, f4(c.pull), c.pulling ? 1 : 0, f4(c.gap), c.gaps.length, c.pass ? 1 : 0, f4(c.sunk), ...o.flat().map(f4)], e5 = [], count = {}
   for (const [name, frames] of [['style', Q], ['sink', M]]) for (const style of ['020', '030', '121', '131']) { const c = new H.Conductor(LAMPS, 7), f = feed(NONE()); c.setStyle(STYLE(style)); let was = false
