@@ -427,6 +427,9 @@ pub struct Conductor {
     pass: bool,
     grip: Option<Vec<([f64; 3], f64)>>,
     sunk: f64,
+    spent: bool,
+    cued_at: f64,
+    sunk_for: f64,
     lamps: Vec<Lamp>,
     sec: Section,
     clock: BeatClock,
@@ -591,6 +594,9 @@ impl Conductor {
             pass: false,
             grip: None,
             sunk: 0.,
+            spent: false,
+            cued_at: -9.,
+            sunk_for: 0.,
             lamps,
             clock: BeatClock::new(),
             sec: Section::new(),
@@ -1270,16 +1276,29 @@ impl Conductor {
             self.gap = 0.;
         }
         self.gaps.retain(|&(t, _)| self.t - t < sink::MEM);
-        let can = on && out && !rest && !strike;
+        // A strike can precede the bass return. Do not retrigger in that gap.
+        if strike {
+            self.spent = true;
+        } else if !out {
+            self.spent = false;
+        }
+        let can = on && out && !rest && !self.spent;
         let usual = self.gaps.iter().map(|g| g.1).fold(0., f64::max);
         let deep = can && self.sec.hole >= sink::FROM.max(sink::USUAL * usual);
         let take = || self.out.iter().map(|&rgb| (rgb, 1.)).collect();
+        if !out {
+            self.sunk_for = 0.;
+        } else if self.grip.is_some() {
+            self.sunk_for += dt;
+        }
+        let over = self.sunk_for >= sink::MOST;
         if self.clock.cued {
+            self.cued_at = self.t;
             self.pass = !(0.5..=3.5).contains(&bar)
                 || ((self.sec.hole + sink::LEAD) * 1000. / self.clock.period).round() % 4. == 0.;
         }
         self.pass &= can;
-        if deep && self.grip.is_none() {
+        if deep && !over && self.grip.is_none() && self.t - self.cued_at > sink::AFTER {
             self.grip = Some(take());
             self.pass = false;
         }
@@ -1288,7 +1307,7 @@ impl Conductor {
             // A passing beat is part of the same pull.
             *grip = take();
             self.sunk = 0.;
-        } else if deep {
+        } else if deep && !over {
             self.sunk = 1.;
             for ((rgb, v), lamp) in grip.iter_mut().zip(&self.lamps) {
                 let peak = rgb.iter().copied().fold(1e-9, f64::max);
@@ -1307,7 +1326,7 @@ impl Conductor {
                     if lamp.lead { sink::PULL } else { sink::EASE },
                 ));
             }
-        } else if on && rest && !strike {
+        } else if on && (rest || over) && !strike {
             self.sunk *= (-dt / sink::CALM).exp();
             if self.sunk < 0.02 {
                 self.grip = None;

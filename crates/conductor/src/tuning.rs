@@ -139,6 +139,8 @@ mod sink {
     pub(super) const EASE: f64 = 0.25;
     pub(super) const CALM: f64 = 0.4;
     pub(super) const LEAD: f64 = 0.13;
+    pub(super) const MOST: f64 = 2.5;
+    pub(super) const AFTER: f64 = 0.3;
 }
 mod breath {
     pub(super) const BASE: f64 = 0.42;
