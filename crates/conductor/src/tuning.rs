@@ -18,7 +18,9 @@ mod cue {
     pub(super) const OTHER: f64 = 2.0;
     pub(super) const FIRM: f64 = 0.55;
     pub(super) const TURN: f64 = 0.13;
-    pub(super) const EARLY: f64 = 0.25;
+    pub(super) const EARLY: f64 = 0.5;
+    pub(super) const WEAK: f64 = 0.5;
+    pub(super) const FAINT: f64 = 2.0;
     pub(super) const FAST: f64 = 0.35;
     pub(super) const GAP: f64 = 400.0;
     pub(super) const WAIT: f64 = 0.92;
@@ -35,6 +37,81 @@ mod soft {
 mod ramp {
     pub(super) const BARS: f64 = 1.5;
     pub(super) const TENSION: f64 = 0.6;
+}
+mod dim {
+    pub(super) const FROM: f64 = 5.0;
+    pub(super) const PER: f64 = 14.0;
+    pub(super) const LEAST: f64 = 0.12;
+    pub(super) const PEAK: f64 = 6.0;
+    pub(super) const HOLD: f64 = 0.7;
+    pub(super) const NEAR: f64 = 1.5;
+    pub(super) const REACH: f64 = 8.0;
+    pub(super) const STILL: f64 = 12.0;
+    pub(super) const STAY: f64 = 20.0;
+    pub(super) const UP: f64 = 3.0;
+    pub(super) const FOLLOW: f64 = 12.0;
+    pub(super) const DOWN: f64 = 12.0;
+    pub(super) const FALL: f64 = 0.5;
+    pub(super) const RISE: f64 = 0.4;
+    pub(super) const DROP: f64 = 0.09;
+    pub(super) const CALM: f64 = 8.0;
+    pub(super) const BULB: f64 = 0.5;
+    pub(super) const WOKE: f64 = 0.6;
+}
+mod arrive {
+    pub(super) const MUTE: f64 = 0.8;
+    pub(super) const TENSE: f64 = 0.5;
+    pub(super) const HOLE: f64 = 0.75;
+    pub(super) const DEEP: f64 = 10.0;
+    pub(super) const SPAN: f64 = 6.0;
+    pub(super) const LATE: f64 = 0.31;
+    pub(super) const JOIN: f64 = 0.21;
+    pub(super) const LOW: f64 = 3.5;
+    pub(super) const LOUD: f64 = 0.5;
+    pub(super) const APART: f64 = 5.0;
+    pub(super) const FILL: f64 = 20.0;
+    pub(super) const CALM: f64 = 10.0;
+    pub(super) const SOFT: f64 = 4.0;
+    pub(super) const VOID: f64 = 3.0;
+    pub(super) const FAINT: [f64; 2] = [-7.0, -3.0];
+    pub(super) const SINK: f64 = 1.2;
+    pub(super) const ANEW: f64 = 1.0;
+    pub(super) const RESUME: f64 = 20.0;
+    pub(super) const RENEW: f64 = 20.0;
+    pub(super) const PROMPT: [f64; 2] = [0.6, 1.3];
+    pub(super) const VAIN: f64 = 9.0;
+    pub(super) const SURE: [f64; 2] = [0.36, 0.8];
+    pub(super) const HELD: [f64; 3] = [3.0, 0.5, 2.0];
+    pub(super) const EARLY: f64 = 1.2;
+    pub(super) const SHORT: f64 = 3.5;
+    pub(super) const TRIAL: f64 = 3.5;
+    pub(super) const NEAR: f64 = 3.0;
+    pub(super) const SAME: f64 = 8.0;
+    pub(super) const TONE: f64 = 3.0;
+    pub(super) const BY: f64 = 2.0;
+    pub(super) const BACK: f64 = 8.0;
+    pub(super) const REST: f64 = 5.0;
+    pub(super) const THIN: f64 = 9.0;
+    pub(super) const AGE: f64 = 40.0;
+    pub(super) const GAP: f64 = 1.15;
+    pub(super) const LOOK: f64 = 40.0;
+    pub(super) const GOING: f64 = 29.0;
+    pub(super) const RISE: f64 = 2.0;
+    pub(super) const AGAIN: f64 = 45.0;
+    pub(super) const SOON: f64 = 8.0;
+    pub(super) const OVER: f64 = 1.4;
+    pub(super) const UNDER: f64 = -1.0;
+    pub(super) const FULL: f64 = 28.0;
+    pub(super) const STAY: f64 = 38.0;
+}
+mod tier {
+    pub(super) const FROM: f64 = 0.35;
+    pub(super) const TO: f64 = 0.7;
+    pub(super) const LOW: f64 = 0.7;
+    pub(super) const BULB: f64 = 0.78;
+    pub(super) const FALL: f64 = 7.0;
+    pub(super) const SLOW: f64 = 8.0;
+    pub(super) const THIN: [f64; 2] = [4.0, 7.0];
 }
 mod breath {
     pub(super) const BASE: f64 = 0.42;
@@ -188,7 +265,7 @@ impl LookId {
         }
     }
 }
-const SPARK: f64 = 0.3;
+const SPARK: f64 = 0.4;
 const FINE: f64 = 0.22;
 const SNARE: f64 = 0.4;
 const APART: f64 = 4.0;
@@ -196,6 +273,7 @@ const EVENLY: f64 = 4.5;
 const BAR: f64 = 4.0;
 const WAIT: f64 = 4.0;
 const GLIDE: f64 = 0.12;
+const SEEN: f64 = 0.008;
 const CALM: [f64; 2] = [0.0, 0.7];
 const HEAT: [f64; 2] = [0.3, 0.78];
 /// 何拍ごとに光らせるか。
@@ -236,7 +314,7 @@ fn slow(id: LookId) -> Option<f64> {
 fn level(k: Kind) -> Option<f64> {
     match k {
         Idle => Some(0.07),
-        Quiet => Some(0.11),
+        Quiet => Some(0.14),
         Break => Some(0.17),
         Build => Some(0.26),
         Peak => Some(1.0),

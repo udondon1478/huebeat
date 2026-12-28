@@ -108,6 +108,170 @@ fn registration_selection_and_safety_migrate_once() {
     std::fs::remove_dir(dir).unwrap();
 }
 #[test]
+fn latest_blackout_request_wins_during_save() {
+    let dir = location();
+    let clock = Arc::new(ManualClock::default());
+    let make = || {
+        Stage::new(
+            clock.clone(),
+            Arc::new(Service::new(dir.clone(), clock.clone())),
+            dir.clone(),
+            PathBuf::new(),
+            &crate::settings::defaults().settings,
+        )
+    };
+    let stage = make();
+    assert!(stage.begin_black(true));
+    stage
+        .persist_with(|| {
+            clock.advance(500);
+            assert!(stage.begin_black(false));
+        })
+        .unwrap();
+    assert!(stage.view().blackout && make().view().blackout);
+    stage.persist().unwrap();
+    assert!(!stage.view().blackout && !make().view().blackout);
+
+    stage.black(true);
+    clock.advance(500);
+    assert!(stage.begin_black(false));
+    stage
+        .persist_with(|| assert!(stage.begin_black(true)))
+        .unwrap();
+    assert!(stage.view().blackout && make().view().blackout);
+    stage.persist().unwrap();
+    assert!(stage.view().blackout && make().view().blackout);
+    std::fs::remove_file(dir.join("performance.json")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn blackout_release_retries_only_while_current() {
+    let dir = location();
+    let clock = Arc::new(ManualClock::default());
+    let make = || {
+        Stage::new(
+            clock.clone(),
+            Arc::new(Service::new(dir.clone(), clock.clone())),
+            dir.clone(),
+            PathBuf::new(),
+            &crate::settings::defaults().settings,
+        )
+    };
+    let stage = make();
+    let request = || {
+        stage.black(true);
+        clock.advance(500);
+        let start = Instant::now();
+        assert!(stage.begin_black(false));
+        start
+    };
+    for failures in 0..=4 {
+        let start = request();
+        let mut attempts = 0;
+        let result = stage.persist_using(
+            || {},
+            |path| {
+                assert!(stage.view().blackout);
+                attempts += 1;
+                if attempts <= failures {
+                    return Err(std::io::ErrorKind::PermissionDenied.into());
+                }
+                std::fs::remove_file(path)
+            },
+        );
+        eprintln!("release failures={failures} elapsed={:?}", start.elapsed());
+        assert_eq!(attempts, (failures + 1).min(4));
+        assert_eq!(result.is_err(), failures == 4);
+        assert_eq!(stage.view().blackout, failures == 4);
+        assert_eq!(make().view().blackout, failures == 4);
+    }
+    for force in [false, true] {
+        request();
+        let mut calls = 0;
+        stage
+            .persist_using(
+                || {},
+                |_| {
+                    calls += 1;
+                    assert!(stage.begin_black(force));
+                    Err(std::io::ErrorKind::PermissionDenied.into())
+                },
+            )
+            .unwrap();
+        assert_eq!(calls, 1);
+        assert!(stage.view().blackout && make().view().blackout);
+        stage.persist().unwrap();
+        assert!(make().view().blackout);
+    }
+    request();
+    stage
+        .persist_using(
+            || {},
+            |path| {
+                std::fs::remove_file(path)?;
+                assert!(stage.begin_black(true));
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert!(stage.view().blackout && make().view().blackout);
+    request();
+    stage.inner.lock().unwrap().retry_release_until = Some(Instant::now());
+    let mut attempts = 0;
+    assert!(stage
+        .persist_using(
+            || {},
+            |_| {
+                attempts += 1;
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            }
+        )
+        .is_err());
+    assert_eq!(attempts, 1);
+    assert!(stage.view().blackout && make().view().blackout);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn slow_blackout_release_accepts_success_unless_superseded() {
+    let dir = location();
+    let clock = Arc::new(ManualClock::default());
+    let make = || {
+        Stage::new(
+            clock.clone(),
+            Arc::new(Service::new(dir.clone(), clock.clone())),
+            dir.clone(),
+            PathBuf::new(),
+            &crate::settings::defaults().settings,
+        )
+    };
+    let stage = make();
+    for supersede in [false, true] {
+        stage.black(true);
+        clock.advance(500);
+        assert!(stage.begin_black(false));
+        stage
+            .persist_using(
+                || std::thread::sleep(Duration::from_millis(210)),
+                |path| {
+                    assert!(stage.view().blackout);
+                    std::fs::remove_file(path)?;
+                    if supersede {
+                        assert!(stage.begin_black(true));
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert!(!stage.inner.lock().unwrap().trouble.save_failed);
+        assert_eq!(stage.view().blackout, supersede);
+        assert_eq!(make().view().blackout, supersede);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn forced_blackout_cannot_release_even_after_debounce() {
     let dir = location();
     let old = crate::settings::defaults().settings;
@@ -370,7 +534,26 @@ fn damaged_registration_returns_to_bridge_setup() {
         .reset_registration(true, setup::Recovery::Registry)
         .is_err());
     assert_eq!(std::fs::read(&registry).unwrap(), b"{}");
+    assert!(stage.view().trouble.unwrap().contains("アプリを開き直して"));
     std::fs::write(&registry, b"{broken").unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Allow reading the registry, but deny the rename after preparation.
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&registry)
+            .unwrap();
+        assert!(stage
+            .reset_registration(true, setup::Recovery::Registry)
+            .is_err());
+        assert!(stage
+            .view()
+            .trouble
+            .unwrap()
+            .contains("登録を退避できません"));
+    }
     assert_eq!(std::fs::read(&registry).unwrap(), b"{broken");
     assert_eq!(std::fs::read(&path).unwrap(), before);
     stage

@@ -174,7 +174,7 @@ fn rgb<'a>(out: &Light, expected: impl Iterator<Item = &'a str>, at: u64) {
     let mut e = expected;
     for v in out.iter().flatten() {
         let x = e.next().unwrap().parse::<f64>().unwrap();
-        assert!((x - v).abs() < 0.01, "{at} {v} != {x}");
+        assert!((x - v).abs() < 0.0005, "{at} {v} != {x}");
     }
     assert!(e.next().is_none());
 }
@@ -260,13 +260,18 @@ fn ahead_contract() {
 #[test]
 fn short_pause_preserves_build() {
     let mut c = single(None);
-    for h in contract_input().iter().take_while(|h| h.at_ms <= 142500) {
+    for h in contract_input().iter().take_while(|h| h.at_ms <= 146500) {
         c.step(h, h.at_ms + 50);
         if h.at_ms == 139980 {
             assert_eq!(c.view().kind, Build);
         }
         if h.at_ms == 141880 {
             assert!(!c.view().open);
+        }
+        // The return strikes at once; the peak is decided a few seconds later.
+        if h.at_ms == 142500 {
+            assert_eq!(c.view().kind, Drive);
+            assert!(c.t - c.drop_at < 1.);
         }
     }
     assert_eq!(c.view().kind, Peak);
@@ -320,4 +325,181 @@ fn audition_does_not_rush_the_next_drive_beat() {
     c.sec.kind = Drive;
     c.clock.every = 4.;
     assert!(!c.entering_drive(true));
+}
+
+#[test]
+fn dim_contract() {
+    for (csv, expected) in [
+        (include_str!("../../../design/v2/contract/dim.csv"), 14880),
+        (
+            include_str!("../../../design/v2/contract/dim-start.csv"),
+            2148,
+        ),
+    ] {
+        let mut c = room(1, &[0., -0.8, 0.2, 0.8]);
+        let mut count = 0;
+        for p in rows(csv) {
+            let at = p[0].parse().unwrap();
+            let [low, mid, high, loud] = [1, 2, 3, 4].map(|i| p[i].parse().unwrap());
+            let f = Heard {
+                hits: [None; 3],
+                at_ms: at,
+                low,
+                mid,
+                high,
+                loud,
+                signal: p[5] == "1",
+                grid: None,
+            };
+            let out = c.step(&f, at + 50);
+            assert_eq!(p[6], format!("{:?}", c.sec.kind).to_lowercase(), "{at}");
+            let lit = out.iter().flatten().copied().fold(0., f64::max);
+            for (name, v, x) in [
+                ("env", Some(c.sec.env), p[7]),
+                ("top", c.sec.top, p[8]),
+                ("base", c.sec.base, p[9]),
+                ("still", Some(c.sec.still_for), p[10]),
+                ("want", Some(c.sec.dim), p[11]),
+                ("dim", Some(c.dim), p[12]),
+                ("lit", Some(lit), p[13]),
+            ] {
+                let x = x.parse::<f64>().ok();
+                assert_eq!(v.is_some(), x.is_some(), "{at} {name}");
+                if let (Some(v), Some(x)) = (v, x) {
+                    assert!((v - x).abs() < 0.0002, "{at} {name} {v} != {x}");
+                }
+            }
+            count += 1;
+        }
+        assert_eq!(count, expected);
+    }
+}
+
+// The peak contract runs on one steady grid without a known downbeat.
+fn beat() -> Option<BeatGrid> {
+    Some(BeatGrid {
+        period_ms: 470.,
+        anchor_ms: 0.,
+        downbeat: None,
+        confidence: 0.95,
+    })
+}
+#[test]
+fn peak_contract() {
+    let mut drops = 0;
+    for csv in [
+        include_str!("../../../design/v2/contract/peak.csv"),
+        include_str!("../../../design/v2/contract/peak-low.csv"),
+        include_str!("../../../design/v2/contract/peak-cut.csv"),
+        include_str!("../../../design/v2/contract/peak-mix.csv"),
+        include_str!("../../../design/v2/contract/peak-step.csv"),
+    ] {
+        let mut c = room(1, &[0., -0.8, 0.2, 0.8]);
+        let mut was = None;
+        for p in rows(csv) {
+            let at = p[0].parse().unwrap();
+            let [low, mid, high, loud] = [1, 2, 3, 4].map(|i| p[i].parse().unwrap());
+            let f = Heard {
+                hits: [None; 3],
+                at_ms: at,
+                low,
+                mid,
+                high,
+                loud,
+                signal: p[5] == "1",
+                grid: beat(),
+            };
+            let (lit, drop) = (c.sec.last_lit, c.sec.last_drop);
+            c.step(&f, at + 50);
+            let s = &c.sec;
+            assert_eq!(p[6], format!("{:?}", s.kind).to_lowercase(), "{at}");
+            let hit = s.last_lit != lit && s.trial.as_ref().is_some_and(|x| x.on && x.lit);
+            assert_eq!(p[7], if hit { "1" } else { "0" }, "{at} hit");
+            assert_eq!(
+                p[8],
+                if s.last_drop != drop { "1" } else { "0" },
+                "{at} drop"
+            );
+            drops += usize::from(s.last_drop != drop);
+            assert_eq!(p[22], format!("{:?}", c.look).to_lowercase(), "{at}");
+            let clock = [c.clock.every, c.clock.span, f64::from(c.clock.cued)];
+            assert_eq!(clock.map(|x| x.to_string())[..], p[23..26], "{at}");
+            let mut all = vec![
+                (s.hole, p[9]),
+                (c.level, p[19]),
+                (c.tier, p[20]),
+                (s.dim, p[21]),
+                (c.aim.firm, p[26]),
+            ];
+            // Two verdicts are never equal: each one keeps its own time.
+            let new = s.verdict.filter(|v| Some(*v) != was);
+            was = s.verdict;
+            assert_eq!(new.is_some(), !p[10].is_empty(), "{at} verdict");
+            if let Some(v) = new {
+                all.extend(
+                    [
+                        v.at, v.hole, v.lev, v.rise, v.same, v.rest, v.going, v.age, v.since,
+                    ]
+                    .into_iter()
+                    .zip(p[10..19].iter().copied()),
+                );
+            }
+            for (i, (v, x)) in all.into_iter().enumerate() {
+                let x = x.parse::<f64>().unwrap();
+                assert!((v - x).abs() < 0.0005, "{at} {i} {v} != {x}");
+            }
+        }
+    }
+    assert!(drops > 12, "{drops}");
+}
+
+#[test]
+fn a_strike_beats_every_time_even_when_restrained() {
+    let mut c = single(None);
+    c.bias = 0.7;
+    let mut struck = 0;
+    for p in rows(include_str!("../../../design/v2/contract/peak.csv")).take(1200) {
+        let mut f = audition_heard(0);
+        f.at_ms = p[0].parse().unwrap();
+        [f.low, f.mid, f.high, f.loud] = [1, 2, 3, 4].map(|i| p[i].parse().unwrap());
+        (f.hits, f.grid, f.signal) = ([None; 3], beat(), p[5] == "1");
+        c.step(&f, f.at_ms);
+        if c.sec.power >= 0.5 {
+            assert_eq!(c.clock.every, 1., "{}", f.at_ms);
+            struck += 1;
+        }
+    }
+    assert!(struck > 100);
+}
+
+#[test]
+fn a_strike_in_calm_mode_uses_a_flowing_look() {
+    let mut c = single(None);
+    c.set_low_stimulation(true);
+    c.choose_strike();
+    assert_eq!(c.view().look, Tide);
+    c.set_low_stimulation(false);
+    for _ in 0..20 {
+        c.choose_strike();
+        assert!(matches!(c.view().look, Heart | Call));
+    }
+}
+
+#[test]
+fn audition_ignores_quiet_music() {
+    let mut c = single(None);
+    for i in 0..3000 {
+        let mut f = audition_heard(i * 20);
+        if i > 1500 {
+            f.low -= 40.;
+            f.mid -= 20.;
+            f.high -= 20.;
+            f.loud -= 20.;
+        }
+        c.step(&f, f.at_ms);
+    }
+    assert!(c.dim < 0.5);
+    c.audition(Full, 0.56, PaletteId::Embers);
+    c.step(&audition_heard(60000), 60000);
+    assert_eq!(c.dim, 1.);
 }

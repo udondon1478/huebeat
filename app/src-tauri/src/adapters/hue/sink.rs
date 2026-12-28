@@ -254,7 +254,12 @@ impl HueSink {
         let Some(connection) = &mut self.connected else {
             return Ok(OutputRecovery::Waiting);
         };
-        let changed = |code| Err(port_fault(failure(code, "Cannot verify previous stream target")));
+        let changed = |code| {
+            Err(port_fault(failure(
+                code,
+                "Cannot verify previous stream target",
+            )))
+        };
         let approved = connection.entry.trust().map_err(port_fault)?;
         if self
             .service
@@ -446,6 +451,12 @@ async fn bounded<T>(
     future: impl Future<Output = Result<T, PortError>>,
 ) -> Result<T, PortError> {
     if operation.is_finished(clock.now_ms()) {
+        if !operation.cancellation.is_cancelled() {
+            diag::try_record(format!(
+                "expired before submit deadline_ms={}",
+                operation.deadline_ms
+            ));
+        }
         return Err(port_error("Operation cancelled or expired"));
     }
     let remaining = Duration::from_millis(operation.deadline_ms.saturating_sub(clock.now_ms()));
@@ -457,6 +468,46 @@ async fn bounded<T>(
     tokio::select! {
         biased;
         _ = cancelled => Err(port_error("Operation cancelled")),
-        result = time::timeout(remaining, future) => result.map_err(|_| {diag::record("operation timeout".into());port_error("Operation expired")})?,
+        result = time::timeout(remaining, future) => result.map_err(|_| {diag::try_record(format!("operation timeout deadline_ms={}", operation.deadline_ms));port_error("Operation expired")})?,
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn frame_deadline_with_backpressured_receiver() {
+    use tokio::sync::mpsc;
+    struct Timer(std::time::Instant);
+    impl Clock for Timer {
+        fn now_ms(&self) -> u64 {
+            self.0.elapsed().as_millis() as u64
+        }
+    }
+    for (deadline_ms, release_ms, expected) in
+        [(80, 120, false), (250, 120, true), (250, 400, false)]
+    {
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.send(0).await.unwrap();
+        let clock = Arc::new(Timer(std::time::Instant::now()));
+        let op = Operation {
+            deadline_ms,
+            cancellation: Default::default(),
+        };
+        let receiver = tokio::spawn(async move {
+            time::sleep(Duration::from_millis(release_ms)).await;
+            assert_eq!(rx.recv().await, Some(0));
+            rx.recv().await
+        });
+        let sent = bounded(clock.clone(), &op, async {
+            tx.send(1).await.map_err(|_| port_error("closed"))
+        })
+        .await;
+        eprintln!(
+            "deadline={deadline_ms} release={release_ms} elapsed={} sent={}",
+            clock.now_ms(),
+            sent.is_ok()
+        );
+        assert_eq!(sent.is_ok(), expected);
+        drop(tx);
+        assert_eq!(receiver.await.unwrap(), expected.then_some(1));
     }
 }
