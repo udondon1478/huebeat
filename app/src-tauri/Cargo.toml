@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "0.3.1"
+version = "0.3.2"
 license.workspace = true
 description = "huebeat — audio-reactive Philips Hue lighting for DJ performance"
 authors = ["udon"]
