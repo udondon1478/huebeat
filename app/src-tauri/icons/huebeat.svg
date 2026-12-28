@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Original huebeat artwork. Distributed under the repository's MIT License. -->
+  <rect x="16" y="16" width="224" height="224" rx="24" fill="#202124"/>
+  <rect x="48" y="60" width="160" height="28" rx="6" fill="#f6b853"/>
+  <g fill="#ffd38c">
+    <rect x="54" y="124" width="28" height="68" rx="5"/>
+    <rect x="114" y="124" width="28" height="68" rx="5"/>
+    <rect x="174" y="124" width="28" height="68" rx="5"/>
+  </g>
+</svg>

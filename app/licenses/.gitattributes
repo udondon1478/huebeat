@@ -1,0 +1,3 @@
+# Preserve upstream bytes, including whitespace in the Microsoft text.
+*.txt -text
+WebView2-SDK-LICENSE.txt -whitespace
