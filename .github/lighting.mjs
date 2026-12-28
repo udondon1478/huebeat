@@ -55,19 +55,33 @@ await ctrl('panel')
 await delay(800)
 if(!await run("!!document.querySelector('.styles')"))throw Error('no panel')
 await snap('hand')
-await size(1024,720);await snap('small');await size(1280,840)
-// Exercise the four mounted buttons through both click paths.
-assert.equal(await run("document.querySelectorAll('.styles button').length"),4)
-for(let i=0;i<4;i++){
+await size(1024,720);await snap('small')
+assert(await run("document.querySelector('.hand').scrollHeight<=document.querySelector('.hand').clientHeight"))
+await size(1280,840)
+const targets=['off','bulb','ribbon','both']
+const name=process.argv[2].replace(/^desktop-/,'')
+assert([...targets,'switch'].includes(name))
+const selected=()=>run("Array.from(document.querySelectorAll('.styles .duck button')).findIndex(b=>b.classList.contains('on')&&b.getAttribute('aria-pressed')==='true')")
+assert.equal(await selected(),2)
+assert(await run("document.querySelector('.hand').scrollHeight<=document.querySelector('.hand').clientHeight"))
+// Exercise keyboard and pointer focus on the mounted controls.
+assert.equal(await run("document.querySelectorAll('.styles button').length"),7)
+for(let i=0;i<7;i++){
  const button="document.querySelectorAll('.styles button')["+i+"]"
  assert(await run("(()=>{const b="+button+";b.focus();b.click();return b===document.activeElement})()"))
  await delay(300)
  assert(await run("(()=>{const b="+button+";b.focus();b.dispatchEvent(new MouseEvent('click',{detail:1,bubbles:true}));return b!==document.activeElement})()"))
  await delay(300)
+ if(i>=3)assert.equal(await selected(),i-3)
 }
 await run("document.querySelector('.styles header button').click()")
 await delay(500)
-assert.equal(await run("document.querySelectorAll('.styles [aria-pressed=true]').length"),0)
+assert.equal(await run("document.querySelectorAll('.styles [aria-pressed=true]').length"),1)
+assert.equal(await selected(),0)
+await run("document.querySelector('.styles header button').click()")
+await delay(500)
+assert.equal(await selected(),2)
+assert.equal(await run("document.querySelectorAll('.styles [aria-pressed=true]').length"),3)
 await ctrl('panel')
 const marks=[]
 const sample=async name=>{
@@ -76,21 +90,22 @@ const sample=async name=>{
  const info=execFileSync('powershell',['-NoProfile','-Command','Get-Process -Id '+child.pid+' | Select-Object CPU,WorkingSet64 | ConvertTo-Json'],{windowsHide:true,encoding:'utf8'})
  marks.push({name,t,...JSON.parse(info)});console.log(marks.at(-1))
 }
-const set=mask=>ctrl({style:{color:!!(mask&4),duck:!!(mask&2),looks:!!(mask&1)}})
-const seconds=600
-for(const [name,mask] of [['off',0],['on',7],['switch',0]]){
- await set(mask);await delay(1200)
- await sample(name)
- const end=Date.now()+seconds*1000
- while(Date.now()<end){
- if(name==='switch')await set(Math.floor(Math.random()*8))
- await delay(Math.min(end-Date.now(),name==='switch'?2000+Math.random()*4000:seconds*1000))
- }
- await sample(name+'End')
+const set=duck=>ctrl({style:{color:true,duck,looks:true}})
+// Mark the boundary in the CSV before keeping color and looks enabled.
+await ctrl({style:{color:false,duck:'off',looks:false}})
+await delay(1000)
+await set(name==='switch'?'ribbon':name)
+await delay(1200)
+await sample(name)
+const end=Date.now()+600000
+while(Date.now()<end){
+ if(name==='switch') await set(targets[Math.floor(Math.random()*targets.length)])
+ await delay(Math.min(end-Date.now(),name==='switch'?2000+Math.random()*4000:600000))
 }
+await sample(name+'End')
 
-// Leave a distinct style and a known event for the post-restore review.
-await set(5)
+// Leave a known style and event for the post-restore review.
+await set('both')
 await ctrl({palette: 0})
 await delay(700)
 await action('end')
@@ -104,15 +119,12 @@ const rows=lines.map(line=>{
 })
 const summary={}
 const gap=times=>times.reduce((max,t,i)=>i?Math.max(max,t-times[i-1]):max,0)
-const second=rows.findIndex(r=>+r.ms>300000 && r.style==='s111')
-const first=rows.findIndex(r=>+r.ms>=+rows[second].ms-600000)
-const third=rows.findIndex((r,i)=>i>second && r.style!=='s111')
-assert(first>=0 && second>first && third>second)
-const starts=[first,second,third]
-for(const [i,index] of starts.entries()){
- const a=marks[2*i],b=marks[2*i+1]
+const index=rows.findLastIndex(r=>r.style==='s000')+1
+assert(index>0 && index<rows.length)
+{
+ const [a,b]=marks
  const received=wire.filter(([t])=>t>=a.t && t<b.t)
- const sent=rows.slice(index,starts[i+1]).filter(r=>+r.ms < +rows[index].ms+600000)
+ const sent=rows.slice(index).filter(r=>+r.ms < +rows[index].ms+600000)
  const styles=[...new Set(sent.map(r=>r.style))].sort()
  const report={
    received: received.length, sent: sent.length, styles,
@@ -131,19 +143,19 @@ for(const [i,index] of starts.entries()){
  assert(received.every(p=>p[2]===4))
  assert.equal(report.dark,0)
  assert(report.flashes<=3)
- if(i===2)assert.equal(styles.length,8)
- else assert.deepEqual(styles,[i===0?'s000':'s111'])
+ const codes=targets.map((_,i)=>'s1'+i+'1')
+ assert.deepEqual(styles,name==='switch'?codes:[codes[targets.indexOf(name)]])
 }
 const review=(ms,choice=null)=>run("window.__TAURI_INTERNALS__.invoke('review_night',"+JSON.stringify({ms,choice})+")")
-const cursor=rows.findLast(r=>r.style==='s101' && r.black==='false')
+const cursor=rows.findLast(r=>r.style==='s131' && r.black==='false')
 const ms=Number(cursor.ms)
 const result=await review(ms,'Good')
 assert.equal(result.saved.length,1)
 assert(result.point.nearest)
-assert.deepEqual(result.point.style,{color:true,duck:false,looks:true})
+assert.deepEqual(result.point.style,{color:true,duck:'both',looks:true})
 const notes=await readFile(join(dir,csv.replace('.csv','.notes.csv')),'utf8')
 const fields=notes.trim().split(/\r?\n/)[1].split(',')
-assert.deepEqual(fields.slice(0,6),[String(ms),'Good',cursor.flow,cursor.look,cursor.palette,'s101'])
+assert.deepEqual(fields.slice(0,6),[String(ms),'Good',cursor.flow,cursor.look,cursor.palette,'s131'])
 assert(fields[7] && +fields[6]===result.point.nearest[0])
 summary.note={ms,event:fields[7],eventMs:+fields[6],style:fields[5],choice:fields[1]}
 await writeFile('evidence/summary.json',JSON.stringify(summary,null,2))
