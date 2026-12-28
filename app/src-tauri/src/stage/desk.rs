@@ -190,12 +190,13 @@ pub(super) fn control(stage: &Arc<Stage>, action: Control) -> Result<(), ()> {
 // and an online linear mean per 20 seconds. Never bridge a break in delivery.
 #[derive(Default)]
 pub struct Archive {
+    pub(super) review: Option<Arc<Mutex<notes::Review>>>,
     pub start: u64,
     pub forecast: Arc<forecast::Mailbox>,
     pub since: u64,
     segment: u64,
     score: VecDeque<SentLight>,
-    night: VecDeque<SentLight>,
+    pub(super) night: VecDeque<SentLight>,
     count: u64,
 }
 impl Archive {
@@ -235,7 +236,8 @@ impl Archive {
             .is_none_or(|q| split || (q.at_ms - self.start) / 20000 != bucket)
         {
             self.night.push_back(sample());
-            if self.night.len() > 720 {
+            // Ten hours plus room for interrupted buckets.
+            if self.night.len() > 2160 {
                 self.night.pop_front();
             }
             self.count = 1;

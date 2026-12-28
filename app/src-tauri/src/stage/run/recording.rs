@@ -108,7 +108,11 @@ pub(super) struct Recording<'a> {
 }
 
 impl<'a> Recording<'a> {
-    pub fn start(stage: &'a Stage, seed: u64) -> Option<Self> {
+    pub fn start(
+        stage: &'a Stage,
+        seed: u64,
+        path: Arc<std::sync::OnceLock<PathBuf>>,
+    ) -> Option<Self> {
         // A stuck writer may outlive the close deadline. Don't accumulate
         // threads or rotate a file while the previous writer still owns it.
         let permit = stage.csv_slot.clone().try_acquire_owned().ok()?;
@@ -117,7 +121,7 @@ impl<'a> Recording<'a> {
         let pause = stage.pause_csv.clone();
         Self::spawn(&stage.csv_dropped, move |rows| {
             let _permit = permit;
-            let out = record(&dir, seed)?;
+            let out = record(&dir, seed, &path)?;
             #[cfg(test)]
             let out = PausedWriter(out, pause);
             drain(rows, out)

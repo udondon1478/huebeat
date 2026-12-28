@@ -16,6 +16,7 @@ mod diagnostics;
 pub mod fixture;
 mod forecast;
 mod lifecycle;
+pub mod notes;
 mod registration;
 mod resume;
 mod run;

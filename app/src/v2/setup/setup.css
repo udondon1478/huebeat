@@ -33,4 +33,20 @@
 .prepareConfirm::backdrop {background:#000a}
 .prepareConfirm button {font:inherit;color:inherit;background:#38383e;border:none;padding:12px 20px;border-radius:8px;margin:8px 10px 0 0}
 .finish p.time {font-size:18px}
+.nightReview .band {position:relative;margin-bottom:12px}
+.nightReview [role=slider] {cursor:crosshair}
+.nightReview [role=slider]:focus-visible {outline:2px solid var(--active);outline-offset:3px}
+.nightReview i,.nightReview b {position:absolute;pointer-events:none;bottom:-9px;width:2px;height:7px;background:var(--active);transform:translateX(-1px)}
+.nightReview b {top:0;height:auto;box-shadow:0 0 0 1px #111}
+.finish .nightReview p {max-width:none}
+.finish p.moment {color:inherit;margin-top:8px;font-size:20px}
+.nightReview span {display:inline-block}
+.moment span {color:var(--sub);font-size:18px}
+.nightReview .options,.nightReview [role=status]:not(:empty) {margin-top:10px}
+.nightReview select {max-width:100%;color:inherit}
+@media(max-width:720px),(max-height:740px){
+  .stage.finish {padding:24px 5vw;gap:14px}
+  .finish .options {gap:8px}
+  .finish .summary {max-height:110px}
+}
 @media(max-aspect-ratio:1/1){.setupStage .press{gap:28px}.press svg{max-width:46vw}.setupStage nav h2{display:block;padding:0 28px 12px}.setupStage nav{padding:18px 0 0}.setupStage nav li{flex:1;display:block}.setupStage nav li small{display:block}}

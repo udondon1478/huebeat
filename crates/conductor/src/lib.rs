@@ -347,6 +347,8 @@ pub enum Hand {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ConductorView {
+    /// Last strong arrival (ev.hit), in conductor seconds, independent of beat cues.
+    pub last_strike: Option<f64>,
     pub kind: Kind,
     pub look: LookId,
     pub palette: PaletteId,
@@ -756,6 +758,7 @@ impl Conductor {
     }
     pub fn view(&self) -> ConductorView {
         ConductorView {
+            last_strike: (self.drop_at >= 0.).then_some(self.drop_at),
             kind: self.sec.kind,
             look: self.look,
             palette: self.pal,
