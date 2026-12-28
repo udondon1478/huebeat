@@ -67,6 +67,13 @@ export function intermediate(root) {
     return t+`
 impl Stage {
     pub(super) fn ci_end(&self) {
+        // Model an extra launch of the old binary during the replacement.
+        // Keep the installer's own marker untouched.
+        let probe = self.dir.join("ci-marker");
+        std::fs::write(&probe, "${version}").unwrap();
+        assert_eq!(consume(&probe, env!("CARGO_PKG_VERSION")), Launch::Unfinished);
+        assert_eq!(consume(&probe, "${version}"), Launch::Updated);
+        assert!(!probe.exists());
         let mut s=self.inner.lock().unwrap();
         assert!(s.active.is_none() && !s.delivery.installing);
         s.cancel_update();

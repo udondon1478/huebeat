@@ -114,6 +114,7 @@ async function request(page,attempt) {
     await page.run("document.body.innerText.includes('入れ替えて開き直す')"))
   assert.equal(checks,attempt)
   assert.equal(downloads,attempt-1)
+  if(attempt===1)record('Marker probe passed: intermediate launch preserved the destination for the new version')
   await page.snap('offer-'+attempt)
   assert(await page.run(`(()=>{
     const button=[...document.querySelectorAll('button')].find(b=>b.textContent==='入れ替えて開き直す')

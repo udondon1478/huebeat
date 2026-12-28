@@ -6,18 +6,13 @@ fn marker_and_final_gate() {
     let stage = super::super::tests::playing_stage();
     fs::create_dir_all(&stage.dir).unwrap();
     let marker = stage.dir.join("updated-version");
-    for version in ["1.0.0", "2.0.0"] {
-        fs::write(&marker, version).unwrap();
-        assert_eq!(
-            consume(&marker, "2.0.0"),
-            if version == "2.0.0" {
-                Launch::Updated
-            } else {
-                Launch::Unfinished
-            }
-        );
-        assert!(!marker.exists());
-    }
+    fs::write(&marker, "2.0.0").unwrap();
+    assert_eq!(consume(&marker, "1.0.0"), Launch::Unfinished);
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "2.0.0");
+    assert_eq!(consume(&marker, "1.0.0"), Launch::Unfinished);
+    assert_eq!(consume(&marker, "2.0.0"), Launch::Updated);
+    assert!(!marker.exists());
+    assert_eq!(consume(&marker, "2.0.0"), Launch::Normal);
     fs::write(&marker, "3").unwrap();
     fs::File::options()
         .write(true)
@@ -26,6 +21,7 @@ fn marker_and_final_gate() {
         .set_modified(std::time::SystemTime::now() - Duration::from_secs(601))
         .unwrap();
     assert_eq!(consume(&marker, "2"), Launch::Normal);
+    assert!(!marker.exists());
     stage.finish_update(0, "2", Some(vec![]), |_| panic!("playing"));
     {
         let mut s = stage.inner.lock().unwrap();

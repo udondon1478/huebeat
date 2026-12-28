@@ -3,9 +3,9 @@
  [string]$Backup, [string]$Installer, [string]$Notes
 )
 $ErrorActionPreference='Stop'
-$hint='もう一度実行してください。'
+$hint='もう一度この道具を開いてください。'
 try {
-if($Mode -eq 'Create'){Write-Host '準備をしています。初回は数分かかります。'}
+if($Mode -eq 'Create'){Write-Host '更新用の鍵を作ります。用意するもの: パスワード管理ソフト、USBメモリ。準備をしています。初回は数分かかります。'}
 Set-Location "$PSScriptRoot\.."
 $dir=Join-Path $HOME '.huebeat-signing'
 $key=Join-Path $dir 'update.key'
@@ -58,7 +58,7 @@ if($Mode -eq 'Release'){
  if($LASTEXITCODE){throw 'release'}
  return
 }
-$hint='準備ができませんでした。ネット接続と Rust の設定を確認してください。'
+$hint='準備ができませんでした。ネットにつながっているか確かめて、もう一度開いてください。だめなら、この文をそのまま伝えてください。'
 $build=Join-Path $env:LOCALAPPDATA 'huebeat-signing-tools'
 cargo build --quiet --manifest-path scripts/signing/Cargo.toml --locked --release --target-dir $build *> $null
 if($LASTEXITCODE){throw '署名ツールを作れませんでした。'}
@@ -67,15 +67,26 @@ function Invoke-Signer([string]$operation,[string]$pub){
  $password | & $tool $operation $key $pub "$Installer" "$Installer.sig" "$v" *> $null
  if($LASTEXITCODE){throw '鍵または署名を確認できませんでした。'}
 }
-$hint='鍵を確認できません。控えとパスワードを確認してください。'
+$hint='鍵を確かめられませんでした。何も消さずに、この文をそのまま伝えてください。'
+function Test-UsbBackup([string]$path){
+ try{
+  if($path -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetFileName($path) -ne 'update.key'){return $false}
+  $file=Get-Item -LiteralPath $path
+  if($file.FullName -eq $key -or $file.LinkType -or $file.Length -ne (Get-Item -LiteralPath $key).Length){return $false}
+  $disk=Get-Partition -DriveLetter ($file.FullName[0]) | Get-Disk
+  if($disk.BusType -ne 'USB'){return $false}
+  return (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $key -Algorithm SHA256).Hash
+ }catch{return $false}
+}
 if($Mode -eq 'Create'){
  $mutex=[Threading.Mutex]::new($false,'Local\huebeat.release.signing.v1')
  try{$held=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
- if(!$held){$hint='先に開いた画面で続けてください。';throw 'busy'}
+ if(!$held){$hint='この道具はもう開いています。先に開いた黒い画面で続けてください。';throw 'busy'}
  $password=[SigningVault]::Read($target)
- $complete=(Test-Path -LiteralPath $key -PathType Leaf) -and (Test-Path -LiteralPath $public -PathType Leaf)
+ $complete=(Test-Path -LiteralPath $key -PathType Leaf) -and (Test-Path -LiteralPath $public -PathType Leaf) -and
+  (Get-Item -LiteralPath $key).Length -gt 0 -and [IO.File]::ReadAllText($public).Trim().Length -gt 0
  if($embeddedKey -and (!$complete -or !$password -or $embeddedKey -cne [IO.File]::ReadAllText($public).Trim())){
-  $hint='登録済みの鍵を確認できません。上書きせず、控えからの復旧を依頼してください。'
+  $hint='前に作った鍵が見つからないか、合いません。何も消さずに、この文をそのまま伝えてください。'
   throw 'existing'
  }
  if(!$complete -or !$password){
@@ -97,21 +108,34 @@ if($Mode -eq 'Create'){
   Invoke-Signer create $public
  }
  Invoke-Signer verify $public
- $hint='コピーできませんでした。ほかの画面を閉じ、もう一度この道具を開いてください。'
+ if($embeddedKey){
+  Write-Host '鍵はもうできています。控えを取り直さないなら、この画面を閉じて構いません。続けるなら Enter を押してください。'
+  [void](Read-Host)
+ }
+ $hint='パスワードをコピーできませんでした。もう一度この道具を開いてください。続きから始まります。'
  Add-Type -Path "$PSScriptRoot\SigningClipboard.cs" -ReferencedAssemblies System.Windows.Forms
  try{
   [SigningClipboard]::Copy($password)
-  Write-Host '1/3 パスワードを写しました。パスワード管理ソフトに貼り付けて保存してください。'
+  Write-Host '1/3 パスワードをコピーしました。パスワード管理ソフトで「huebeat 更新用の鍵」という項目を新しく作り、貼り付けて保存してください。保存できたら、この画面に戻って Enter を押してください。'
+  [void](Read-Host)
+  [SigningClipboard]::ClearOwn()
+  $hint='もう一度この道具を開いてください。'
   Invoke-Item -LiteralPath $dir
-  Write-Host '2/3 開いたフォルダーの update.key を同じ項目に添付し、USB メモリにもこのファイルだけをコピーして取り外してください。'
-  Write-Host '3/3 管理ソフトから保存したパスワードをコピーし、下に貼り付けて Enter を押してください。'
+  Write-Host '2/3 フォルダーを開きました。「update.key」を、できればさっきの項目に添付してください。USBメモリには必ずコピーしてください（「update.pub」は要りません）。コピーできたら Enter を押してください。'
+  [void](Read-Host)
   do{
-   $secure=Read-Host '控えのパスワード（画面には表示しません）' -AsSecureString
+   $path=([string](Read-Host 'USBメモリの「update.key」をこの画面へドラッグして Enter を押してください')).Trim().Trim('"')
+   $verified=Test-UsbBackup $path
+   if(!$verified){Write-Host 'USBメモリの控えを確認できません。コピーした「update.key」をもう一度ドラッグしてください。'}
+  }until($verified)
+  Write-Host '3/3 正しく保存できたか確かめます。管理ソフトからパスワードをコピーし、この画面で右クリックして貼り付け、Enter を押してください。'
+  do{
+   $secure=Read-Host 'パスワード（*** と表示されます）' -AsSecureString
    $ok=[Net.NetworkCredential]::new('',$secure).Password -ceq $password
-   if(!$ok){Write-Host '一致しません。保存したパスワードをもう一度貼り付けてください。'}
+   if(!$ok){Write-Host '一致しません。管理ソフトの項目からコピーし直して、もう一度貼り付けてください。'}
   }until($ok)
  }finally{[SigningClipboard]::ClearOwn()}
- $hint='公開鍵を保存できません。保存先を確認し、もう一度この道具を開いてください。'
+ $hint='最後の保存ができませんでした。もう一度この道具を開いてください。鍵はできているので、続きから始まります。'
  if(!$embeddedKey){
   $dest=(Resolve-Path $embedded).Path
   $temp=$dest+'.'+[guid]::NewGuid()
@@ -119,7 +143,7 @@ if($Mode -eq 'Create'){
   [IO.File]::Replace($temp,$dest,$temp+'.empty')
   [IO.File]::Delete($temp+'.empty')
  }
- Write-Host '控えを確認しました。これで完了です。'
+ Write-Host '完了しました。USBメモリを取り外し、この画面を閉じてください。鍵やパスワードは誰にも送らないでください。'
  return
 }
 if($Mode -eq 'Verify'){
@@ -130,13 +154,15 @@ if($Mode -eq 'Verify'){
  Write-Host '控えで署名と確認ができました。'
  return
 }
+$hint='版またはファイル名が違います。'
+$Installer=(Resolve-Path -LiteralPath $Installer).Path
+$v=(Get-Content package.json -Raw|ConvertFrom-Json).version
+$name=Split-Path $Installer -Leaf
+if($name -ne "huebeat_${v}_x64-setup.exe"){throw 'name'}
+$hint='鍵を確かめられませんでした。何も消さずに、この文をそのまま伝えてください。'
 $password=[SigningVault]::Read($target)
 if(!$password){throw '署名用のパスワードがありません。'}
 Invoke-Signer verify $embedded
-$Installer=(Resolve-Path $Installer).Path
-$v=(Get-Content package.json -Raw|ConvertFrom-Json).version
-$name=Split-Path $Installer -Leaf
-if($name -ne "huebeat_${v}_x64-setup.exe"){throw '版またはファイル名が違います。'}
 Invoke-Signer sign $embedded
 $entry=@{url="https://github.com/udondon1478/huebeat/releases/download/v$v/$name";signature=[IO.File]::ReadAllText("$Installer.sig")}
 $json=@{version=$v;notes=$Notes;platforms=@{'windows-x86_64'=$entry}}|ConvertTo-Json -Depth 5

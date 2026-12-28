@@ -38,6 +38,11 @@ jobs:
           npm_config_cache: ${{ runner.temp }}\npm-deps
         shell: pwsh
         run: ./.github/update-test/run.ps1
+      - name: Exercise backup recovery with disposable keys and mock storage
+        shell: powershell
+        env:
+          CI_ROOT: ${{ runner.temp }}\huebeat-test
+        run: ./.github/update-test/backup.ps1
       - name: Retain only test records and app screenshots
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -45,6 +50,7 @@ jobs:
           name: windows-update-evidence
           path: |
             ${{ runner.temp }}\huebeat-test\evidence\events.txt
+            ${{ runner.temp }}\huebeat-test\evidence\backup.txt
             ${{ runner.temp }}\huebeat-test\evidence\*.png
           if-no-files-found: warn
           retention-days: 7

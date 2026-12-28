@@ -62,11 +62,13 @@ pub(super) fn consume(path: &std::path::Path, version: &str) -> Launch {
     let Ok(marker) = std::fs::read_to_string(path) else {
         return Launch::Normal;
     };
+    // The installer may still be replacing an old version opened by hand.
+    if marker != version && fresh {
+        return Launch::Unfinished;
+    }
     let _ = std::fs::remove_file(path);
     if marker == version {
         Launch::Updated
-    } else if fresh {
-        Launch::Unfinished
     } else {
         Launch::Normal
     }
