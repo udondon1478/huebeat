@@ -292,6 +292,7 @@ const T = {
   call: { beats: 4, decay: 3, lead: 0.2, leadDepth: 0.8, beat: [1, 0.85, 0.45, 0.45], hue: [0.2, 0.2, 1, 1], reply: 0.24, base: 0.32, bulbKey: 1, accent: 0.6 },
   full: { decay: 3, beats: 4, lead: 0.26, leadDepth: 0.74, base: 0.46, depth: 0.34, key: 0.55, flash: [0.8, 0, 0, 0], bulbKey: 0.75, accent: 0.95 },
   rise: { lead: 0.18, leadSlope: 0.18, leadDepth: 0.55, decay: 3, base: 0.16, slope: 0.36, depth: 0.1, period: 3, spread: 2, key: 0.55, tint: 1 },
+  wipe: { decay: 3, beats: 4, lead: 0.2, leadDepth: 0.8, base: 0.5, depth: 0.28 },
 }
 const turn = (a, k) => a[((k % a.length) + a.length) % a.length]
 // 主役の形。立ち上がりが無い時は、ゆっくりした息に替わる
@@ -308,12 +309,14 @@ const LOOKS = {
   call: { name: '掛け合い', in: ['drive', 'peak'], beat: 1, f: (L, s) => { const q = T.call, on = (((s.k % q.beats) + q.beats) % q.beats) < q.beats / 2; return L.lead ? lead(q.lead, q.leadDepth * turn(q.beat, s.k), q.decay, s, turn(q.hue, s.k)) : [q.base + (on ? 0 : q.reply * s.hit(q.decay)), q.bulbKey, q.accent] } },
   full: { name: '全景', in: ['peak'], beat: 1, f: (L, s) => { const q = T.full; return L.lead ? lead(q.lead, q.leadDepth, q.decay, s, q.key, turn(q.flash, s.k)) : [q.base + q.depth * s.hit(q.decay), q.bulbKey, L.n > 1 && L.i === ((Math.floor(s.k / q.beats) % L.n) + L.n) % L.n ? q.accent : 0] } },
   rise: { name: 'せり上がり', in: ['build'], beat: 0, f: (L, s) => { const q = T.rise, c = mix(q.key, q.tint, s.tension); return L.lead ? lead(q.lead + q.leadSlope * s.tension, q.leadDepth, q.decay, s, c) : [q.base + q.slope * s.tension + q.depth * noise(s.t / q.period, L.all * q.spread), c, 0] } },
+  // 塗り替え: 4拍で、リボン、電球1、2、3の順に、もう一方の色へ替わっていく。次の4拍で戻る。「型」が入の時だけ自動で選ぶ。今ある9つの番号と試し画面の順を変えないよう、必ず一番後ろに置く
+  wipe: { name: '塗り替え', in: ['drive', 'peak'], beat: 1, f: (L, s) => { const q = T.wipe, b = ((s.k % q.beats) + q.beats) % q.beats, side = ((Math.floor(s.k / q.beats) % 2) + 2) % 2, c = b >= (L.lead ? 0 : 1 + L.i % (q.beats - 1)) ? side : 1 - side; return L.lead ? lead(q.lead, q.leadDepth, q.decay, s, c) : [q.base + q.depth * s.hit(q.decay), c, 0] } },
 }
 // 光る間隔(拍)。静か・休みと、流れの中でも弱い所(今夜の中での強さが low 未満。high を超えるまで続ける)は小節に1回。盛り上げは2拍、続いて強まれば1拍へ詰める
 // 広げるのは、求めが WAIT 秒続いてから。低音が抜けて休みに入った時だけはすぐ。判定の揺れで行き来しないように
 // solo: 試し画面で1つだけ見る時の間隔。SLOW: 「流れ」の強さが slow 未満の時だけ、既定と違う間隔の光り方
 const EVERY = { idle: 4, quiet: 4, break: 4, build: 2, groove: 2, drive: 1, peak: 1 }, SOFT = { low: .22, high: .38, slow: .5 }, WAIT = 4, RISE = { bars: 1.5, tension: .6 }
-const SOLO = { drift: 4, rest: 4, tide: 2, pass: 2, swap: 2, heart: 1, call: 1, full: 1, rise: 2 }, SLOW = { drift: 4, rest: 4 }
+const SOLO = { drift: 4, rest: 4, tide: 2, pass: 2, swap: 2, heart: 1, call: 1, full: 1, rise: 2, wipe: 1 }, SLOW = { drift: 4, rest: 4 }
 const LEVEL = { idle: .07, quiet: .14, break: .17, build: .26, peak: 1 }, HEAT = [.3, .78] // 流れ・力強く: 今夜の中での強さに比例
 // TIER: 力強くと山場の差。今夜の中での強さが from から to へ上がるほど、拍の頭はそのままで、拍の間のリボンを low 倍、電球を bulb 倍へ引く。おだやか出力では引かない(上限が毎秒1回なので、引くと Guard が止める時間が増える)。山場では引かない。fall, slow: 山場の明るさから下りる速さ(秒)。今の音が強い所より thin dB 小さければ、残さずに早く下りる
 const TIER = { from: .35, to: .7, low: .7, bulb: .78, fall: 7, slow: 8, thin: [4, 7] }
@@ -322,9 +325,16 @@ const TIER = { from: .35, to: .7, low: .7, bulb: .78, fall: 7, slow: 8, thin: [4
 const SPARK = .4, FINE = .22, SNARE = .4
 const GLIDE = .12 // 秒×拍
 const CALM = [0, .7] // 間を空けている時は、休みの浅さをこれだけに減らす(主役、ほかの灯)。間も空け、動きも浅くすると、二重に弱くなる
-const EVEN = { drift: .85, rest: 1.12, tide: 1.17, pass: .92, swap: 1, heart: 1.04, call: 1.38, full: 1, rise: 1.18 }
+const EVEN = { drift: .85, rest: 1.12, tide: 1.17, pass: .92, swap: 1, heart: 1.04, call: 1.38, full: 1, rise: 1.18, wipe: 1.1 }
 
 const SEEN = .008 // 音がある間の、一番明るい灯の下限
+
+// ---- 光り方の3つの入り切り ---- 作った時は全部切(今までの光り方)。アプリが演奏の最初のコマで、保存した値(初期値は全部入)を渡す。切の時は乱数も引かないので、始めから全部切なら今までと全コマ同じ
+const PLAIN = { color: false, duck: false, looks: false }
+// COLOR 色: 強い一打(trial.big)で、前の配色から gap 秒たっていれば配色を替え、まだなら地の色と相棒の色を入れ替える。dur: 替わる速さ。静かな所と休みに入ったら、back 秒でゆっくり元の並びへ戻す
+const COLOR = { gap: 60, dur: .14, back: 4 }
+// DUCK 溜め: 低音が from 秒抜けたら、span 秒かけて電球だけを 1-depth 倍まで引く(速さ pull)。一打ならすぐ(open)、流れ・力強く・山場でそのまま戻る時は次の拍の合図から、静かな所と高まりに入った時は calm の速さで開く
+const DUCK = { from: .6, span: .3, depth: .7, pull: .12, open: .03, calm: .4, back: .03 }
 
 class Conductor {
   constructor(lamps, seed = 7, noiseFloor = null) {
@@ -332,10 +342,12 @@ class Conductor {
     const order = lamps.slice().sort((a, b) => a.x - b.x)
     this.lamps = lamps.map(l => { const lead = M.includes(l), g = lead ? M : R; return { ...l, lead, i: g.indexOf(l), n: g.length, all: order.indexOf(l), N: lamps.length } })
     this.gate = new Gate(noiseFloor); this.sec = new Section(); this.clock = new BeatClock(); this.prevOff = 0; this.lastAt = null; this.waveAt = null; this.lastBar = null; this.seed = seed; this.t = 0; this.pal = PALETTES[11]; this.palFrom = this.pal; this.palT = 1; this.palDur = 1; this.palHist = ['candle']; this.palAt = 0
-    this.look = 'drift'; this.prev = 'drift'; this.lookAt = 0; this.x = 1; this.xDur = 2; this.lookHist = []; this.dwell = 30; this.level = .05; this.out = lamps.map(() => [0, 0, 0]); this.pick = 0; this.accent = false; this.keep = false; this.bias = 1; this.manualUntil = -1; this.tier = 0; this.settled = -99; this.rest = 0; this.dropAt = -9; this.anim = 0; this.started = false; this.log = []; this.cue = 'beat'; this.low = false; this.ahead = false; this.still = 1; this.fine = 0; this.fineN = 0; this.back = [0, 0, 0, 0]; this.slot = 0; this.now = null; this.soft = false; this.tight = false; this.snap = 0; this.widen = 0; this.built = -99; this.dim = 1
+    this.look = 'drift'; this.prev = 'drift'; this.lookAt = 0; this.x = 1; this.xDur = 2; this.lookHist = []; this.dwell = 30; this.level = .05; this.out = lamps.map(() => [0, 0, 0]); this.pick = 0; this.accent = false; this.keep = false; this.bias = 1; this.manualUntil = -1; this.tier = 0; this.settled = -99; this.rest = 0; this.dropAt = -9; this.anim = 0; this.started = false; this.log = []; this.cue = 'beat'; this.low = false; this.ahead = false; this.still = 1; this.fine = 0; this.fineN = 0; this.back = [0, 0, 0, 0]; this.slot = 0; this.now = null; this.soft = false; this.tight = false; this.snap = 0; this.widen = 0; this.built = -99; this.dim = 1; this.style = { ...PLAIN }; this.flip = this.flipFrom = false; this.duck = 1; this.pulled = this.returning = false
     for (let i = 0; i < 3; i++) this.rnd() } // 種は 1〜2147483646。演奏ごとに変える
   // 動き方の切り替え。光り方、配色、流れ、時計の位置は続くので、暗転も飛びも無い
   setCue(cue) { if (cue === this.cue) return; this.cue = cue; this.log.push([this.t, 'cue', cue, 'hand']) }
+  // 3つの入り切り。配色、時計、乱数は続く。塗り替えの途中で「型」を切ると、次のコマで別の光り方へ移る
+  setStyle(style) { this.style = { ...this.style, ...style } }
   // おだやか出力。拍の格子も立ち上がりも使わず、毎拍光る光り方は、ゆっくりした光り方へすぐ替える
   setLow(on) { if (on === this.low) return; this.low = on; if (!on) return; this.clock.held = null; this.lastBar = null
     if (LOOKS[this.look].beat) { this.look = this.sec.kind === 'peak' || this.sec.kind === 'drive' ? 'tide' : 'drift'; this.lookAt = this.t }
@@ -359,14 +371,18 @@ class Conductor {
   choosePalette(dur, why) {
     const m = this.sec.mood || [.5, .3]
     const cand = PALETTES.filter(p => !this.palHist.slice(-7).includes(p.id)).map(p => [(why === 'start' ? 0 : Math.hypot(p.mood[0] - m[0], p.mood[1] - m[1])) + .5 * this.rnd() + (Math.abs(((p.c[0][0] - this.pal.c[0][0] + 540) % 360) - 180) < 40 ? .4 : 0), p]).sort((a, b) => a[0] - b[0])
-    this.palFrom = this.pal; this.pal = cand[0][1]; this.palT = 0; this.palDur = dur; this.palHist.push(this.pal.id); this.palAt = this.t; this.log.push([this.t, 'palette', this.pal.name, why]) }
+    this.palFrom = this.pal; this.flipFrom = this.returning && this.palT < .5 ? this.flipFrom : this.flip; this.flip = this.returning = false; this.pal = cand[0][1]; this.palT = 0; this.palDur = dur; this.palHist.push(this.pal.id); this.palAt = this.t; this.log.push([this.t, 'palette', this.pal.name, why]) }
+  // 同じ配色のまま、地の色と相棒の色を入れ替える。配色の履歴、前の色替えの時刻、乱数には触らない
+  swapColors(dur, why) {
+    if (!(this.returning && this.palT < .5)) { this.palFrom = this.pal; this.flipFrom = this.flip; this.flip = !this.flip; this.palT = 0 } // 静かな所で戻し始めたばかりなら、もう一度入れ替えても見た目が変わらない。残りの戻しを一打の速さで済ませる
+    this.palDur = dur; this.returning = why === 'back'; this.log.push([this.t, 'swap', this.pal.name, why]) }
   chooseLook(kind, dur, why) {
-    const cand = Object.entries(LOOKS).filter(([id, l]) => this.low ? !l.beat && (l.in.includes(kind) || (id === 'tide' && (kind === 'peak' || kind === 'strike'))) : kind === 'strike' ? l.in.includes('peak') && l.in.includes('drive') : l.in.includes(kind)).map(([id]) => { const r = this.lookHist.slice(-4).lastIndexOf(id); return [(id === this.look ? 3 : 0) + (r < 0 ? 0 : .5 + r * .4) + this.rnd() + (kind === 'peak' && id !== 'full' ? .8 : 0), id] }).sort((a, b) => a[0] - b[0])
+    const cand = Object.entries(LOOKS).filter(([id, l]) => id === 'wipe' && !this.style.looks ? false : this.low ? !l.beat && (l.in.includes(kind) || (id === 'tide' && (kind === 'peak' || kind === 'strike'))) : kind === 'strike' ? l.in.includes('peak') && l.in.includes('drive') : l.in.includes(kind)).map(([id]) => { const r = this.lookHist.slice(-4).lastIndexOf(id); return [(id === this.look ? 3 : 0) + (r < 0 ? 0 : .5 + r * .4) + this.rnd() + (kind === 'peak' && id !== 'full' && !this.style.looks ? .8 : 0), id] }).sort((a, b) => a[0] - b[0])
     const id = cand[0][1]; this.lookAt = this.t; this.dwell = mix(28, 64, this.rnd()); if (id === this.look) return
     this.enter(id, dur); this.lookHist.push(id); this.log.push([this.t, 'look', LOOKS[id].name, why]) }
   enter(id, dur) { this.hold = this.x < 1 ? this.val : null; this.prev = this.look; this.prevOff = this.clock.off; this.look = id; this.clock.off = this.clock.origin(); this.x = 0; this.xDur = dur }
   // 段階0.5「光り方を試す」: 流れに関係なく、1つの光り方を決めた明るさで続ける
-  audition(id, level, paletteId) { this.keep = true; this.look = this.prev = id; this.x = 1; this.fixed = this.level = level; if (paletteId) { this.pal = this.palFrom = PALETTES.find(p => p.id === paletteId); this.palT = 1 } }
+  audition(id, level, paletteId) { this.keep = true; this.look = this.prev = id; this.x = 1; this.fixed = this.level = level; if (paletteId) { this.pal = this.palFrom = PALETTES.find(p => p.id === paletteId); this.flip = this.flipFrom = false; this.palT = 1 } }
   // ---- 保険の操作 ----
   next() { this.keep = false; this.manualUntil = -1; this.chooseLook(this.sec.kind, 1.2, 'hand'); this.choosePalette(2.5, 'hand') }
   manual(id) { this.manualUntil = this.t + 120; this.enter(id, .4); this.lookAt = this.t; this.log.push([this.t, 'look', LOOKS[id].name, 'hand']) }
@@ -396,11 +412,14 @@ class Conductor {
     const auto = !this.keep && this.t > this.manualUntil // 続ける・手で出す間は振り付けと配色を替えない。明るさの流れは続く
     if (ev.hit && !fixed) this.dropAt = this.t
     if (!auto) {}
-    else if (ev.hit) { const l = LOOKS[this.look].in; if (!(l.includes('peak') && l.includes('drive')) || this.low) this.chooseLook('strike', .14, 'hit') } // 山場でも力強くでも使える光り方で始める。後でどちらに決まっても、替えなくて済む
+    else if (ev.hit) { if (this.style.color && !this.low && this.sec.trial && this.sec.trial.big) { if (this.t - this.palAt > COLOR.gap) this.choosePalette(COLOR.dur, 'hit'); else if (this.palT >= 1 || this.returning) this.swapColors(COLOR.dur, 'hit') }
+      const l = LOOKS[this.look].in; if (!(l.includes('peak') && l.includes('drive')) || this.low) this.chooseLook('strike', .14, 'hit') } // 山場でも力強くでも使える光り方で始める。後でどちらに決まっても、替えなくて済む
     else if (ev.drop && !this.low) { this.chooseLook('peak', 1.2, 'drop'); if (this.t - this.palAt > 180) this.choosePalette(1.2, 'drop') }
+    else if (this.look === 'wipe' && !this.style.looks) this.chooseLook(kind, 1.2, 'style')
     else if (ev.section && kind !== 'idle' && !LOOKS[this.look].in.includes(kind)) this.chooseLook(kind, kind === 'groove' || kind === 'drive' ? 1.2 : 3, kind)
     else if (this.t - this.lookAt > this.dwell && boundary && kind !== 'idle') { this.chooseLook(kind, 2, 'time'); this.pick = Math.floor(this.rnd() * 99); this.accent = kind !== 'quiet' && this.rnd() < .45 }
     if (!auto) {} else if (!this.started && G.open) { this.started = true; this.choosePalette(3, 'start') } else if (ev.track && this.t - this.palAt > 90) this.choosePalette(14, 'track'); else if (this.t - this.palAt > 240 && kind !== 'peak' && (ev.section || this.lookAt === this.t)) this.choosePalette(8, 'time') // 曲の流れか光り方が替わる所で、色も替える
+    if (auto && this.flip && this.palT >= 1 && (still || this.low || !this.style.color)) this.swapColors(COLOR.back, 'back') // 静かな所の色は、地の色を広く使うように選んである
     // 平坦な曲が続いたら、時間で波を作る: 210秒ごとに、少し上げる32秒、少し引く16秒
     if (this.sec.flatFor < .1) this.waveAt = null
     if (this.waveAt === null && this.sec.flatFor > 210 && boundary) { this.waveAt = this.t; if (auto) this.chooseLook(kind, 2, 'wave') }
@@ -412,6 +431,10 @@ class Conductor {
     this.tier = ema(this.tier, power, dt, power > this.tier ? .09 : mix(TIER.fall, 2.2, thin))
     this.level = ema(this.level, target, dt, strike || (power > 0 && target > this.level) ? .09 : target > this.level ? 1.4 : still ? 2.2 : mix(TIER.slow, 2.2, Math.max(thin, smooth(this.t - this.settled, 8, 14))))
     if (G.woke) this.dim = Math.max(this.dim, DIM.woke); this.dim = ema(this.dim, this.sec.dim, dt, (this.low ? DIM.calm : 1) * (strike ? DIM.drop : this.sec.dim > this.dim ? DIM.rise : DIM.fall)) // おだやか出力は明滅の上限が1回なので、ゆっくり動かす
+    // 溜め。引き始めたら pulled、開き始めたら戻し切るまで開き続ける(合図の1コマだけで止まらない)
+    const S = this.sec, rest = still || kind === 'build', deep = this.style.duck && !this.low && !fixed && !rest && !strike && S.hole > 0 && S.back < DUCK.back ? 1 - DUCK.depth * smooth(S.hole, DUCK.from, DUCK.from + DUCK.span) : 1
+    if (deep < 1) this.pulled = true; else if (this.pulled && (strike || rest || free || C.cued || this.low || fixed)) this.pulled = false
+    if (deep < this.duck) this.duck = ema(this.duck, deep, dt, DUCK.pull); else if (!this.pulled) this.duck = ema(this.duck, 1, dt, rest && !strike ? DUCK.calm : DUCK.open)
     if (fixed) { this.level = this.fixed; this.dim = 1 }
     this.x = clamp(this.x + dt / this.xDur); this.palT = clamp(this.palT + dt / this.palDur)
     const open = 1 - smooth(this.t - this.dropAt, .7, 1.5) // 山場の入りは、開いたまま約1秒保ってから拍を刻む。続けて刻むと点滅の上限に当たって止まる
@@ -424,7 +447,7 @@ class Conductor {
     const A = this.aim, m = this.now, glide = key => far && m && !flow ? ema(m[key], A[key], dt, GLIDE * E) : A[key]
     if (C.cued || flow || far)
       this.now = { span: E, n: Math.floor((kn + 1e-6) / E), np: Math.floor((kp + 1e-6) / E), low: this.low, t: this.anim, k: Math.floor(kn + 1e-6), kp: Math.floor(kp + 1e-6), still: this.still, tension: glide('tension'), pick: this.pick, accent: this.accent, level: glide('level'), tier: glide('tier'), firm: glide('firm'), dim: C.cued || flow ? this.dim : m.dim, rest: glide('rest'), fine: glide('fine'), snap: far && m ? ema(m.snap, this.snap, dt, GLIDE * E) : snap, X, look: this.look, prev: this.prev, held: this.hold,
-        cols: [0, 1, 2].map(i => { const a = tint(this.palFrom.c[i]), b = tint(this.pal.c[i]); return a.map((v, j) => mix(v, b[j], PT)) }) }
+        cols: [0, 1, 2].map(i => { const at = on => on && i < 2 ? 1 - i : i, a = tint(this.palFrom.c[at(this.flipFrom)]), b = tint(this.pal.c[at(this.flip)]); return a.map((v, j) => mix(v, b[j], PT)) }) }
     const n = this.now, ph = far ? tail.bind(null, C.run, E) : hit.bind(null, k), amp = C.amp, live = d => amp * ph(d)
     const dim = n.dim = Math.min(n.dim, this.dim) // 合図の間は、暗くなる方だけ動く。明るくなるのは合図から。行き来すると関所が止める
     const air = fixed ? 1 : G.air, spark = this.low ? 0 : SPARK * n.tier * live(7) * (1 - this.still)
@@ -436,7 +459,7 @@ class Conductor {
       const b = one(n.look, n.k, n.n); if (n.X >= 1) return b; const a = n.held ? n.held[i] : one(n.prev, n.kp, n.np); return a.map((x, j) => mix(x, b[j], n.X)) }
     const val = []; this.frame = this.lamps.map((L, i) => {
       const v = val[i] = pose(L, i), c = n.cols[0].map((x, j) => mix(mix(mix(x, n.cols[1][j], v[1]), n.cols[2][j], v[2]), 1, spark))
-      const y = clamp(n.level * dim * (L.lead ? 1 : dim ** DIM.bulb) * v[0]), warm = smooth(.02 - y, 0, .02) * .5, w0 = tint([60, .12]), o = this.out[i]
+      const y = clamp(n.level * dim * (L.lead ? 1 : dim ** DIM.bulb * this.duck) * v[0]), warm = smooth(.02 - y, 0, .02) * .5, w0 = tint([60, .12]), o = this.out[i]
       return this.out[i] = o.map((p, j) => { const x = mix(c[j], w0[j], warm) * y; return ema(p, x, dt, x > p ? .02 : .07) }) }); this.val = val // 灯具より速い変化を作らない
     if (!fixed && this.bias > 0) { // 音がある間と、最初の音を待つ間は、見える下限を保つ。無音なら門が消す
       const max = Math.max(...this.out.flat())
@@ -453,6 +476,6 @@ class Flash { constructor() { this.lo = this.hi = 0; this.dir = 0; this.edge = f
     else { this.lo = Math.min(this.lo, v); this.hi = Math.max(this.hi, v) } return this.done.length } }
 // 旧い評価用の入力(連続した拍番号)を契約の形に直す
 function heard(f) { const g = f.grid; return { hits: f.hits, at_ms: f.t * 1000, low: f.low, mid: f.mid, high: f.high, loud: f.loud, signal: f.signal, grid: g && g.conf > 0 && g.bpm > 0 ? { period_ms: 60000 / g.bpm, anchor_ms: f.t * 1000 - (g.beat - Math.floor(g.beat)) * 60000 / g.bpm, downbeat: g.bar == null ? null : ((Math.floor(g.beat) % 4) + 4) % 4, confidence: g.conf } : null } }
-root.Huebeat = { heard, BAR, EVERY, SOFT, RISE, WAIT, SOLO, SLOW, CALM, GLIDE, DIM, PEAK, TIER, SEEN, APART, EVENLY, Gate, BeatClock, GATE, CUE, SPARK, FINE, SNARE, Conductor, Section, Flash, T, LOOKS, PALETTES, LEVEL, HEAT, EVEN, tint, clamp, mix, smooth }
+root.Huebeat = { heard, BAR, EVERY, SOFT, RISE, WAIT, SOLO, SLOW, CALM, GLIDE, DIM, PEAK, TIER, SEEN, APART, EVENLY, Gate, BeatClock, GATE, CUE, SPARK, FINE, SNARE, PLAIN, COLOR, DUCK, Conductor, Section, Flash, T, LOOKS, PALETTES, LEVEL, HEAT, EVEN, tint, clamp, mix, smooth }
 if (typeof module !== 'undefined') module.exports = root.Huebeat
 })(typeof globalThis !== 'undefined' ? globalThis : this)
