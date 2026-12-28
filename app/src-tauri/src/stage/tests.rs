@@ -98,6 +98,23 @@ fn legacy_performance_defaults_to_beat_and_persists_sound() {
             assert_eq!(Preferences::load(&dir, &old).unwrap().style, loaded.style);
         }
     }
+    assert_eq!(conductor::Style::default().to_string(), "s000");
+    assert_eq!(conductor::Duck::default(), conductor::Duck::Off);
+    for value in serde_json::json!(["future", "off", 42, false, null, {}, []])
+        .as_array()
+        .unwrap()
+    {
+        let mut file = saved.clone();
+        file["style"] =
+            serde_json::json!({"color":false,"duck":true,"duck_target":value,"looks":false});
+        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        let loaded = Preferences::load(&dir, &old).unwrap();
+        assert_eq!(loaded.style.to_string(), "s020");
+        assert_eq!(
+            (loaded.cap, loaded.cue, loaded.blackout),
+            (84, Cue::Sound, true)
+        );
+    }
     for (name, bits) in [("color", "s100"), ("duck", "s020"), ("looks", "s001")] {
         let mut partial = saved.clone();
         partial["style"] = serde_json::json!({"color":false,"duck":false,"looks":false});

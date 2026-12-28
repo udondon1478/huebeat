@@ -47,10 +47,22 @@ mod saved_style {
         color: bool,
         #[serde(default = "enabled")]
         duck: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "target",
+            skip_serializing_if = "Option::is_none"
+        )]
         duck_target: Option<Duck>,
         #[serde(default = "enabled")]
         looks: bool,
+    }
+    fn target<'de, D: Deserializer<'de>>(de: D) -> Result<Option<Duck>, D::Error> {
+        let value = serde_json::Value::deserialize(de)?;
+        Ok(match value.as_str() {
+            Some("bulb") => Some(Duck::Bulb),
+            Some("both") => Some(Duck::Both),
+            _ => Some(Duck::Ribbon),
+        })
     }
     fn enabled() -> bool {
         true
@@ -70,7 +82,7 @@ mod saved_style {
         Ok(Style {
             color: s.color,
             duck: if s.duck {
-                s.duck_target.unwrap_or_default()
+                s.duck_target.unwrap_or(Duck::Ribbon)
             } else {
                 Duck::Off
             },
