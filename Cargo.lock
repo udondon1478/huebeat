@@ -106,7 +106,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "app"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "audio-capture",
  "conductor",
@@ -214,7 +214,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "audio-capture"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "core-types",
  "cpal",
@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "conductor"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "core-types",
 ]
@@ -656,7 +656,7 @@ dependencies = [
 
 [[package]]
 name = "core-types"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -959,7 +959,7 @@ dependencies = [
 
 [[package]]
 name = "diag"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "core-types",
  "hue-client",
@@ -1699,7 +1699,7 @@ dependencies = [
 
 [[package]]
 name = "guard"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "core-types",
  "serde",
@@ -1811,7 +1811,7 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "hue-client"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "mdns-sd",
  "rcgen",
@@ -1829,7 +1829,7 @@ dependencies = [
 
 [[package]]
 name = "hue-stream"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "core-types",
  "rustls",
@@ -2332,7 +2332,7 @@ dependencies = [
 
 [[package]]
 name = "listen"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "core-types",
  "hound",
@@ -2949,7 +2949,7 @@ checksum = "06503bb33f294c5f1ba484011e053bfa6ae227074bdb841e9863492dc5960d4b"
 
 [[package]]
 name = "osc-io"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "core-types",
  "rosc",
@@ -3550,7 +3550,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "rehearse"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "conductor",
  "core-types",

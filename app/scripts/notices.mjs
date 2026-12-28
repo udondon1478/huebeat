@@ -31,7 +31,8 @@ export function notices() {
     include(dirname(p.manifest_path),p.name,p.version,p.license,'https://crates.io/crates/'+p.name+'/'+p.version)
   }
   for(const [path,p] of Object.entries(JSON.parse(read('.','package-lock.json')).packages)) {
-    if(path&&!p.dev)include(path,path.slice(13),p.version,p.license,p.resolved)
+    // Vite injects its modulepreload polyfill into the release JavaScript.
+    if(path&&(!p.dev||path==='node_modules/vite'))include(path,path.slice(13),p.version,p.license,p.resolved)
   }
   output.push('==== Microsoft WebView2 SDK 1.0.3650.58 ====',
     read('licenses','WebView2-SDK-LICENSE.txt'), read('licenses','WebView2-SDK-NOTICE.txt'),
