@@ -66,7 +66,7 @@ fn ten_minutes() {
 #[ignore = "requires Node.js"]
 fn ten_minutes_every_frame() {
     let mut failures = Vec::new();
-    for bits in ["000", "111", "100", "010", "001"] {
+    for bits in ["000", "111", "100", "010", "001", "121", "131"] {
         if std::panic::catch_unwind(|| {
             let js = std::process::Command::new("node")
                 .arg("../guard/tests/contract.cjs")
@@ -296,9 +296,14 @@ fn wipe_rooms() {
 }
 
 fn style_input() -> Vec<core_types::Heard> {
+    read_input(include_str!("../../../design/v2/contract/style-heard.csv"))
+}
+fn sink_input() -> Vec<core_types::Heard> {
+    read_input(include_str!("../../../design/v2/contract/sink-heard.csv"))
+}
+fn read_input(csv: &str) -> Vec<core_types::Heard> {
     let mut hits = [None; 3];
-    include_str!("../../../design/v2/contract/style-heard.csv")
-        .lines()
+    csv.lines()
         .skip(1)
         .map(|line| {
             let p: Vec<_> = line.split(',').collect();
@@ -372,7 +377,9 @@ fn style_states() {
 fn flash_limits_and_calm_equivalence() {
     let input = style_input();
     for low in [false, true] {
-        for bits in ["000", "100", "010", "001", "110", "101", "011", "111"] {
+        for bits in [
+            "000", "100", "010", "001", "110", "101", "011", "111", "020", "030", "121", "131",
+        ] {
             let mut c = new();
             let mut plain = new();
             let mut g = Guard::new(4);
@@ -388,7 +395,7 @@ fn flash_limits_and_calm_equivalence() {
             for h in &input {
                 let t = h.at_ms;
                 let out = c.step(h, t + 50);
-                if low && bits == "111" {
+                if low {
                     assert_eq!(out, plain.step(h, t + 50), "at {t}");
                 }
                 let ticket = g.shape(t, out, &p);
@@ -411,17 +418,30 @@ fn flash_limits_and_calm_equivalence() {
 
 #[test]
 fn style_ops() {
+    check_ops(
+        include_str!("../../../design/v2/contract/style-ops.csv"),
+        include_str!("../../../design/v2/contract/expected-style-ops.csv"),
+        state,
+    );
+}
+#[test]
+fn sink_ops() {
+    check_ops(
+        include_str!("../../../design/v2/contract/sink-ops.csv"),
+        include_str!("../../../design/v2/contract/expected-sink-ops.csv"),
+        sink_state,
+    );
+}
+fn check_ops(operations: &str, expected: &str, verify: fn(&Conductor, &guard::Light, &[&str])) {
     let mut c = new();
     let mut g = Guard::new(4);
     let mut policy = guard::Policy::default();
-    let mut ops = include_str!("../../../design/v2/contract/style-ops.csv")
+    let mut ops = operations
         .lines()
         .skip(1)
         .map(|l| l.split(',').collect::<Vec<_>>())
         .peekable();
-    let mut rows = include_str!("../../../design/v2/contract/expected-style-ops.csv")
-        .lines()
-        .skip(1);
+    let mut rows = expected.lines().skip(1);
     for h in style_input() {
         let t = h.at_ms;
         while let Some(op) = ops.next_if(|p| p[0].parse::<u64>().unwrap() <= t) {
@@ -450,8 +470,8 @@ fn style_ops() {
         if t % 100 == 0 {
             let a: Vec<_> = rows.next().unwrap().split(',').collect();
             assert_eq!(a[0].parse::<u64>().unwrap(), t);
-            state(&c, &out, &a);
-            assert_eq!(ticket.held, a[21] == "1", "{t}");
+            verify(&c, &out, &a);
+            assert_eq!(ticket.held, a[a.len() - 1] == "1", "{t}");
         }
         g.sent(ticket, t);
     }
@@ -460,9 +480,33 @@ fn style_ops() {
 
 #[test]
 fn style_ahead() {
-    let input = style_input();
-    for name in ["pull", "wipe", "hit"] {
-        let rows: Vec<_> = include_str!("../../../design/v2/contract/expected-style-ahead.csv")
+    check_ahead(
+        style_input(),
+        "111",
+        &["pull", "wipe", "hit"],
+        include_str!("../../../design/v2/contract/expected-style-ahead.csv"),
+        10,
+    );
+}
+#[test]
+fn sink_ahead() {
+    check_ahead(
+        sink_input(),
+        "121",
+        &["sunk", "pass"],
+        include_str!("../../../design/v2/contract/expected-sink-ahead.csv"),
+        11,
+    );
+}
+fn check_ahead(
+    input: Vec<core_types::Heard>,
+    bits: &str,
+    names: &[&str],
+    expected: &str,
+    rgb: usize,
+) {
+    for &name in names {
+        let rows: Vec<_> = expected
             .lines()
             .filter(|l| l.split(',').next() == Some(name))
             .map(|l| l.split(',').collect::<Vec<_>>())
@@ -470,7 +514,7 @@ fn style_ahead() {
         assert_eq!(rows.len(), 52);
         let at = rows[0][1].parse::<u64>().unwrap() - 200;
         let mut c = new();
-        c.hand(Hand::Style(style("111")));
+        c.hand(Hand::Style(style(bits)));
         for h in input.iter().take_while(|h| h.at_ms <= at) {
             c.step(h, h.at_ms + 50);
         }
@@ -479,7 +523,102 @@ fn style_ahead() {
         for (i, row) in rows.iter().enumerate() {
             let t = at + 200 * (i as u64 + 1);
             assert_eq!(row[1].parse::<u64>().unwrap(), t);
-            check(frames[i * 10 + 9].iter().flatten().copied(), &row[10..], t);
+            check(frames[i * 10 + 9].iter().flatten().copied(), &row[rgb..], t);
         }
     }
+}
+fn sink_state(c: &Conductor, light: &guard::Light, a: &[&str]) {
+    let v = c.view();
+    let t = a[0].parse().unwrap();
+    assert_eq!(
+        format!("{:?},{:?},{:?}", v.kind, v.look, v.palette).to_lowercase(),
+        a[1..4].join(","),
+        "{t}"
+    );
+    check([v.duck], &a[4..5], t);
+    assert_eq!(v.pulled, a[5] == "1", "{t}");
+    check([v.gap], &a[6..7], t);
+    assert_eq!(v.gaps, a[7].parse::<usize>().unwrap(), "{t}");
+    assert_eq!(v.pass, a[8] == "1", "{t}");
+    check([v.sunk], &a[9..10], t);
+    check(light.iter().flatten().copied(), &a[10..22], t);
+}
+
+#[test]
+fn sink_states() {
+    let mut rows = include_str!("../../../design/v2/contract/expected-sink.csv")
+        .lines()
+        .skip(1);
+    for (name, input) in [("style", style_input()), ("sink", sink_input())] {
+        for bits in ["020", "030", "121", "131"] {
+            let mut c = new();
+            c.hand(Hand::Style(style(bits)));
+            let mut was = false;
+            for h in &input {
+                let t = h.at_ms;
+                let light = c.step(h, t + 50);
+                let v = c.view();
+                assert_eq!(
+                    (v.changes.pull, v.changes.release),
+                    (!was && v.pulled, was && !v.pulled),
+                    "{t}"
+                );
+                if t % 400 == 0 || was != v.pulled || (v.pulled && t % 100 == 0) {
+                    let a: Vec<_> = rows.next().unwrap().split(',').collect();
+                    assert_eq!(&a[..2], [name, bits]);
+                    assert_eq!(a[2].parse::<u64>().unwrap(), t);
+                    sink_state(&c, &light, &a[2..]);
+                }
+                was = v.pulled;
+            }
+        }
+    }
+    assert!(rows.next().is_none());
+}
+
+#[test]
+fn sink_rooms() {
+    let input = sink_input();
+    let mut rows = include_str!("../../../design/v2/contract/expected-sink-rooms.csv")
+        .lines()
+        .skip(1);
+    for (name, xs, ribbons) in [
+        ("bulbs", &[-0.7, 0., 0.7][..], 0),
+        ("ribbons", &[-0.4, 0.5, -0.9], 2),
+        ("ribbon", &[0.], 1),
+    ] {
+        let places = xs
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| LampPlace {
+                lamp: i.to_string(),
+                kind: if i < ribbons {
+                    LampKind::Ribbon
+                } else {
+                    LampKind::Bulb
+                },
+                x,
+            })
+            .collect::<Vec<_>>();
+        for bits in ["020", "030"] {
+            let mut c = Conductor::new(&places, 7, None);
+            c.hand(Hand::Style(style(bits)));
+            for h in &input {
+                let t = h.at_ms;
+                let out = c.step(h, t + 50);
+                if t % 200 == 0 {
+                    let a: Vec<_> = rows.next().unwrap().split(',').collect();
+                    assert_eq!(&a[..2], [name, bits]);
+                    assert_eq!(a[2].parse::<u64>().unwrap(), t);
+                    check([c.view().duck], &a[3..4], t);
+                    check(
+                        out.into_iter().flatten(),
+                        &a[4].split_whitespace().collect::<Vec<_>>(),
+                        t,
+                    );
+                }
+            }
+        }
+    }
+    assert!(rows.next().is_none());
 }

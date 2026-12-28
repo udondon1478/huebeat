@@ -127,6 +127,19 @@ mod duck {
     pub(super) const CALM: f64 = 0.4;
     pub(super) const BACK: f64 = 0.03;
 }
+mod sink {
+    pub(super) const FROM: f64 = 0.45;
+    pub(super) const USUAL: f64 = 1.15;
+    pub(super) const LONG: f64 = 4.0;
+    pub(super) const MEM: f64 = 12.0;
+    pub(super) const FLOOR: f64 = 0.05;
+    pub(super) const PULL: f64 = 0.08;
+    pub(super) const BULB: f64 = 0.8;
+    pub(super) const BOTH: f64 = 0.1;
+    pub(super) const EASE: f64 = 0.25;
+    pub(super) const CALM: f64 = 0.4;
+    pub(super) const LEAD: f64 = 0.13;
+}
 mod breath {
     pub(super) const BASE: f64 = 0.42;
     pub(super) const DEPTH: f64 = 0.42;

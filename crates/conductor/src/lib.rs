@@ -382,6 +382,10 @@ pub struct ConductorView {
     pub changes: Changes,
     pub duck: f64,
     pub pulled: bool,
+    pub gap: f64,
+    pub gaps: usize,
+    pub pass: bool,
+    pub sunk: f64,
     pub fade: f64,
     pub flip: bool,
     pub returning: bool,
@@ -418,6 +422,11 @@ pub struct Conductor {
     prior_look: LookId,
     duck: f64,
     pulled: bool,
+    gap: f64,
+    gaps: Vec<(f64, f64)>,
+    pass: bool,
+    grip: Option<Vec<([f64; 3], f64)>>,
+    sunk: f64,
     lamps: Vec<Lamp>,
     sec: Section,
     clock: BeatClock,
@@ -577,6 +586,11 @@ impl Conductor {
             prior_look: Drift,
             duck: 1.,
             pulled: false,
+            gap: 0.,
+            gaps: vec![],
+            pass: false,
+            grip: None,
+            sunk: 0.,
             lamps,
             clock: BeatClock::new(),
             sec: Section::new(),
@@ -854,8 +868,12 @@ impl Conductor {
             run: self.clock.run,
             style: self.style,
             changes: self.changes,
-            duck: self.duck,
-            pulled: self.pulled,
+            duck: self.pull(),
+            pulled: self.pulled || self.grip.is_some(),
+            gap: self.gap,
+            gaps: self.gaps.len(),
+            pass: self.pass,
+            sunk: self.sunk,
             fade: self.pal_t,
             flip: self.flip,
             returning: self.returning,
@@ -927,7 +945,7 @@ impl Conductor {
             };
         let away = first || self.gate.shut > APART;
         let prior_kind = self.sec.kind;
-        let prior_duck = self.duck;
+        let prior_pull = self.grip.is_some() || self.duck < 0.6;
         self.changes = Changes::default();
         let ev = self.sec.step(
             &Heard {
@@ -1193,6 +1211,14 @@ impl Conductor {
                 },
             );
         }
+        self.sink(
+            dt,
+            self.sec.hole > 0. && self.sec.back < duck::BACK,
+            strike,
+            rest,
+            free,
+            fixed,
+        );
         self.x = (self.x + dt / self.duration).min(1.);
         self.pal_t = (self.pal_t + dt / self.pal_dur).min(1.);
         self.changes.hit = ev.hit && !fixed;
@@ -1200,8 +1226,9 @@ impl Conductor {
         self.changes.look = (self.prior_look != self.look).then_some(self.look);
         self.prior_look = self.look;
         self.changes.peak = kind == Peak && prior_kind != Peak;
-        self.changes.pull = prior_duck >= 0.6 && self.duck < 0.6;
-        self.changes.release = prior_duck < 0.6 && self.duck >= 0.6;
+        let pulling = self.grip.is_some() || self.duck < 0.6;
+        self.changes.pull = !prior_pull && pulling;
+        self.changes.release = prior_pull && !pulling;
         self.render(dt, snap);
         // Lift only the entire-room minimum, preserving hue and lamp ratios.
         if self.fixed.is_none() && self.bias > 0. {
@@ -1220,6 +1247,79 @@ impl Conductor {
         }
         frame
     }
+    fn pull(&self) -> f64 {
+        if let Some(grip) = &self.grip {
+            if let Some(i) = self.lamps.iter().position(|lamp| lamp.lead) {
+                return 1. - self.sunk * (1. - grip[i].1);
+            }
+        }
+        self.duck
+    }
+
+    fn sink(&mut self, dt: f64, out: bool, strike: bool, rest: bool, free: bool, fixed: bool) {
+        let bar = self.clock.bar().unwrap_or(2.) % 4.;
+        let on =
+            matches!(self.style.duck, Duck::Ribbon | Duck::Both) && !self.low_stimulation && !fixed;
+        // Keep the recent bass gaps even while the effect is disabled.
+        if out {
+            self.gap = self.sec.hole;
+        } else {
+            if (sink::FROM..sink::LONG).contains(&self.gap) {
+                self.gaps.push((self.t, self.gap));
+            }
+            self.gap = 0.;
+        }
+        self.gaps.retain(|&(t, _)| self.t - t < sink::MEM);
+        let can = on && out && !rest && !strike;
+        let usual = self.gaps.iter().map(|g| g.1).fold(0., f64::max);
+        let deep = can && self.sec.hole >= sink::FROM.max(sink::USUAL * usual);
+        let take = || self.out.iter().map(|&rgb| (rgb, 1.)).collect();
+        if self.clock.cued {
+            self.pass = !(0.5..=3.5).contains(&bar)
+                || ((self.sec.hole + sink::LEAD) * 1000. / self.clock.period).round() % 4. == 0.;
+        }
+        self.pass &= can;
+        if deep && self.grip.is_none() {
+            self.grip = Some(take());
+            self.pass = false;
+        }
+        let Some(grip) = &mut self.grip else { return };
+        if self.pass {
+            // A passing beat is part of the same pull.
+            *grip = take();
+            self.sunk = 0.;
+        } else if deep {
+            self.sunk = 1.;
+            for ((rgb, v), lamp) in grip.iter_mut().zip(&self.lamps) {
+                let peak = rgb.iter().copied().fold(1e-9, f64::max);
+                let to = if lamp.lead {
+                    sink::FLOOR
+                } else if self.style.duck == Duck::Both {
+                    sink::BOTH
+                } else {
+                    sink::BULB
+                } * self.level
+                    * self.dim;
+                *v = v.min(ema(
+                    *v,
+                    to / peak,
+                    dt,
+                    if lamp.lead { sink::PULL } else { sink::EASE },
+                ));
+            }
+        } else if on && rest && !strike {
+            self.sunk *= (-dt / sink::CALM).exp();
+            if self.sunk < 0.02 {
+                self.grip = None;
+            }
+        } else if !on || can || strike || free || self.clock.cued {
+            self.grip = None;
+        }
+        if self.grip.is_none() {
+            self.sunk = 0.;
+        }
+    }
+
     fn render(&mut self, dt: f64, snap: f64) {
         let open = 1. - smooth((self.t - self.drop_at - 0.7) / 0.8);
         let c = &self.clock;
@@ -1363,7 +1463,11 @@ impl Conductor {
                     1.,
                     spark,
                 );
-                let lin = mix(c, white[j], warm) * y;
+                let mut lin = mix(c, white[j], warm) * y;
+                if let Some(grip) = &self.grip {
+                    let (rgb, v) = grip[i];
+                    lin = mix(lin, rgb[j] * v, self.sunk);
+                }
                 *out = ema(*out, lin, dt, if lin > *out { 0.02 } else { 0.07 });
             }
         }
