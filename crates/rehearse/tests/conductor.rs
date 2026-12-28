@@ -331,7 +331,7 @@ fn state(c: &Conductor, light: &guard::Light, a: &[&str]) {
         "{t}"
     );
     assert_eq!(
-        [v.flip, v.returning, false],
+        [v.flip, v.returning, v.pulled],
         [a[4] == "1", a[5] == "1", a[8] == "1"],
         "{t}"
     );
@@ -342,7 +342,7 @@ fn state(c: &Conductor, light: &guard::Light, a: &[&str]) {
 #[test]
 fn style_states() {
     let input = style_input();
-    for bits in ["000", "100"] {
+    for bits in ["000", "100", "010"] {
         let mut c = new();
         c.hand(Hand::Style(style(bits)));
         let mut rows = include_str!("../../../design/v2/contract/expected-style.csv")

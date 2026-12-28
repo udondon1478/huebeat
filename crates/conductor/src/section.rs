@@ -112,7 +112,7 @@ pub struct Section {
     // Time, low and loud of the last 6 s.
     recent: VecDeque<[f64; 3]>,
     pub hole: f64,
-    back: f64,
+    pub(super) back: f64,
     mute: f64,
     song_at: f64,
     pub last_lit: f64,

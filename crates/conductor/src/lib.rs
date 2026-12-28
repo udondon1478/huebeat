@@ -381,6 +381,7 @@ pub struct ConductorView {
     pub style: Style,
     pub changes: Changes,
     pub duck: f64,
+    pub pulled: bool,
     pub fade: f64,
     pub flip: bool,
     pub returning: bool,
@@ -416,6 +417,7 @@ pub struct Conductor {
     palette_pending: bool,
     prior_look: LookId,
     duck: f64,
+    pulled: bool,
     lamps: Vec<Lamp>,
     sec: Section,
     clock: BeatClock,
@@ -574,6 +576,7 @@ impl Conductor {
             palette_pending: false,
             prior_look: Drift,
             duck: 1.,
+            pulled: false,
             lamps,
             clock: BeatClock::new(),
             sec: Section::new(),
@@ -848,6 +851,7 @@ impl Conductor {
             style: self.style,
             changes: self.changes,
             duck: self.duck,
+            pulled: self.pulled,
             fade: self.pal_t,
             flip: self.flip,
             returning: self.returning,
@@ -974,6 +978,7 @@ impl Conductor {
         };
         let c = &self.clock;
         let free = c.src == Source::Free;
+        let cued = c.cued;
         self.still = ema(
             self.still,
             if free { 1. } else { 0. },
@@ -1148,6 +1153,40 @@ impl Conductor {
         } else {
             ema(self.dim, self.sec.dim, dt, tau)
         };
+
+        let rest = matches!(kind, Idle | Quiet | Break | Build);
+        let deep = if self.style.duck
+            && !self.low_stimulation
+            && !fixed
+            && !rest
+            && !strike
+            && self.sec.hole > 0.
+            && self.sec.back < duck::BACK
+        {
+            1. - duck::DEPTH * smooth((self.sec.hole - duck::FROM) / duck::SPAN)
+        } else {
+            1.
+        };
+        // Once released, keep opening between cues.
+        if deep < 1. {
+            self.pulled = true;
+        } else if strike || rest || free || cued || self.low_stimulation || fixed {
+            self.pulled = false;
+        }
+        if deep < self.duck {
+            self.duck = ema(self.duck, deep, dt, duck::PULL);
+        } else if !self.pulled {
+            self.duck = ema(
+                self.duck,
+                1.,
+                dt,
+                if rest && !strike {
+                    duck::CALM
+                } else {
+                    duck::OPEN
+                },
+            );
+        }
         self.x = (self.x + dt / self.duration).min(1.);
         self.pal_t = (self.pal_t + dt / self.pal_dur).min(1.);
         self.changes.hit = ev.hit && !fixed;
@@ -1304,7 +1343,12 @@ impl Conductor {
                 std::array::from_fn(|j| mix(a[j], b[j], n.x))
             };
             let [strength, color, accent] = self.val[i];
-            let dim = n.dim * if l.lead { 1. } else { n.dim.powf(dim::BULB) };
+            let dim = n.dim
+                * if l.lead {
+                    1.
+                } else {
+                    n.dim.powf(dim::BULB) * self.duck
+                };
             let y = (n.level * dim * strength).clamp(0., 1.);
             let warm = smooth((0.02 - y) / 0.02) * 0.5;
             for (j, out) in self.out[i].iter_mut().enumerate() {
