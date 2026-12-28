@@ -9,6 +9,10 @@ $prefs = Join-Path $dir 'performance.json'
 $old = Join-Path $env:RUNNER_TEMP 'baseline.exe'
 $dist = Join-Path $env:GITHUB_WORKSPACE 'trial'
 $env:CARGO_TARGET_DIR = Join-Path $env:GITHUB_WORKSPACE 'target'
+# MSVC can shorten a profile name to its 8.3 alias before applying path maps.
+# Keep the dependency sources in a short, mapped path outside the profile.
+$env:CARGO_HOME = Join-Path $env:GITHUB_WORKSPACE 'cargo'
+$env:AWS_LC_SYS_CFLAGS = "/experimental:deterministic /pathmap:$env:CARGO_HOME=source"
 $env:LISTEN_MODEL_DIR = Join-Path $env:RUNNER_TEMP 'listen-model'
 $name = 'huebeat_0.3.1_x64-setup.exe'
 $trial = Join-Path $dist $name
@@ -66,6 +70,8 @@ $digest = (Get-FileHash $trial).Hash.ToLowerInvariant()
 Write-Host "Trial SHA256 $digest"
 Set-Content -LiteralPath "$dist/SHA256.txt" -Value "$digest  $name" -Encoding ascii
 Install-PackageFile $trial '0.3.1'
+node "$PSScriptRoot/paths.mjs" $exe
+if ($LASTEXITCODE) { throw 'Local paths in installed application' }
 if ((Get-FileHash $prefs).Hash -ne $before) { throw 'Upgrade changed settings' }
 Test-InstalledApp '0.3.1' 39662
 $after = (Get-FileHash $prefs).Hash
