@@ -59,7 +59,7 @@ fn legacy_performance_defaults_to_beat_and_persists_sound() {
     .unwrap();
     let mut prefs = Preferences::load(&dir, &old).unwrap();
     assert_eq!(prefs.cue, Cue::Beat);
-    assert_eq!(prefs.style.to_string(), "s111");
+    assert_eq!(prefs.style.to_string(), "s121");
     assert!(prefs.low && prefs.blackout);
     assert_eq!((prefs.cap, prefs.ahead_ms), (84, 70));
     prefs.cue = Cue::Sound;
@@ -67,7 +67,38 @@ fn legacy_performance_defaults_to_beat_and_persists_sound() {
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["cue"], "sound");
     assert_eq!(Preferences::load(&dir, &old).unwrap().cue, Cue::Sound);
-    for (name, bits) in [("color", "s100"), ("duck", "s010"), ("looks", "s001")] {
+    #[derive(serde::Deserialize)]
+    struct LegacyStyle {
+        color: bool,
+        duck: bool,
+        looks: bool,
+    }
+    for enabled in [true, false] {
+        let mut old_file = saved.clone();
+        old_file["style"] = serde_json::json!({"color":false,"duck":enabled,"looks":true});
+        std::fs::write(&path, serde_json::to_vec(&old_file).unwrap()).unwrap();
+        let mut loaded = Preferences::load(&dir, &old).unwrap();
+        assert_eq!(
+            loaded.style.to_string(),
+            if enabled { "s021" } else { "s001" }
+        );
+        for target in [
+            loaded.style.duck,
+            conductor::Duck::Bulb,
+            conductor::Duck::Both,
+        ] {
+            loaded.style.duck = target;
+            loaded.save(&dir).unwrap();
+            let file: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let legacy: LegacyStyle = serde_json::from_value(file["style"].clone()).unwrap();
+            assert!(!legacy.color && legacy.looks);
+            assert_eq!(legacy.duck, target != conductor::Duck::Off);
+            assert_eq!(file["style"].get("duck_target").is_some(), legacy.duck);
+            assert_eq!(Preferences::load(&dir, &old).unwrap().style, loaded.style);
+        }
+    }
+    for (name, bits) in [("color", "s100"), ("duck", "s020"), ("looks", "s001")] {
         let mut partial = saved.clone();
         partial["style"] = serde_json::json!({"color":false,"duck":false,"looks":false});
         partial["style"].as_object_mut().unwrap().remove(name);
@@ -647,7 +678,7 @@ fn partial_style_changes_coalesce_and_save_during_low_stimulation() {
     stage.inner.lock().unwrap().prefs.low = true;
     for json in [
         r#"{"style":{"color":false}}"#,
-        r#"{"style":{"duck":false}}"#,
+        r#"{"style":{"duck":"off"}}"#,
     ] {
         desk::control(&stage, serde_json::from_str(json).unwrap()).unwrap();
     }
@@ -733,7 +764,7 @@ async fn blackout_interrupts_frames_while_cue_writer_is_blocked() {
     let saved = Preferences::load(&stage.dir, &crate::settings::defaults().settings).unwrap();
     assert_eq!(saved.cue, Cue::Sound);
     assert!(saved.blackout);
-    assert_eq!(saved.style.to_string(), "s010");
+    assert_eq!(saved.style.to_string(), "s020");
     std::fs::remove_dir_all(&stage.dir).unwrap();
 }
 

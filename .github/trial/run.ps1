@@ -14,7 +14,8 @@ $env:CARGO_TARGET_DIR = Join-Path $env:GITHUB_WORKSPACE 'target'
 $env:CARGO_HOME = Join-Path $env:GITHUB_WORKSPACE 'cargo'
 $env:AWS_LC_SYS_CFLAGS = "/experimental:deterministic /pathmap:$env:CARGO_HOME=source"
 $env:LISTEN_MODEL_DIR = Join-Path $env:RUNNER_TEMP 'listen-model'
-$name = 'huebeat_0.3.1_x64-setup.exe'
+$trialVersion = (Get-Content -Raw app/package.json | ConvertFrom-Json).version
+$name = "huebeat_${trialVersion}_x64-setup.exe"
 $trial = Join-Path $dist $name
 if ((Test-Path $exe) -or (Test-Path $dir)) { throw 'Runner not clean' }
 
@@ -30,11 +31,11 @@ function Test-InstalledApp([string]$version, [int]$port) {
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port"
     $process = Start-Process -FilePath $exe -PassThru
     try {
-        node "$PSScriptRoot/check.mjs" $version $port
+        node "$PSScriptRoot/check.mjs" $version $port $trialVersion
         if ($LASTEXITCODE) { throw 'Settings check failed' }
         $process.Refresh()
         if ($process.MainWindowTitle -notlike 'huebeat*' -or
-            ($version -eq '0.3.1' -and $process.MainWindowTitle -notlike "huebeat v$version *")) {
+            ($version -eq $trialVersion -and $process.MainWindowTitle -notlike "huebeat v$version *")) {
             throw "Wrong window title: $($process.MainWindowTitle)"
         }
         Write-Host "Window: $($process.MainWindowTitle)"
@@ -69,11 +70,11 @@ Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "release/bundle/nsis/$na
 $digest = (Get-FileHash $trial).Hash.ToLowerInvariant()
 Write-Host "Trial SHA256 $digest"
 Set-Content -LiteralPath "$dist/SHA256.txt" -Value "$digest  $name" -Encoding ascii
-Install-PackageFile $trial '0.3.1'
+Install-PackageFile $trial $trialVersion
 node "$PSScriptRoot/paths.mjs" $exe
 if ($LASTEXITCODE) { throw 'Local paths in installed application' }
 if ((Get-FileHash $prefs).Hash -ne $before) { throw 'Upgrade changed settings' }
-Test-InstalledApp '0.3.1' 39662
+Test-InstalledApp $trialVersion 39662
 $after = (Get-FileHash $prefs).Hash
 if ((Get-FileHash $old).Hash -ne $baseline) { throw 'Rollback checksum mismatch' }
 Install-PackageFile $old '0.3.0'

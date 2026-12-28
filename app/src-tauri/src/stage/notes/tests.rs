@@ -144,7 +144,7 @@ fn one_pull_with_duration_and_style_at_cursor() {
     let mut v = conductor::Conductor::new(&[], 7, None).view();
     v.style = conductor::Style {
         color: true,
-        duck: true,
+        duck: conductor::Duck::Both,
         looks: false,
     };
     r.capture(
@@ -170,5 +170,5 @@ fn one_pull_with_duration_and_style_at_cursor() {
     assert_eq!(r.events[1].len(), 1);
     let m = r.moment(200).unwrap();
     assert_eq!(m.nearest, Some((100, Event::Pull(500))));
-    assert_eq!(m.style.to_string(), "s110");
+    assert_eq!(m.style.to_string(), "s130");
 }

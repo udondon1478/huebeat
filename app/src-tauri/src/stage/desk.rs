@@ -9,7 +9,7 @@ pub enum Control {
     Cue(Option<Cue>),
     Style {
         color: Option<bool>,
-        duck: Option<bool>,
+        duck: Option<conductor::Duck>,
         looks: Option<bool>,
     },
     Panel,

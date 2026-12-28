@@ -228,7 +228,12 @@ fn style(bits: &str) -> conductor::Style {
     let b = bits.as_bytes();
     conductor::Style {
         color: b[0] == b'1',
-        duck: b[1] == b'1',
+        duck: [
+            conductor::Duck::Off,
+            conductor::Duck::Bulb,
+            conductor::Duck::Ribbon,
+            conductor::Duck::Both,
+        ][(b[1] - b'0') as usize],
         looks: b[2] == b'1',
     }
 }

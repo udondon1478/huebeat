@@ -2,7 +2,7 @@
 mod clock;
 use clock::BeatClock;
 pub use clock::{Source, Why};
-pub use core_types::{Cue, Style};
+pub use core_types::{Cue, Duck, Style};
 mod section;
 #[path = "gate.rs"]
 mod silence;
@@ -1161,7 +1161,7 @@ impl Conductor {
         };
 
         let rest = matches!(kind, Idle | Quiet | Break | Build);
-        let deep = if self.style.duck
+        let deep = if self.style.duck == Duck::Bulb
             && !self.low_stimulation
             && !fixed
             && !rest

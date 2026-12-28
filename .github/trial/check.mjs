@@ -6,14 +6,14 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 if (process.env.RUNNER_ENVIRONMENT !== 'github-hosted' || process.platform !== 'win32' ||
     !process.env.GITHUB_REF?.startsWith('refs/heads/ci/trial/')) throw Error('Hosted trial only')
-const [version, port] = process.argv.slice(2)
+const [version, port, trialVersion] = process.argv.slice(2)
 const { address } = await lookup('localhost', { family: 4 })
 assert(address.startsWith('127.'))
 const prefs = join(process.env.APPDATA, 'pw.hue2.app', 'performance.json')
 const settings = async () => JSON.parse(await readFile(prefs, 'utf8'))
 const old = await settings()
-const trial = version === '0.3.1'
-const enabled = { color: true, duck: true, looks: true }
+const trial = version === trialVersion
+const enabled = { color: true, duck: true, duck_target: 'ribbon', looks: true }
 if (trial) assert.equal(old.style, undefined)
 if (port === '39663') assert.deepEqual(old.style, enabled)
 

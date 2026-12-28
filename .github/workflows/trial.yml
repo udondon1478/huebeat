@@ -28,7 +28,7 @@ jobs:
         with:
           name: windows-trial
           path: |
-            trial/huebeat_0.3.1_x64-setup.exe
+            trial/huebeat_*_x64-setup.exe
             trial/SHA256.txt
           if-no-files-found: error
           retention-days: 1

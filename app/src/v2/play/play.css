@@ -393,7 +393,7 @@
   .styles header span { font-size: 14px; }
   .styles > div {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(2, 1fr);
     gap: 8px;
   }
   .styles > div button {
@@ -401,9 +401,17 @@
     border-radius: 7px;
     padding: 10px;
   }
+  .styles > .duck {
+    margin-top: 10px;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    column-gap: 16px;
+  }
+  .duck [role="group"] { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+  .duck small { grid-column: 2; }
   .styles button:not(.on):hover { background: var(--key2); }
   .styles button.on:hover { filter: brightness(1.1); }
-  .styles small { display: block; font-size: 12px; color: var(--sub); }
+  .styles small { display: block; font-size: 14px; color: var(--sub); }
   .pads {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));

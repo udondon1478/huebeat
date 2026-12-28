@@ -23,7 +23,7 @@ pub struct Preferences {
     pub low: bool,
     #[serde(default)]
     pub cue: Cue,
-    #[serde(default = "initial_style")]
+    #[serde(default = "initial_style", with = "saved_style")]
     pub style: conductor::Style,
     pub ahead_ms: u64,
     pub noise_floor_db: Option<f32>,
@@ -33,8 +33,49 @@ pub struct Preferences {
 pub(super) fn initial_style() -> conductor::Style {
     conductor::Style {
         color: true,
-        duck: true,
+        duck: conductor::Duck::Ribbon,
         looks: true,
+    }
+}
+// Keep the original boolean readable by 0.3.1 when rolling back.
+mod saved_style {
+    use conductor::{Duck, Style};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    #[derive(Serialize, Deserialize)]
+    struct Saved {
+        #[serde(default = "enabled")]
+        color: bool,
+        #[serde(default = "enabled")]
+        duck: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        duck_target: Option<Duck>,
+        #[serde(default = "enabled")]
+        looks: bool,
+    }
+    fn enabled() -> bool {
+        true
+    }
+    pub fn serialize<S: Serializer>(s: &Style, ser: S) -> Result<S::Ok, S::Error> {
+        let duck = s.duck != Duck::Off;
+        Saved {
+            color: s.color,
+            duck,
+            duck_target: duck.then_some(s.duck),
+            looks: s.looks,
+        }
+        .serialize(ser)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(de: D) -> Result<Style, D::Error> {
+        let s = Saved::deserialize(de)?;
+        Ok(Style {
+            color: s.color,
+            duck: if s.duck {
+                s.duck_target.unwrap_or_default()
+            } else {
+                Duck::Off
+            },
+            looks: s.looks,
+        })
     }
 }
 impl Preferences {

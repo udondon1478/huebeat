@@ -7,11 +7,31 @@ pub mod sim;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Duck {
+    Off = 0,
+    Bulb = 1,
+    #[default]
+    Ribbon = 2,
+    Both = 3,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            color: false,
+            duck: Duck::Off,
+            looks: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Style {
     #[serde(default = "enabled")]
     pub color: bool,
-    #[serde(default = "enabled")]
-    pub duck: bool,
+    #[serde(default)]
+    pub duck: Duck,
     #[serde(default = "enabled")]
     pub looks: bool,
 }

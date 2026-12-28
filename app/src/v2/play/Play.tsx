@@ -241,7 +241,13 @@ export function Play({
   const label = s.devices.find((d) => d.id === device)?.label
   const flow = p.flow === '待つ' ? '音を待っています' : p.flow
   const look = p.look.toLowerCase()
-  const enableAll = !Object.values(p.style).some(Boolean)
+  const enableAll = !(p.style.color || p.style.looks || p.style.duck !== 'off')
+  const targets = [
+    ['off', '切', '低音が抜けても暗くしない'],
+    ['bulb', '電球', '低音が抜けると電球が暗くなる'],
+    ['ribbon', 'リボン', '低音が抜けるとリボンが沈み、一打で開く'],
+    ['both', '両方', '低音が抜けると部屋全体が沈み、一打で開く'],
+  ] as const
   const m = p.brightness
   const detail = black
     ? view.blackout_at_start
@@ -453,7 +459,7 @@ export function Play({
               <span>{s.low ? 'おだやか出力の間は設定だけ保存します' : '色は次の大きな一打から変わります'}。次回も残ります</span>
               <button onClick={(e) => {
                 releasePointerFocus(e)
-                void control({ style: { color: enableAll, duck: enableAll, looks: enableAll } })
+                void control({ style: { color: enableAll, duck: enableAll ? 'ribbon' : 'off', looks: enableAll } })
               }}>
                 {enableAll ? '全部入れる' : '全部切る'}
               </button>
@@ -461,7 +467,6 @@ export function Play({
             <div>
               {([
                 ['color', '色', '大きな一打で部屋の色が動く'],
-                ['duck', '溜め', '低音が抜けると電球が暗くなる'],
                 ['looks', '型', '山場に塗り替えを足す'],
               ] as const).map(([key, title, hint]) => (
                 <button key={key} className={on(p.style[key])} aria-pressed={p.style[key]}
@@ -473,6 +478,19 @@ export function Play({
                   <small>{hint}</small>
                 </button>
               ))}
+            </div>
+            <div className="duck">
+              <b>溜め</b>
+              <div role="group" aria-label="溜めの対象">
+                {targets.map(([duck, label]) => (
+                  <button key={duck} className={on(p.style.duck === duck)} aria-pressed={p.style.duck === duck}
+                    onClick={(e) => {
+                      releasePointerFocus(e)
+                      void control({ style: { duck } })
+                    }}>{label}</button>
+                ))}
+              </div>
+              <small>{targets.find(([duck]) => duck === p.style.duck)?.[2]}</small>
             </div>
           </section>
         </div>
