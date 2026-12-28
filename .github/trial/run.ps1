@@ -6,6 +6,11 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 $exe = Join-Path $env:LOCALAPPDATA 'huebeat\app.exe'
 $dir = Join-Path $env:APPDATA 'pw.hue2.app'
 $prefs = Join-Path $dir 'performance.json'
+$previousVersion = '0.3.1'
+$previous = Join-Path $env:RUNNER_TEMP "previous/huebeat_${previousVersion}_x64-setup.exe"
+$previousHash = 'a646ac510808f4207af6e43c8a4d4ceee431269f1bd712de9afbcdd2fa1a2969'
+if ((Get-FileHash $previous).Hash -ne $previousHash) { throw 'Unexpected previous trial' }
+if ((git rev-parse HEAD:app/src-tauri/updater.pub) -ne '13d9d17d86bfa4487afcf2a7e3752f430719cf21') { throw 'Unexpected update key' }
 $old = Join-Path $env:RUNNER_TEMP 'baseline.exe'
 $dist = Join-Path $env:GITHUB_WORKSPACE 'trial'
 $env:CARGO_TARGET_DIR = Join-Path $env:GITHUB_WORKSPACE 'target'
@@ -57,6 +62,10 @@ New-Item -ItemType Directory -Force -Path $dir,$dist | Out-Null
 # No target or device. The application stays on its first setup screen.
 [IO.File]::WriteAllText($prefs,'{"input":{"kind":"line","device_id":null,"channels":null},"target":null,"cap":73,"low":true,"cue":"sound","ahead_ms":67,"noise_floor_db":-54,"confirmed":false,"blackout":true}')
 Test-InstalledApp '0.3.0' 39661
+$initial = (Get-FileHash $prefs).Hash
+Install-PackageFile $previous $previousVersion
+if ((Get-FileHash $prefs).Hash -ne $initial) { throw 'Previous upgrade changed settings' }
+Test-InstalledApp $previousVersion 39664
 $before = (Get-FileHash $prefs).Hash
 
 Push-Location app
@@ -76,8 +85,16 @@ if ($LASTEXITCODE) { throw 'Local paths in installed application' }
 if ((Get-FileHash $prefs).Hash -ne $before) { throw 'Upgrade changed settings' }
 Test-InstalledApp $trialVersion 39662
 $after = (Get-FileHash $prefs).Hash
+if ((Get-FileHash $previous).Hash -ne $previousHash) { throw 'Previous trial checksum mismatch' }
+Install-PackageFile $previous $previousVersion
+if ((Get-FileHash $prefs).Hash -ne $after) { throw 'Trial rollback changed settings' }
+Test-InstalledApp $previousVersion 39665
+$after = (Get-FileHash $prefs).Hash
 if ((Get-FileHash $old).Hash -ne $baseline) { throw 'Rollback checksum mismatch' }
 Install-PackageFile $old '0.3.0'
 if ((Get-FileHash $prefs).Hash -ne $after) { throw 'Rollback changed settings' }
 Test-InstalledApp '0.3.0' 39663
 Write-Host 'Upgrade and rollback passed'
+$endpoint = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/latest/download/latest.json"
+$response = Invoke-WebRequest -Uri $endpoint -SkipHttpErrorCheck
+Write-Host "Update manifest HTTP status: $($response.StatusCode)"

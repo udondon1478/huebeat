@@ -5,6 +5,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: trial-${{ github.ref }}
@@ -21,6 +22,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
+      - name: Retrieve the previous trial from this repository
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 52286163874 -n windows-trial -D "$env:RUNNER_TEMP/previous"
       - name: Package, upgrade and roll back on the hosted runner
         shell: pwsh
         run: ./.github/trial/run.ps1

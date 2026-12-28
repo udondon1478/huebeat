@@ -45,6 +45,78 @@ fn marker_and_final_gate() {
     fs::remove_dir_all(&stage.dir).unwrap();
 }
 
+#[cfg(feature = "update-fixture")]
+#[tokio::test]
+async fn missing_manifest_keeps_finish_clear() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::{Ipv4Addr, TcpListener},
+    };
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+    let stage = super::super::tests::playing_stage();
+    {
+        let mut s = stage.inner.lock().unwrap();
+        s.view.screen = "ended";
+        s.view.restored = true;
+        s.view.ended_at = 1;
+    }
+    let mut ctx = mock_context(noop_assets());
+    ctx.config_mut().identifier = "test.huebeat.missing".into();
+    ctx.config_mut().plugins.0.insert("updater".into(), serde_json::json!({"pubkey":KEY.trim(),"dangerousInsecureTransportProtocol":true,"requireSignedVersion":true}));
+    let app = mock_builder()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .build(ctx)
+        .unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let url = format!("http://{}/latest.json", listener.local_addr().unwrap());
+    let client = app
+        .updater_builder()
+        .no_proxy()
+        .endpoints(vec![url.parse().unwrap()])
+        .unwrap()
+        .build()
+        .unwrap();
+    let (sent, received) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut lines = BufReader::new(&socket).lines();
+        assert!(lines
+            .next()
+            .unwrap()
+            .unwrap()
+            .starts_with("GET /latest.json "));
+        for line in lines {
+            if line.unwrap().is_empty() {
+                break;
+            }
+        }
+        socket
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        sent.send(()).unwrap();
+    });
+    stage.check_with(move || Some(client));
+    time::timeout(Duration::from_secs(6), async {
+        received.await.unwrap();
+        while !stage
+            .inner
+            .lock()
+            .unwrap()
+            .delivery
+            .job
+            .as_ref()
+            .unwrap()
+            .is_finished()
+        {
+            time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let s = stage.inner.lock().unwrap();
+    assert!(s.idle_end() && s.view.offer.is_none() && s.delivery.request.is_none());
+}
+
 // Point HUEBEAT_TEST_SIGNATURE at the directory containing the public
 // key and signature for the literal bytes "fixture". Never execute them.
 #[cfg(feature = "update-fixture")]

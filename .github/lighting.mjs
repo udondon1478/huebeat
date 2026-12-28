@@ -161,6 +161,8 @@ summary.note={ms,event:fields[7],eventMs:+fields[6],style:fields[5],choice:field
 await writeFile('evidence/summary.json',JSON.stringify(summary,null,2))
 await run("const cv=document.querySelector('.summary');const rect=cv.getBoundingClientRect();cv.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:rect.left+rect.width*0.66}))")
 await snap('review')
+assert(await run("!document.querySelector('.update')"))
+assert(await run("window.__TAURI_INTERNALS__.invoke('stage_view').then(v=>v.screen==='ended'&&!v.offer)"))
 void action('close').catch(()=>{})
 await delay(1500)
 }finally{

@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [workspace, contract, screen, types, clippy, lighting, model, desktop-off, desktop-bulb, desktop-ribbon, desktop-both, desktop-switch]
+        check: [workspace, contract, screen, types, clippy, lighting, model, missing-update, desktop-off, desktop-bulb, desktop-ribbon, desktop-both, desktop-switch]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -35,6 +35,8 @@ jobs:
         run: npm ci --prefix app
       - if: matrix.check == 'workspace'
         run: cargo test --workspace --locked -- --test-threads=3 --skip windows_store_round_trips_using_a_fresh_test_namespace
+      - if: matrix.check == 'missing-update'
+        run: cargo test --locked -p app --lib --features update-fixture missing_manifest_keeps_finish_clear
       - if: matrix.check == 'contract'
         run: node design/v2/contract/make_contract.js --check
       - if: matrix.check == 'screen'
