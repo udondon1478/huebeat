@@ -7,7 +7,14 @@ import { homedir, tmpdir } from 'node:os'
 import { notices } from './notices.mjs'
 import { spawnSync } from 'node:child_process'
 const pubkey=readFileSync('src-tauri/updater.pub','utf8').trim()
-if(!pubkey) throw Error('Missing updater public key: src-tauri/updater.pub')
+const args=process.argv.slice(2)
+const trial=args[0]==='--trial'
+if(trial){
+  if(process.env.RUNNER_ENVIRONMENT!=='github-hosted' || !process.env.GITHUB_REF?.startsWith('refs/heads/ci/trial/'))
+    throw Error('Use the trial workflow on a disposable runner')
+  args.shift()
+}
+if(!pubkey && !trial) throw Error('Missing updater public key: src-tauri/updater.pub')
 const dir=process.env.LISTEN_MODEL_DIR
 if(process.platform==='win32'){
   const home=homedir()
@@ -65,7 +72,7 @@ try{
   for(const [file,dest] of Object.entries(resources))files[basename(staging)+'/model/'+file]=dest
   writeFileSync(config,JSON.stringify({plugins:{updater:{pubkey}},bundle:{resources:files}}))
   const cli=resolve('node_modules/@tauri-apps/cli/tauri.js')
-  const result=spawnSync(process.execPath,[cli,'build','--bundles','nsis','--config',config,...process.argv.slice(2)],{stdio:'inherit'})
+  const result=spawnSync(process.execPath,[cli,'build','--bundles','nsis','--config',config,...args],{stdio:'inherit'})
   if(result.error) throw result.error
   process.exitCode=result.status??1
 } finally {

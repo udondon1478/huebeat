@@ -36,7 +36,8 @@ if (process.argv[2]==='seed') {
     copyFileSync(pub,join(app,'src-tauri/updater.pub'))
     // Increment the version first, so restoring the temporary config does not
     // revert its version or window title when preparing the second build.
-    run(process.execPath,['scripts/version.mjs','0.3.1'])
+    if(JSON.parse(read(join(app,'package.json'))).version!=='0.3.1')
+      run(process.execPath,['scripts/version.mjs','0.3.1'])
     const restore=intermediate(source)
     try { bundle('0.3.1') } finally { restore() }
     run(process.execPath,['scripts/version.mjs',version])
