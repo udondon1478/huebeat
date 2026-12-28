@@ -96,6 +96,7 @@ let page
 try {
   page=await restarted('first-restart')
   assert.equal(requests.length,0)
+  const before=(await page.view()).trouble
   await page.run("window.__TAURI_INTERNALS__.invoke('stage_action',{action:'diagnostics'})")
   await until('metadata request',()=>requests.length>0)
   await delay(6000)
@@ -103,7 +104,8 @@ try {
   const state=await page.view()
   assert.equal(state.screen,'ended')
   assert.equal(state.offer,null)
-  assert.equal(state.trouble,null)
+  assert.equal(state.trouble,before)
+  assert.equal(before,'消灯中')
   const text=await page.run('document.body.innerText')
   assert(text.includes('灯は元に戻りました') && text.includes('もう一度始める'))
   assert(!/更新|入れ替え|ダウンロード|失敗|あとで|できません/.test(text))
