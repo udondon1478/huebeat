@@ -53,7 +53,10 @@ const link=join(staging,'model')
 const licenses=join(staging,'Libraries.txt')
 try{
   symlinkSync(resolve(dir),link,'junction')
-  const files={'../../crates/listen/MODEL.md':'listen-model/MODEL.md'}
+  const files={
+    '../../LICENSE':'licenses/huebeat-MIT.txt',
+    '../../crates/listen/MODEL.md':'listen-model/MODEL.md',
+  }
   writeFileSync(licenses,notices())
   files[basename(staging)+'/Libraries.txt']='licenses/Libraries.txt'
   files['../src/assets/fonts/OFL.txt']='licenses/LINESeedJP-OFL.txt'

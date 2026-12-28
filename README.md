@@ -1,4 +1,4 @@
-# huebeat v3
+# huebeat v0.3.0
 
 Windows で DJ の音を聴き、Philips Hue の灯を曲の流れに合わせて動かします。低音・中音・高音の強さや拍をもとに、光り方と色を自動で選びます。途中で好きな光を出したり、今の光を続けたりできます。
 
@@ -8,11 +8,11 @@ Windows で DJ の音を聴き、Philips Hue の灯を曲の流れに合わせ�
 
 - Windows x64、WebView2 ランタイム、音楽を再生する PC の音声出力または録音入力
 - 同じネットワークの Hue Bridge、Hue Entertainment 対応の灯、Hue アプリで作成したエンターテインメントエリア（1〜10灯）
-- インストーラー、または下記のビルド環境。ブリッジや照明の実機での動作は未確認です。
+- インストーラー、または下記のビルド環境。Windows 11 で、オーナーが Hue Bridge とライトリボンプラス・電球の計4灯を使い、光り方が良好であることを確認しました。
 
 ## インストールと引き継ぎ
 
-旧版の演奏を終えてアプリを閉じ、信頼できる配布元の `huebeat_*_x64-setup.exe` を実行します。ローカルビルドは未署名です。Windows の警告が出たら、配布元とファイルのハッシュを確認し、確認できなければ実行を中止してください。インストール後はスタートメニューから起動します。モデルやランタイムはインストーラーに含まれます。
+旧版の演奏を終えてアプリを閉じます。[GitHub Releases](https://github.com/udondon1478/huebeat/releases) で v0.3.0 の `huebeat_0.3.0_x64-setup.exe` と `SHA256.txt` を入手します。PowerShell で `Get-FileHash .\huebeat_0.3.0_x64-setup.exe -Algorithm SHA256` を実行し、配布元と SHA-256 の一致を確認してからインストーラーを実行します。未署名のため Windows の警告が出ることがあります。インストール後はスタートメニューから起動します。拍のモデルと ONNX Runtime はインストーラーに含まれます。
 
 設定の識別名は `pw.hue2.app` です。同じ設定を使うアプリを同時に起動しないでください。登録と準備が済んでいる場合は、起動すると演奏が始まることがあります。「前の設定」は引き継いだ項目です。部屋や機器を変えたら準備で確認し直してください。
 
@@ -112,6 +112,8 @@ npm run release
 実機を使わずに送信や復元を試すには、模擬ブリッジを使う `cargo test --workspace --locked adapters::hue::tests` を実行します。通常のアプリで演奏を始めると、選んだ灯が実際に光ります。
 
 ## 使用素材とライブラリ
+
+huebeat 本体は [MIT License](LICENSE) です。同梱のモデル、書体、ライブラリにはそれぞれのライセンスが適用されます。
 
 - Beat This! の公開重み final0 から変換した ONNX モデルと ONNX Runtime 1.23.2 は MIT。出所とハッシュは [MODEL.md](crates/listen/MODEL.md)、ライセンスと第三者の表示は配布物の `listen-model` にあります。
 - LINE Seed JP は [SIL Open Font License 1.1](app/src/assets/fonts/OFL.txt) です。
