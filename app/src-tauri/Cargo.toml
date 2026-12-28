@@ -33,6 +33,7 @@ audio-capture = { path = "../../crates/audio-capture" }
 hue-client = { path = "../../crates/hue-client" }
 hue-stream = { path = "../../crates/hue-stream" }
 osc-io = { path = "../../crates/osc-io" }
+tauri-plugin-updater = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "=0.61.3", features = [
@@ -54,3 +55,4 @@ webrtc-util = "0.11"
 
 [features]
 isolated-desktop = []
+update-fixture = ["tauri/test"]

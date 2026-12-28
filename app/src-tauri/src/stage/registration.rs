@@ -65,6 +65,7 @@ fn problem(e: Fault) -> Problem {
 }
 impl State {
     pub(super) fn page(&mut self, screen: &'static str) -> u64 {
+        self.cancel_update();
         self.epoch += 1;
         self.view.screen = screen;
         self.view.setup.problem = None;

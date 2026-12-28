@@ -118,6 +118,10 @@ function Summary({view,ending,caption}:{view:AppView,ending:boolean,caption:stri
 }
 export function Finish({view,send,warning}:{view:AppView,send:(a:Action)=>void,warning:string|null}){
   const {screen,setup:s,play:p}=view
+  const offer=view.offer
+  useEffect(()=>{
+    if(screen==='ended'&&view.restored&&!view.preview&&p)send('check_update')
+  },[screen,view.ended_at])
   const [confirm,setConfirm]=useState(false)
   const resume=screen==='resume', ending=screen==='ending', failed=screen==='endfail'
   const elapsed=p?Math.max(0,p.at_ms-p.started_ms):0
@@ -152,6 +156,16 @@ export function Finish({view,send,warning}:{view:AppView,send:(a:Action)=>void,w
     {ending&&<p>始める前の色と明るさに戻します。終わるまでPCを閉じないでください。</p>}
     {!ending&&warning&&<p role="status" className="warning">{warning}</p>}
     {p&&!view.preview&&<Summary view={view} ending={ending} caption={`今夜の光　${start}から${Math.round(elapsed/60000)}分`}/>}
-    {!ending&&<div className="options">{s.complete.every(Boolean)&&<button className="go" onClick={()=>send('start')}>もう一度始める</button>}{close}{done}</div>}{!ending&&records}</>}
+    {!ending&&<div className="options">{s.complete.every(Boolean)&&<button className="go" onClick={()=>send('start')}>もう一度始める</button>}{close}{done}</div>}{!ending&&records}
+    {!ending&&offer&&<section className="update">
+      <div className="options">
+        <span role="status">{offer.phase==='failed'?'更新できませんでした。今の版はそのまま使えます':
+          <>huebeat v{offer.version} {offer.phase==='download'&&
+            (offer.total?Math.floor(100*offer.received/offer.total)+'%':(offer.received/1048576).toFixed(1)+' MB')}</>}</span>
+        {offer.phase==='ready'&&<button onClick={()=>send('download_update')}>入れ替えて開き直す</button>}
+        <button onClick={()=>send('cancel_update')}>{offer.phase==='download'?'やめる':offer.phase==='failed'?'閉じる':'あとで'}</button>
+      </div>
+      {offer.phase==='ready'&&<p>{offer.notes}</p>}
+    </section>}</>}
   </main>
 }

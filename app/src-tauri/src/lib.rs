@@ -14,6 +14,7 @@ pub fn run() {
     tracing_subscriber::fmt::init();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             #[cfg(feature = "isolated-desktop")]
             assert_ne!(app.config().identifier, "pw.hue2.app");

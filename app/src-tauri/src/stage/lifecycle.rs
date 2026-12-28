@@ -26,7 +26,8 @@ impl Stage {
     }
     fn begin(self: &Arc<Self>, preview: Option<bool>) -> bool {
         let mut s = self.inner.lock().unwrap();
-        if s.invalid
+        if s.delivery.installing
+            || s.invalid
             || s.closing
             || s.active.is_some()
             || !s.prefs.setup.audio
@@ -39,6 +40,9 @@ impl Stage {
             return false;
         }
         let c = Cancellation::default();
+        s.cancel_update();
+        s.delivery.checked = false;
+        s.view.updated = false;
         s.active = Some(c.clone());
         s.view.ended_at = 0;
         s.view.diagnostics_saved = false;

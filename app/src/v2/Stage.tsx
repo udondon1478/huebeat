@@ -29,6 +29,7 @@ export type PlayView = {
   reconnect_ms: number | null, signal: boolean, held: boolean, streaming: boolean
 }
 export type AppView = {
+  updated:boolean, offer:null|{version:string,notes:string,phase:'ready'|'failed'|'download',received:number,total:number|null},
   preview:boolean, unplaced:number, diagnostics_saved:boolean,
   ended_at:number, failed_lamps: Restore['pending'], blackout_at_start:boolean, shortcut_enabled:boolean,
   revision: number, screen: string, setup: SetupView, play: PlayView | null,
@@ -36,7 +37,7 @@ export type AppView = {
 }
 export type Action = 'find'|'areas'|'lamps'|'dark'|'retry_lamp'|'done'|'restore'|'close'|{pair:string}|{registered:string}|{migrate_bridge:string}|{area:number}|{omit:string}|{place:{id:string,x:number}}|{allow_strobe:boolean}|
  'enable_shortcut' | 'sound' | 'bright' | 'noise' | 'accept_input' | 'confirm' | 'black' | 'end' | 'start' | 'records' | 'diagnostics' | {repair_registry:{confirmed:true}} | {archive_restore:{reset_lights:true}} |
- {select: number} | {low: boolean} | {cap: number} | {ahead: number}
+ {select: number} | {low: boolean} | {cap: number} | {ahead: number} | 'check_update' | 'download_update' | 'cancel_update'
 
 export function Stage(){
   const [view,setView]=useState<AppView>()

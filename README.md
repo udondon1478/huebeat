@@ -1,5 +1,7 @@
 # huebeat v0.3.0
 
+署名用の公開鍵を組み込んだ配布版は、演奏を終えて灯が元に戻り、終了画面が出たあとに一度だけ、GitHub に最新の通常版の案内（latest.json）を問い合わせます。GitHub に接続元の IP アドレスが伝わります。音や灯の設定、演奏記録は送りません。「入れ替えて開き直す」を押すとダウンロードし、署名を確認して更新します。更新直後は「演奏を始める」を押すまで待ちます。
+
 Windows で DJ の音を聴き、Philips Hue の灯を曲の流れに合わせて動かします。低音・中音・高音の強さや拍をもとに、光り方と色を自動で選びます。途中で好きな光を出したり、今の光を続けたりできます。
 
 **最初は暗めにして「おだやか出力」を使ってください。** 準備の途中から実際に灯が点きます。点滅に不安があるときは使わず、同席する人にも事前に確認してください。
@@ -105,10 +107,14 @@ Windows x64 で Rust MSVC、Visual Studio C++ Build Tools、Node.js と npm を�
 Set-Location app
 npm ci
 npm run typecheck
-npm run release
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign.ps1 Release
 ```
 
-インストーラーは Cargo の出力先の `release/bundle/nsis` にできます。リポジトリのルートで `cargo test --workspace --locked` と `node design/v2/contract/make_contract.js --check` を実行できます。Node.js を使う全コマ照合は `cargo test --workspace --locked ten_minutes_every_frame -- --ignored --nocapture` です。
+配布版には公開鍵と署名が必要です。初回のみ配布担当者がルートの `Create-update-key.cmd` で鍵を作り、秘密鍵とパスワードを別の場所にも保管します。リポジトリに置くのは `app/src-tauri/updater.pub` の公開鍵だけです。空のままでも開発用ビルドはできます。更新は無効です。
+
+`app` で `node scripts/version.mjs X.Y.Z` を実行して版を上げてからビルドします。インストーラーは Cargo の出力先の `release/bundle/nsis` にできます。`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign.ps1 Sign -Installer <インストーラーのパス> -Notes "変更点"` で署名と `latest.json` を作ります。控えからの署名確認は同じスクリプトの `Verify -Backup <控えのパス>`、ローカル配信試験は `scripts/test-update.ps1` を使います。
+
+リポジトリのルートで `cargo test --workspace --locked` と `node design/v2/contract/make_contract.js --check` を実行できます。Node.js を使う全コマ照合は `cargo test --workspace --locked ten_minutes_every_frame -- --ignored --nocapture` です。
 
 実機を使わずに送信や復元を試すには、模擬ブリッジを使う `cargo test --workspace --locked adapters::hue::tests` を実行します。通常のアプリで演奏を始めると、選んだ灯が実際に光ります。
 

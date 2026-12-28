@@ -600,7 +600,7 @@ impl Stage {
     }
 }
 
-fn playing_stage() -> Arc<Stage> {
+pub(super) fn playing_stage() -> Arc<Stage> {
     let dir = location();
     let clock = Arc::new(ManualClock::default());
     let stage = Stage::new(
