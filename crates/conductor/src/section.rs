@@ -16,6 +16,7 @@ pub enum Kind {
 pub struct Events {
     /// A strong arrival: strike now, decide later whether it is a peak.
     pub hit: bool,
+    pub big: bool,
     pub drop: bool,
     pub track: bool,
     pub changed: bool,
@@ -481,6 +482,7 @@ impl Section {
                 trial.hit = true;
                 self.last_lit = t;
                 ev.hit = true;
+                ev.big = trial.big;
             }
         }
         self.recent.push_back([t, low, loud]);

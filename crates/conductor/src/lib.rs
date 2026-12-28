@@ -382,6 +382,8 @@ pub struct ConductorView {
     pub changes: Changes,
     pub duck: f64,
     pub fade: f64,
+    pub flip: bool,
+    pub returning: bool,
     /// Last strong arrival (ev.hit), in conductor seconds, independent of beat cues.
     pub last_strike: Option<f64>,
     pub kind: Kind,
@@ -457,6 +459,9 @@ pub struct Conductor {
     pal: PaletteId,
     from: PaletteId,
     pal_t: f64,
+    flip: bool,
+    flip_from: bool,
+    returning: bool,
     pal_dur: f64,
     pal_at: f64,
     pal_hist: Vec<PaletteId>,
@@ -612,6 +617,9 @@ impl Conductor {
             pal: PaletteId::Candle,
             from: PaletteId::Candle,
             pal_t: 1.,
+            flip: false,
+            flip_from: false,
+            returning: false,
             pal_dur: 1.,
             pal_at: 0.,
             pal_hist: vec![PaletteId::Candle],
@@ -637,8 +645,24 @@ impl Conductor {
         self.seed = self.seed * 16807 % 2147483647;
         self.seed as f64 / 2147483647.
     }
+    fn swap_colors(&mut self, dur: f64, back: bool) {
+        if !(self.returning && self.pal_t < 0.5) {
+            self.from = self.pal;
+            self.flip_from = self.flip;
+            self.flip = !self.flip;
+            self.pal_t = 0.;
+        }
+        self.pal_dur = dur;
+        self.returning = back;
+        self.changes.swap = !back;
+    }
     fn palette(&mut self, p: PaletteId, dur: f64) {
         self.palette_pending = true;
+        if !(self.returning && self.pal_t < 0.5) {
+            self.flip_from = self.flip;
+        }
+        self.flip = false;
+        self.returning = false;
         self.from = self.pal;
         self.pal = p;
         self.pal_t = 0.;
@@ -746,6 +770,8 @@ impl Conductor {
         self.level = level;
         self.pal = palette;
         self.from = palette;
+        self.flip = false;
+        self.flip_from = false;
         self.pal_t = 1.;
     }
     /// Set before processing hands or frames. A missing grid alone means lost beat,
@@ -823,6 +849,8 @@ impl Conductor {
             changes: self.changes,
             duck: self.duck,
             fade: self.pal_t,
+            flip: self.flip,
+            returning: self.returning,
             fresh_hits: self.clock.fresh_hits,
             open: self.gate.open,
             ever: self.gate.ever,
@@ -1002,6 +1030,13 @@ impl Conductor {
         }
         if auto {
             if ev.hit {
+                if self.style.color && !self.low_stimulation && ev.big {
+                    if self.t - self.pal_at > color::GAP {
+                        self.choose_palette(color::DUR, false);
+                    } else if self.pal_t >= 1. || self.returning {
+                        self.swap_colors(color::DUR, false);
+                    }
+                }
                 if self.low_stimulation || !(self.look.fits(Peak) && self.look.fits(Drive)) {
                     self.choose_strike();
                 }
@@ -1035,6 +1070,13 @@ impl Conductor {
             {
                 self.choose_palette(8., false)
             }
+        }
+        if auto
+            && self.flip
+            && self.pal_t >= 1.
+            && (matches!(kind, Idle | Quiet | Break) || self.low_stimulation || !self.style.color)
+        {
+            self.swap_colors(color::BACK, true);
         }
         if self.sec.flat_for < 0.1 {
             self.wave_at = None
@@ -1169,8 +1211,9 @@ impl Conductor {
             };
             let pt = smooth(self.pal_t);
             let cols = std::array::from_fn(|i| {
-                let a = LINEAR_PALETTES[self.from as usize][i];
-                let b = LINEAR_PALETTES[self.pal as usize][i];
+                let at = |flip: bool| if flip && i < 2 { 1 - i } else { i };
+                let a = LINEAR_PALETTES[self.from as usize][at(self.flip_from)];
+                let b = LINEAR_PALETTES[self.pal as usize][at(self.flip)];
                 std::array::from_fn(|j| mix(a[j], b[j], pt))
             });
             self.now = Some(Pose {

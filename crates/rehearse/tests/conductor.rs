@@ -65,15 +65,23 @@ fn ten_minutes() {
 #[test]
 #[ignore = "requires Node.js"]
 fn ten_minutes_every_frame() {
+    let mut failures = Vec::new();
     for bits in ["000", "111", "100", "010", "001"] {
-        let js = std::process::Command::new("node")
-            .arg("../guard/tests/contract.cjs")
-            .arg(bits)
-            .output()
-            .unwrap();
-        assert!(js.status.success());
-        compare(Some(std::str::from_utf8(&js.stdout).unwrap()), bits);
+        if std::panic::catch_unwind(|| {
+            let js = std::process::Command::new("node")
+                .arg("../guard/tests/contract.cjs")
+                .arg(bits)
+                .output()
+                .unwrap();
+            assert!(js.status.success());
+            compare(Some(std::str::from_utf8(&js.stdout).unwrap()), bits);
+        })
+        .is_err()
+        {
+            failures.push(bits);
+        }
     }
+    assert!(failures.is_empty(), "failed styles: {failures:?}");
 }
 fn compare(all: Option<&str>, bits: &str) {
     let mut frames = all.map(str::lines);
@@ -279,5 +287,119 @@ fn wipe_rooms() {
             count += 1;
         }
         assert_eq!(count, if name == "wipe" { 200 } else { 100 });
+    }
+}
+
+fn style_input() -> Vec<core_types::Heard> {
+    let mut hits = [None; 3];
+    include_str!("../../../design/v2/contract/style-heard.csv")
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let p: Vec<_> = line.split(',').collect();
+            if !p[10].is_empty() {
+                hits[0] = Some(core_types::Hit {
+                    at_ms: p[10].parse().unwrap(),
+                    strength: p[11].parse().unwrap(),
+                });
+            }
+            core_types::Heard {
+                at_ms: p[0].parse().unwrap(),
+                low: p[1].parse().unwrap(),
+                mid: p[2].parse().unwrap(),
+                high: p[3].parse().unwrap(),
+                loud: p[4].parse().unwrap(),
+                signal: p[5] == "1",
+                hits,
+                grid: (!p[6].is_empty()).then(|| core_types::BeatGrid {
+                    period_ms: p[6].parse().unwrap(),
+                    anchor_ms: p[7].parse().unwrap(),
+                    downbeat: p[8].parse().ok(),
+                    confidence: p[9].parse().unwrap(),
+                }),
+            }
+        })
+        .collect()
+}
+
+fn state(c: &Conductor, light: &guard::Light, a: &[&str]) {
+    let v = c.view();
+    let t = a[0].parse().unwrap();
+    assert_eq!(
+        format!("{:?},{:?},{:?}", v.kind, v.look, v.palette).to_lowercase(),
+        a[1..4].join(","),
+        "{t}"
+    );
+    assert_eq!(
+        [v.flip, v.returning, false],
+        [a[4] == "1", a[5] == "1", a[8] == "1"],
+        "{t}"
+    );
+    check([v.fade, v.duck], &a[6..8], t);
+    check(light.iter().flatten().copied(), &a[9..21], t);
+}
+
+#[test]
+fn style_states() {
+    let input = style_input();
+    for bits in ["000", "100"] {
+        let mut c = new();
+        c.hand(Hand::Style(style(bits)));
+        let mut rows = include_str!("../../../design/v2/contract/expected-style.csv")
+            .lines()
+            .filter_map(|l| l.split_once(',').filter(|p| p.0 == bits).map(|p| p.1))
+            .peekable();
+        let mut count = 0;
+        for h in &input {
+            let out = c.step(h, h.at_ms + 50);
+            if let Some(row) =
+                rows.next_if(|r| r.split(',').next().unwrap().parse::<u64>().unwrap() == h.at_ms)
+            {
+                state(&c, &out, &row.split(',').collect::<Vec<_>>());
+                count += 1;
+            }
+        }
+        assert!(rows.next().is_none() && count > 1600);
+    }
+}
+
+#[test]
+fn flash_limits_and_calm_equivalence() {
+    let input = style_input();
+    for low in [false, true] {
+        for bits in ["000", "100", "010", "001", "110", "101", "011", "111"] {
+            let mut c = new();
+            let mut plain = new();
+            let mut g = Guard::new(4);
+            let mut peak = 0;
+            c.hand(Hand::Style(style(bits)));
+            c.set_low_stimulation(low);
+            plain.set_low_stimulation(low);
+            let p = guard::Policy {
+                cap: 0.78,
+                low_stimulation: low,
+                ..Default::default()
+            };
+            for h in &input {
+                let t = h.at_ms;
+                let out = c.step(h, t + 50);
+                if low && bits == "111" {
+                    assert_eq!(out, plain.step(h, t + 50), "at {t}");
+                }
+                let ticket = g.shape(t, out, &p);
+                g.sent(ticket, t);
+                let counts = g.counts();
+                peak = peak.max(
+                    counts
+                        .lamps
+                        .into_iter()
+                        .chain([counts.mean, counts.marks, counts.jumps])
+                        .max()
+                        .unwrap(),
+                );
+            }
+            eprintln!("style={bits} low={low} peak={peak}");
+            assert!(peak <= if low { 1 } else { 3 });
+        }
     }
 }
