@@ -26,7 +26,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download 52286163874 -n windows-trial -D "$env:RUNNER_TEMP/previous"
+        run: gh run download 52362187380 -n windows-trial -D "$env:RUNNER_TEMP/previous"
       - name: Package, upgrade and roll back on the hosted runner
         shell: pwsh
         run: ./.github/trial/run.ps1

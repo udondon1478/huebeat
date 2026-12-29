@@ -54,15 +54,27 @@ const ctrl=a=>run("window.__TAURI_INTERNALS__.invoke('play_control',{action:"+JS
 await ctrl('panel')
 await delay(800)
 if(!await run("!!document.querySelector('.styles')"))throw Error('no panel')
+const checkLabels=async()=>assert(await run(`(() => {
+ const panel=document.querySelector('.hand')
+ const title=panel.querySelector('.duck b')
+ const buttons=[...panel.querySelectorAll('.duck button')]
+ const text=[title,...buttons,panel.querySelector('.duck small')]
+ return title.textContent==='さびの前に暗くする' && buttons.length===4 &&
+   text.every(e=>e.scrollWidth<=e.clientWidth && e.scrollHeight<=e.clientHeight) &&
+   title.getBoundingClientRect().right<=buttons[0].getBoundingClientRect().left &&
+   panel.scrollWidth<=panel.clientWidth
+})()`))
 await snap('hand')
+await checkLabels()
 await size(1024,720);await snap('small')
+await checkLabels()
 assert(await run("document.querySelector('.hand').scrollHeight<=document.querySelector('.hand').clientHeight"))
 await size(1280,840)
 const targets=['off','bulb','ribbon','both']
 const name=process.argv[2].replace(/^desktop-/,'')
 assert([...targets,'switch','mix'].includes(name))
 const labels=['切','電球','リボン','両方']
-const group='.styles [aria-label="溜めの対象"]'
+const group='.styles [aria-label="さびの前に暗くする灯"]'
 const selected=()=>run("Array.from(document.querySelectorAll('"+group+" button.on[aria-pressed=true]'),b=>b.textContent).join(',')")
 assert.equal(await selected(),'リボン')
 assert(await run("document.querySelector('.hand').scrollHeight<=document.querySelector('.hand').clientHeight"))

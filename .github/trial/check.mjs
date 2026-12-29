@@ -14,10 +14,10 @@ const settings = async () => JSON.parse(await readFile(prefs, 'utf8'))
 const old = await settings()
 const trial = version === trialVersion
 const enabled = { color: true, duck: true, duck_target: 'ribbon', looks: true }
-const legacy = { color: true, duck: true, looks: true }
-if (port === '39664') assert.equal(old.style, undefined)
-if (trial || port === '39663') assert.deepEqual(old.style, legacy)
-if (port === '39665') assert.deepEqual(old.style, enabled)
+const chosen = { color: false, duck: true, duck_target: 'both', looks: true }
+if (port === '39661' || port === '39662') assert.equal(old.style, undefined)
+else if (port === '39663') assert.deepEqual(old.style, enabled)
+else assert.deepEqual(old.style, chosen)
 
 let page
 for (let i = 0; i < 120 && !page; i++) {
@@ -55,12 +55,10 @@ try {
   assert(!reply.exceptionDetails, 'Preferences command failed')
   assert.deepEqual(reply.result.value, [73, true, 67, true])
   const saved = await settings()
-  if (trial) {
-    assert.deepEqual(saved, { ...old, style: enabled })
-    console.log('All previous fields preserved, new switches enabled')
-  } else if (port === '39664' || port === '39665') {
-    assert.deepEqual(saved, { ...old, style: legacy })
-    console.log('Previous trial kept boolean duck and all other settings')
+  if (trial || port === '39664' || port === '39665') {
+    const expected = port === '39662' ? enabled : chosen
+    assert.deepEqual(saved, { ...old, style: expected })
+    console.log('Settings preserved, target:', saved.style.duck_target, 'color:', saved.style.color)
   } else {
     const { style, ...previous } = old
     for (const [key, value] of Object.entries(previous)) assert.deepEqual(saved[key], value)

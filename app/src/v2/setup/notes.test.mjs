@@ -19,5 +19,5 @@ test('copy includes only the selected description, event, choice, time and versi
 })
 
 test('pull shows the start and duration together', () => {
-  assert.equal(near({ nearest: [5000, { Pull: 1200 }] }), '溜め 1.2秒 00:00:05')
+  assert.equal(near({ nearest: [5000, { Pull: 1200 }] }), '暗くした時間 1.2秒 00:00:05')
 })

@@ -243,10 +243,10 @@ export function Play({
   const look = p.look.toLowerCase()
   const enableAll = !(p.style.color || p.style.looks || p.style.duck !== 'off')
   const targets = [
-    ['off', '切', '低音が抜けても暗くしない'],
-    ['bulb', '電球', '低音が抜けると電球が暗くなる'],
-    ['ribbon', 'リボン', '低音が抜けるとリボンが沈み、一打で開く'],
-    ['both', '両方', '低音が抜けると部屋全体が沈み、一打で開く'],
+    ['off', '切', '低音が途切れても暗くしない'],
+    ['bulb', '電球', '低音が途切れると電球が暗くなる'],
+    ['ribbon', 'リボン', '低音が途切れるとリボンが暗くなり、強い音で明るくなる'],
+    ['both', '両方', '低音が途切れると両方が暗くなり、強い音で明るくなる'],
   ] as const
   const m = p.brightness
   const detail = black
@@ -480,8 +480,8 @@ export function Play({
               ))}
             </div>
             <div className="duck">
-              <b>溜め</b>
-              <div role="group" aria-label="溜めの対象">
+              <b>さびの前に暗くする</b>
+              <div role="group" aria-label="さびの前に暗くする灯">
                 {targets.map(([duck, label]) => (
                   <button key={duck} className={on(p.style.duck === duck)} aria-pressed={p.style.duck === duck}
                     onClick={(e) => {

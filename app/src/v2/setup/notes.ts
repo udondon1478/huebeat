@@ -19,7 +19,7 @@ export function elapsed(ms: number) {
 export function near(n: Moment) {
   if (!n.nearest) return 'なし'
   const [at, event] = n.nearest
-  const label = typeof event === 'string' ? events[event] : '溜め ' + (event.Pull / 1000).toFixed(1) + '秒'
+  const label = typeof event === 'string' ? events[event] : '暗くした時間 ' + (event.Pull / 1000).toFixed(1) + '秒'
   return label + ' ' + elapsed(at)
 }
 export function feedback(saved: Moment[], version: string, scene: (n: Moment) => string) {
