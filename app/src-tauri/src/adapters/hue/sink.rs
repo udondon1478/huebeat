@@ -383,7 +383,14 @@ impl LightSink for HueSink {
             let stage = std::mem::take(&mut self.first).then(|| diag::Stage::new("first_send"));
             let result = bounded(clock, operation, async {
                 let result = if forced_black {
-                    stream.submit_forced_black(frame, now).await
+                    #[cfg(test)]
+                    let sent_at = self.service.clock.now_ms();
+                    let sent = stream.submit_forced_black(frame, now).await;
+                    #[cfg(test)]
+                    if sent.is_ok() {
+                        self.service.black_sends.lock().unwrap().push(sent_at);
+                    }
+                    sent
                 } else {
                     stream.submit(frame, now).await
                 };

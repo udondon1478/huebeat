@@ -113,6 +113,35 @@ mod tier {
     pub(super) const SLOW: f64 = 8.0;
     pub(super) const THIN: [f64; 2] = [4.0, 7.0];
 }
+mod color {
+    pub(super) const GAP: f64 = 60.0;
+    pub(super) const DUR: f64 = 0.14;
+    pub(super) const BACK: f64 = 4.0;
+}
+mod duck {
+    pub(super) const FROM: f64 = 0.6;
+    pub(super) const SPAN: f64 = 0.3;
+    pub(super) const DEPTH: f64 = 0.7;
+    pub(super) const PULL: f64 = 0.12;
+    pub(super) const OPEN: f64 = 0.03;
+    pub(super) const CALM: f64 = 0.4;
+    pub(super) const BACK: f64 = 0.03;
+}
+mod sink {
+    pub(super) const FROM: f64 = 0.45;
+    pub(super) const USUAL: f64 = 1.15;
+    pub(super) const LONG: f64 = 4.0;
+    pub(super) const MEM: f64 = 12.0;
+    pub(super) const FLOOR: f64 = 0.05;
+    pub(super) const PULL: f64 = 0.08;
+    pub(super) const BULB: f64 = 0.8;
+    pub(super) const BOTH: f64 = 0.1;
+    pub(super) const EASE: f64 = 0.25;
+    pub(super) const CALM: f64 = 0.4;
+    pub(super) const LEAD: f64 = 0.13;
+    pub(super) const MOST: f64 = 2.5;
+    pub(super) const AFTER: f64 = 0.3;
+}
 mod breath {
     pub(super) const BASE: f64 = 0.42;
     pub(super) const DEPTH: f64 = 0.42;
@@ -232,10 +261,18 @@ mod rise {
     pub(super) const KEY: f64 = 0.55;
     pub(super) const TINT: f64 = 1.0;
 }
-const ORDER: [LookId; 9] = [Drift, Rest, Tide, Pass, Swap, Heart, Call, Full, Rise];
+mod wipe {
+    pub(super) const DECAY: f64 = 3.0;
+    pub(super) const BEATS: f64 = 4.0;
+    pub(super) const LEAD: f64 = 0.2;
+    pub(super) const LEAD_DEPTH: f64 = 0.8;
+    pub(super) const BASE: f64 = 0.5;
+    pub(super) const DEPTH: f64 = 0.28;
+}
+const ORDER: [LookId; 10] = [Drift, Rest, Tide, Pass, Swap, Heart, Call, Full, Rise, Wipe];
 impl LookId {
     pub fn uses_beat(self) -> bool {
-        matches!(self, Pass | Swap | Heart | Call | Full)
+        matches!(self, Pass | Swap | Heart | Call | Full | Wipe)
     }
     /// 平均の明るさをならす倍率。試し画面では掛けない。
     fn even(self) -> f64 {
@@ -249,6 +286,7 @@ impl LookId {
             Call => 1.38,
             Full => 1.0,
             Rise => 1.18,
+            Wipe => 1.1,
         }
     }
     fn fits(self, k: Kind) -> bool {
@@ -262,6 +300,7 @@ impl LookId {
             Call => matches!(k, Drive | Peak),
             Full => matches!(k, Peak),
             Rise => matches!(k, Build),
+            Wipe => matches!(k, Drive | Peak),
         }
     }
 }
@@ -300,6 +339,7 @@ fn solo(id: LookId) -> f64 {
         Call => 1.0,
         Full => 1.0,
         Rise => 2.0,
+        Wipe => 1.0,
     }
 }
 /// 「流れ」の強さが soft::SLOW 未満の時だけ、既定と違う間隔の光り方。

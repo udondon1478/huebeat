@@ -1,0 +1,102 @@
+name: Windows tests
+on:
+  pull_request:
+  push:
+    branches: ['ci/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  check:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [workspace, contract, screen, types, clippy, lighting, model, missing-update, desktop-off, desktop-bulb, desktop-ribbon, desktop-both, desktop-switch, desktop-mix]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - if: matrix.check == 'types' || matrix.check == 'screen'
+        run: npm ci --prefix app
+      - if: matrix.check == 'workspace'
+        run: cargo test --workspace --locked -- --test-threads=3 --skip windows_store_round_trips_using_a_fresh_test_namespace
+      - if: matrix.check == 'missing-update'
+        run: cargo test --locked -p app --lib --features update-fixture missing_manifest_keeps_finish_clear
+      - if: matrix.check == 'contract'
+        run: node design/v2/contract/make_contract.js --check
+      - if: matrix.check == 'screen'
+        run: node --test "app/src/**/*.test.mjs"
+      - if: matrix.check == 'types'
+        run: npm run typecheck --prefix app
+      - if: matrix.check == 'clippy'
+        run: cargo clippy --workspace --all-targets --locked
+      - if: matrix.check == 'lighting'
+        run: cargo test --locked -p rehearse --test conductor -- --include-ignored --nocapture
+      - if: matrix.check == 'model' || startsWith(matrix.check, 'desktop-')
+        name: Verify published model and runtime without installing
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP 'baseline.exe'
+          $url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/download/v0.3.0/huebeat_0.3.0_x64-setup.exe"
+          Invoke-WebRequest -Uri $url -OutFile $package
+          if ((Get-FileHash $package).Hash -ne '65538f547f6dff15cc6c2f5bfd4a28e499f934cc7e3b2d324d4ed2d821eb5b40') {
+            throw 'Unexpected release checksum'
+          }
+          $env:LISTEN_MODEL_DIR = Join-Path $env:RUNNER_TEMP 'listen-model'
+          7z e $package "-o$env:LISTEN_MODEL_DIR" -r final0.onnx onnxruntime.dll
+          if ($LASTEXITCODE) { throw 'Model extraction failed' }
+          foreach ($name in 'final0.onnx','onnxruntime.dll') {
+            $row = Select-String -Path crates/listen/MODEL.md -SimpleMatch "|$name|"
+            $hash = (Get-FileHash (Join-Path $env:LISTEN_MODEL_DIR $name)).Hash
+            if ($row.Count -ne 1 -or $row.Line.Split('|')[-2] -ne $hash) {
+              throw "Checksum mismatch for $name"
+            }
+          }
+          "LISTEN_MODEL_DIR=$env:LISTEN_MODEL_DIR" >> $env:GITHUB_ENV
+      - if: matrix.check == 'model'
+        run: cargo test --locked -p listen model_across_rates -- --ignored
+      - if: startsWith(matrix.check, 'desktop-')
+        name: Exercise four loopback lamps with isolated synthetic audio
+        shell: pwsh
+        run: |
+          npm ci --prefix app
+          if ($LASTEXITCODE) { throw 'npm ci failed' }
+          npm run build --prefix app
+          if ($LASTEXITCODE) { throw 'UI build failed' }
+          $env:TAURI_CONFIG = '{"identifier":"pw.hue2.rehearsal"}'
+          cargo build --locked -p app --features isolated-desktop,tauri/custom-protocol
+          if ($LASTEXITCODE) { throw 'Isolated build failed' }
+          $artifacts = cargo test --locked -p app --lib --no-run --features isolated-desktop,tauri/custom-protocol --message-format=json-render-diagnostics
+          if ($LASTEXITCODE) { throw 'Fixture build failed' }
+          $mock = @($artifacts | ForEach-Object { ConvertFrom-Json -InputObject $_ } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.target.name -eq 'app_lib' -and $_.executable })
+          if ($mock.Count -ne 1) { throw 'Expected one fixture' }
+          Copy-Item -LiteralPath $mock[0].executable -Destination mock.exe
+          Copy-Item -LiteralPath $env:LISTEN_MODEL_DIR -Destination target/debug/listen-model -Recurse
+          node .github/lighting.mjs ${{ matrix.check }}
+      - if: always() && startsWith(matrix.check, 'desktop-')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: four-lamps-${{ matrix.check }}
+          retention-days: 7
+          path: |
+            evidence/summary.json
+            evidence/hand.png
+            evidence/small.png
+            evidence/review.png
+          if-no-files-found: warn

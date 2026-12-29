@@ -1,0 +1,56 @@
+name: Windows update rehearsal
+
+on:
+  push:
+    branches: ['update-test/**']
+
+permissions:
+  contents: read
+
+jobs:
+  replace:
+    runs-on: windows-2022
+    timeout-minutes: 75
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      # Cache only downloaded dependencies. Never cache a signing directory,
+      # packaged binaries, the temporary checkout or installed app data.
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: |
+            ${{ runner.temp }}\cargo-deps\registry
+            ${{ runner.temp }}\npm-deps\_cacache
+          key: win-update-v1-${{ hashFiles('Cargo.lock', 'app/scripts/signing/Cargo.lock', 'app/package-lock.json') }}
+      - name: Install, upgrade twice and roll back on a disposable runner
+        env:
+          CI_ROOT: ${{ runner.temp }}\huebeat-test
+          CARGO_HOME: ${{ runner.temp }}\cargo-deps
+          CARGO_TARGET_DIR: ${{ runner.temp }}\huebeat-test\target
+          npm_config_cache: ${{ runner.temp }}\npm-deps
+        shell: pwsh
+        run: ./.github/update-test/run.ps1
+      - name: Exercise backup recovery with disposable keys and mock storage
+        shell: powershell
+        env:
+          CI_ROOT: ${{ runner.temp }}\huebeat-test
+        run: ./.github/update-test/backup.ps1
+      - name: Retain only test records and app screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-update-evidence
+          path: |
+            ${{ runner.temp }}\huebeat-test\evidence\events.txt
+            ${{ runner.temp }}\huebeat-test\evidence\backup.txt
+            ${{ runner.temp }}\huebeat-test\evidence\*.png
+          if-no-files-found: warn
+          retention-days: 7

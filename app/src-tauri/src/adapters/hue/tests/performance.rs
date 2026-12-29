@@ -280,7 +280,10 @@ async fn stop_restore_exclude_rejoin_and_preserve_blackout() {
         .filter(|(t, p)| *t >= at && dark(p))
         .map(|f| f.0)
         .collect();
-    assert!(black.len() >= 3 && black.windows(2).all(|w| w[1] - w[0] >= 18));
+    assert!(black.len() >= 3);
+    let sends: Vec<_> = f.service.black_sends.lock().unwrap().iter().copied()
+        .filter(|t| *t >= at).collect();
+    assert!(sends.len() >= 3 && sends.windows(2).all(|w| w[1] - w[0] >= 18));
     assert!(stage.start());
     let (_, packet) = f.frame_after(f.clock.now_ms(), Some(false)).await;
     assert_eq!(packet.len(), 52 + 7 * 2);
@@ -891,9 +894,9 @@ async fn recording_and_view_stalls_do_not_pause_frames() {
             .flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "csv")).unwrap();
         let data = fs::read_to_string(csv).unwrap();
         let mut lines = data.lines();
-        assert_eq!(lines.next().unwrap(), "ms,flow,look,palette,beat,held,send_ms,reconnect,black,flashes,master,cue,src,why,low,mid,high,loud,conf,hit_low,hit_mid,hit_high");
+        assert_eq!(lines.next().unwrap(), "ms,flow,look,palette,beat,held,send_ms,reconnect,black,flashes,master,cue,src,why,low,mid,high,loud,conf,hit_low,hit_mid,hit_high,style,duck");
         let sent: Vec<u64> = lines.map(|line| {
-            assert_eq!(line.split(',').count(), 22);
+            assert_eq!(line.split(',').count(), 24);
             line.split_once(',').unwrap().0.parse().unwrap()
         }).collect();
         let received: Vec<_> = f.frames.lock().unwrap().iter().map(|(at, _)| *at).collect();

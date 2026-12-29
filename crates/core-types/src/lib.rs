@@ -6,6 +6,38 @@ pub mod sim;
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Duck {
+    #[default]
+    Off = 0,
+    Bulb = 1,
+    Ribbon = 2,
+    Both = 3,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Style {
+    #[serde(default = "enabled")]
+    pub color: bool,
+    #[serde(default)]
+    pub duck: Duck,
+    #[serde(default = "enabled")]
+    pub looks: bool,
+}
+fn enabled() -> bool {
+    true
+}
+impl std::fmt::Display for Style {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "s{}{}{}",
+            self.color as u8, self.duck as u8, self.looks as u8
+        )
+    }
+}
+
 /// Preferred timing source for lighting cues.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -16,6 +16,7 @@ pub enum Kind {
 pub struct Events {
     /// A strong arrival: strike now, decide later whether it is a peak.
     pub hit: bool,
+    pub big: bool,
     pub drop: bool,
     pub track: bool,
     pub changed: bool,
@@ -111,7 +112,7 @@ pub struct Section {
     // Time, low and loud of the last 6 s.
     recent: VecDeque<[f64; 3]>,
     pub hole: f64,
-    back: f64,
+    pub(super) back: f64,
     mute: f64,
     song_at: f64,
     pub last_lit: f64,
@@ -481,6 +482,7 @@ impl Section {
                 trial.hit = true;
                 self.last_lit = t;
                 ev.hit = true;
+                ev.big = trial.big;
             }
         }
         self.recent.push_back([t, low, loud]);

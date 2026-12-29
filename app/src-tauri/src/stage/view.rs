@@ -1,6 +1,9 @@
 use super::*;
 #[derive(Default, Clone, Serialize)]
 pub struct AppView {
+    pub updated: bool,
+    pub unfinished: bool,
+    pub offer: Option<update::Offer>,
     pub diagnostics_saved: bool,
     pub preview: bool,
     pub unplaced: usize,
@@ -89,6 +92,7 @@ pub struct PlayView {
     pub look: String,
     pub palette: String,
     pub cue: Cue,
+    pub style: conductor::Style,
     pub src: &'static str,
     pub open: bool,
     pub ever: bool,

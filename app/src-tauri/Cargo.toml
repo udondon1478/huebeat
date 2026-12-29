@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "0.3.0"
+version = "0.4.0"
 license.workspace = true
 description = "huebeat — audio-reactive Philips Hue lighting for DJ performance"
 authors = ["udon"]
@@ -33,6 +33,8 @@ audio-capture = { path = "../../crates/audio-capture" }
 hue-client = { path = "../../crates/hue-client" }
 hue-stream = { path = "../../crates/hue-stream" }
 osc-io = { path = "../../crates/osc-io" }
+tauri-plugin-updater = "2"
+reqwest = {version="0.13", default-features=false, features=["rustls-no-provider","stream"]}
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "=0.61.3", features = [
@@ -54,3 +56,4 @@ webrtc-util = "0.11"
 
 [features]
 isolated-desktop = []
+update-fixture = ["tauri/test"]

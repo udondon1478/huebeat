@@ -23,12 +23,13 @@ export type PlayView = {
   strobe_held:boolean, strobe_cooldown_ms:number, connected_since_ms:number|null,
   started_ms:number, confidence:number, anchor_ms:number|null,
   flow: string, look: string, palette: string, beat: number | null,
-  cue: 'beat' | 'sound', src: 'grid' | 'sound' | 'free', open: boolean, ever: boolean,
+  style: { color: boolean, duck: 'off' | 'bulb' | 'ribbon' | 'both', looks: boolean }, cue: 'beat' | 'sound', src: 'grid' | 'sound' | 'free', open: boolean, ever: boolean,
   downbeat: number | null, period_ms: number | null, remaining_s: number, keep: boolean,
   strength: number, master: number, sent: RGB[], ahead: RGB[][], at_ms: number,
   reconnect_ms: number | null, signal: boolean, held: boolean, streaming: boolean
 }
 export type AppView = {
+  updated:boolean, unfinished:boolean, offer:null|{version:string,notes:string,phase:'ready'|'failed'|'download'|'installing',received:number,total:number|null},
   preview:boolean, unplaced:number, diagnostics_saved:boolean,
   ended_at:number, failed_lamps: Restore['pending'], blackout_at_start:boolean, shortcut_enabled:boolean,
   revision: number, screen: string, setup: SetupView, play: PlayView | null,
@@ -36,7 +37,7 @@ export type AppView = {
 }
 export type Action = 'find'|'areas'|'lamps'|'dark'|'retry_lamp'|'done'|'restore'|'close'|{pair:string}|{registered:string}|{migrate_bridge:string}|{area:number}|{omit:string}|{place:{id:string,x:number}}|{allow_strobe:boolean}|
  'enable_shortcut' | 'sound' | 'bright' | 'noise' | 'accept_input' | 'confirm' | 'black' | 'end' | 'start' | 'records' | 'diagnostics' | {repair_registry:{confirmed:true}} | {archive_restore:{reset_lights:true}} |
- {select: number} | {low: boolean} | {cap: number} | {ahead: number}
+ {select: number} | {low: boolean} | {cap: number} | {ahead: number} | 'check_update' | 'download_update' | 'cancel_update'
 
 export function Stage(){
   const [view,setView]=useState<AppView>()

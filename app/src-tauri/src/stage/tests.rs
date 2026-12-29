@@ -59,6 +59,7 @@ fn legacy_performance_defaults_to_beat_and_persists_sound() {
     .unwrap();
     let mut prefs = Preferences::load(&dir, &old).unwrap();
     assert_eq!(prefs.cue, Cue::Beat);
+    assert_eq!(prefs.style.to_string(), "s121");
     assert!(prefs.low && prefs.blackout);
     assert_eq!((prefs.cap, prefs.ahead_ms), (84, 70));
     prefs.cue = Cue::Sound;
@@ -66,6 +67,63 @@ fn legacy_performance_defaults_to_beat_and_persists_sound() {
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["cue"], "sound");
     assert_eq!(Preferences::load(&dir, &old).unwrap().cue, Cue::Sound);
+    #[derive(serde::Deserialize)]
+    struct LegacyStyle {
+        color: bool,
+        duck: bool,
+        looks: bool,
+    }
+    for enabled in [true, false] {
+        let mut old_file = saved.clone();
+        old_file["style"] = serde_json::json!({"color":false,"duck":enabled,"looks":true});
+        std::fs::write(&path, serde_json::to_vec(&old_file).unwrap()).unwrap();
+        let mut loaded = Preferences::load(&dir, &old).unwrap();
+        assert_eq!(
+            loaded.style.to_string(),
+            if enabled { "s021" } else { "s001" }
+        );
+        for target in [
+            loaded.style.duck,
+            conductor::Duck::Bulb,
+            conductor::Duck::Both,
+        ] {
+            loaded.style.duck = target;
+            loaded.save(&dir).unwrap();
+            let file: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let legacy: LegacyStyle = serde_json::from_value(file["style"].clone()).unwrap();
+            assert!(!legacy.color && legacy.looks);
+            assert_eq!(legacy.duck, target != conductor::Duck::Off);
+            assert_eq!(file["style"].get("duck_target").is_some(), legacy.duck);
+            assert_eq!(Preferences::load(&dir, &old).unwrap().style, loaded.style);
+        }
+    }
+    assert_eq!(conductor::Style::default().to_string(), "s000");
+    assert_eq!(conductor::Duck::default(), conductor::Duck::Off);
+    for value in serde_json::json!(["future", "off", 42, false, null, {}, []])
+        .as_array()
+        .unwrap()
+    {
+        let mut file = saved.clone();
+        file["style"] =
+            serde_json::json!({"color":false,"duck":true,"duck_target":value,"looks":false});
+        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        let loaded = Preferences::load(&dir, &old).unwrap();
+        assert_eq!(loaded.style.to_string(), "s020");
+        assert_eq!(
+            (loaded.cap, loaded.cue, loaded.blackout),
+            (84, Cue::Sound, true)
+        );
+    }
+    for (name, bits) in [("color", "s100"), ("duck", "s020"), ("looks", "s001")] {
+        let mut partial = saved.clone();
+        partial["style"] = serde_json::json!({"color":false,"duck":false,"looks":false});
+        partial["style"].as_object_mut().unwrap().remove(name);
+        std::fs::write(&path, serde_json::to_vec(&partial).unwrap()).unwrap();
+        let loaded = Preferences::load(&dir, &old).unwrap();
+        assert_eq!(loaded.style.to_string(), bits);
+        assert_eq!((loaded.cap, loaded.cue), (84, Cue::Sound));
+    }
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(dir).unwrap();
 }
@@ -600,7 +658,7 @@ impl Stage {
     }
 }
 
-fn playing_stage() -> Arc<Stage> {
+pub(super) fn playing_stage() -> Arc<Stage> {
     let dir = location();
     let clock = Arc::new(ManualClock::default());
     let stage = Stage::new(
@@ -632,13 +690,35 @@ fn wait_for_cue(stage: &Stage) {
 }
 
 #[test]
+fn partial_style_changes_coalesce_and_save_during_low_stimulation() {
+    let stage = playing_stage();
+    stage.inner.lock().unwrap().prefs.low = true;
+    for json in [
+        r#"{"style":{"color":false}}"#,
+        r#"{"style":{"duck":"off"}}"#,
+    ] {
+        desk::control(&stage, serde_json::from_str(json).unwrap()).unwrap();
+    }
+    let (_, actions) = stage.inner.lock().unwrap().desk.tick(0, false);
+    assert!(matches!(actions.as_slice(), [conductor::Hand::Style(s)] if s.to_string() == "s001"));
+    wait_for_cue(&stage);
+    let saved = Preferences::load(&stage.dir, &crate::settings::defaults().settings).unwrap();
+    assert_eq!(saved.style.to_string(), "s001");
+    std::fs::remove_dir_all(&stage.dir).unwrap();
+}
+
+#[test]
 fn unavailable_cue_destination_warns_without_blackout() {
     let stage = playing_stage();
     let file = stage.dir.join("performance.json");
     std::fs::create_dir_all(&file).unwrap();
     desk::control(&stage, desk::Control::Cue(None)).unwrap();
     wait_for_cue(&stage);
-    assert!(stage.view().trouble.unwrap().contains("動き方"));
+    assert!(stage
+        .view()
+        .trouble
+        .unwrap()
+        .contains("設定を保存できません"));
     {
         let s = stage.inner.lock().unwrap();
         assert!(!s.prefs.blackout && !s.frame.is_cancelled());
@@ -672,7 +752,16 @@ async fn blackout_interrupts_frames_while_cue_writer_is_blocked() {
         resume.recv_timeout(Duration::from_secs(5)).unwrap();
     });
     ready.recv().unwrap();
-    for _ in 0..65 {
+    for i in 0..65 {
+        desk::control(
+            &stage,
+            desk::Control::Style {
+                color: Some(i % 2 == 1),
+                duck: None,
+                looks: Some(false),
+            },
+        )
+        .unwrap();
         desk::control(&stage, desk::Control::Cue(None)).unwrap();
     }
     let action = stage.clone();
@@ -692,6 +781,7 @@ async fn blackout_interrupts_frames_while_cue_writer_is_blocked() {
     let saved = Preferences::load(&stage.dir, &crate::settings::defaults().settings).unwrap();
     assert_eq!(saved.cue, Cue::Sound);
     assert!(saved.blackout);
+    assert_eq!(saved.style.to_string(), "s020");
     std::fs::remove_dir_all(&stage.dir).unwrap();
 }
 
@@ -712,7 +802,11 @@ fn locked_preferences_keep_the_previous_file_until_the_last_choice_can_be_saved(
     desk::control(&stage, desk::Control::Cue(Some(Cue::Sound))).unwrap();
     wait_for_cue(&stage);
     assert!(!stage.view().blackout);
-    assert!(stage.view().trouble.unwrap().contains("動き方"));
+    assert!(stage
+        .view()
+        .trouble
+        .unwrap()
+        .contains("設定を保存できません"));
     assert_eq!(std::fs::read(&file).unwrap(), original);
     drop(lock);
 

@@ -16,6 +16,7 @@ mod diagnostics;
 pub mod fixture;
 mod forecast;
 mod lifecycle;
+pub mod notes;
 mod registration;
 mod resume;
 mod run;
@@ -27,6 +28,7 @@ mod sync;
 #[cfg(test)]
 mod tests;
 mod trouble;
+mod update;
 mod view;
 use resume::Preferences;
 use trouble::Trouble;
@@ -51,6 +53,7 @@ pub struct Stage {
     pub(crate) delay_candidate: Mutex<Option<tokio::sync::oneshot::Sender<bool>>>,
 }
 struct State {
+    delivery: update::Delivery,
     closing: bool,
     task: Option<tokio::task::AbortHandle>,
     generation: u64,
@@ -76,6 +79,7 @@ struct State {
 impl Stage {
     pub fn begin_close(&self) -> bool {
         let mut s = self.inner.lock().unwrap();
+        s.cancel_update();
         s.closing = true;
         s.epoch += 1;
         s.active.is_some()
@@ -126,6 +130,7 @@ impl Stage {
             cap: 100,
             low: true,
             cue: Cue::Beat,
+            style: resume::initial_style(),
             ahead_ms: 40,
             noise_floor_db: None,
             confirmed: false,
@@ -146,6 +151,18 @@ impl Stage {
         } else {
             prefs.next()
         };
+        let launch = update::consume(&dir.join("updated-version"), env!("CARGO_PKG_VERSION"));
+        let enabled = !tauri::is_dev()
+            && !cfg!(any(
+                debug_assertions,
+                feature = "isolated-desktop",
+                feature = "update-fixture"
+            ));
+        let updated = enabled && launch == update::Launch::Updated;
+        let unfinished = enabled && launch == update::Launch::Unfinished;
+        if (updated || unfinished) && screen == "resume" {
+            screen = "setup-done";
+        }
         let mut failed_lamps = Vec::new();
         if screen != "resume" {
             if let Ok(Some(restore)) = pending {
@@ -170,6 +187,7 @@ impl Stage {
             model,
             osc_target: old.osc.target.clone(),
             inner: Mutex::new(State {
+                delivery: Default::default(),
                 closing: false,
                 task: None,
                 generation: 0,
@@ -177,6 +195,8 @@ impl Stage {
                 process_exit: false,
                 prefs,
                 view: AppView {
+                    updated,
+                    unfinished,
                     screen,
                     setup: initial,
                     pending: failed_lamps.len(),
@@ -314,7 +334,7 @@ impl Stage {
             let failed = prefs.save(&self.dir).is_err();
             let mut s = self.inner.lock().unwrap();
             s.trouble.cue_save_failed = failed;
-            if s.prefs.cue == prefs.cue {
+            if s.prefs.cue == prefs.cue && s.prefs.style == prefs.style {
                 s.saving_cue = false;
                 return;
             }

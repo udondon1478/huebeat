@@ -117,6 +117,9 @@ impl Stage {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
+    CheckUpdate,
+    DownloadUpdate,
+    CancelUpdate,
     Find,
     Pair(String),
     Registered(String),
@@ -162,6 +165,9 @@ pub async fn stage_action(
     action: Action,
 ) -> Result<AppView, ()> {
     match action {
+        Action::CheckUpdate => stage.check_update(app),
+        Action::DownloadUpdate => stage.download_update(),
+        Action::CancelUpdate => stage.inner.lock().unwrap().cancel_update(),
         Action::Close => {
             use tauri::Manager;
             app.get_webview_window("main")

@@ -776,6 +776,11 @@ async fn request(
             fixture.request_delay_ms.load(Ordering::Relaxed),
         ))
         .await;
+        let four = fixture.desktop.load(Ordering::Relaxed) && std::env::var_os("HUEBEAT_FOUR_LAMPS").is_some();
+        let mut lamps = LAMPS.to_vec();
+        if four {
+            lamps.push("44444444-4444-4444-4444-444444444444");
+        }
         let mut status = 200;
         let response = match (method, path) {
             _ if forbidden => {
@@ -817,10 +822,10 @@ async fn request(
             }
             ("GET", "/clip/v2/resource/entertainment_configuration") => {
                 let owner = fixture.owner.lock().unwrap().clone();
-                let channels: Vec<_> = (0..3)
+                let channels: Vec<_> = (0..lamps.len())
                 .filter(|&i| i != 0 || !fixture.removed_first.load(Ordering::Relaxed))
                 .map(|i| {
-                    json!({"channel_id":4+i,"position":{"x":i as f32-1.0,"y":0,"z":0},
+                    json!({"channel_id":4+i,"position":{"x":if four { [0.0,-0.8,0.2,0.8][i] } else { i as f32-1.0 },"y":0,"z":0},
                 "members":[{"index":0,"service":{"rtype":"entertainment","rid":format!("service-{i}")}}]})
                 })
                 .collect();
@@ -844,21 +849,21 @@ async fn request(
                 result
             }
             ("GET", "/clip/v2/resource/entertainment") => {
-                let mut data: Vec<_> = (0..3)
-                .map(|i| json!({"id":format!("service-{i}"),"renderer_reference":{"rid":LAMPS[i],"rtype":"light"},"owner":{"rid":format!("device-{i}")}}))
+                let mut data: Vec<_> = (0..lamps.len())
+                .map(|i| json!({"id":format!("service-{i}"),"renderer_reference":{"rid":lamps[i],"rtype":"light"},"owner":{"rid":format!("device-{i}")}}))
                 .collect();
                 data.push(json!({"id":"proxy","renderer":false}));
                 json!({"errors":[],"data":data})
             }
             ("GET", "/clip/v2/resource/light") => {
                 fixture.snapshots.fetch_add(1, Ordering::Relaxed);
-                let mut data: Vec<_> = LAMPS
+                let mut data: Vec<_> = lamps
                 .iter()
                 .enumerate()
                 .map(|(i, id)| {
                     json!({"id":id,"owner":{"rid":format!("device-{i}")},
                 "metadata":{"name":if i == 0 {"Shelf"} else {"Hue bulb"},
-                    "archetype":match i { 0 => Some("hue_lightstrip"), 1 => Some("classic_bulb"), _ => None }},
+                    "archetype":match i { 0 => Some("hue_lightstrip"), 1 => Some("classic_bulb"), _ if four => Some("classic_bulb"), _ => None }},
                 "on":{"on":false},"dimming":{"brightness":37}})
                 })
                 .collect();
@@ -1115,17 +1120,18 @@ async fn desktop_loopback_bridge() {
     )
     .await;
     println!("fixture ready");
-    for _ in 0..900 {
+    let count = if std::env::var_os("HUEBEAT_FOUR_LAMPS").is_some() { 4 } else { 3 };
+    for _ in 0..2100 {
         sleep(Duration::from_secs(1)).await;
         let stops = clip.stops.load(Ordering::Relaxed);
         if stops >= 3
             && (std::env::var_os("HUEBEAT_SETUP_MOCK").is_none() || desktop_condition("done"))
-            && clip.restored.lock().unwrap().len() == 3
+            && clip.restored.lock().unwrap().len() == count
         {
             assert!(!frames.lock().unwrap().is_empty());
             sleep(Duration::from_secs(5)).await;
             println!(
-                "starts={} stops={stops} frames={} restored=3",
+                "starts={} stops={stops} frames={} restored={count}",
                 clip.starts.load(Ordering::Relaxed),
                 frames.lock().unwrap().len()
             );

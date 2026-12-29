@@ -14,6 +14,7 @@ pub fn run() {
     tracing_subscriber::fmt::init();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             #[cfg(feature = "isolated-desktop")]
             assert_ne!(app.config().identifier, "pw.hue2.app");
@@ -75,6 +76,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             stage::desk::play_control,
             stage::desk::play_archive,
+            stage::notes::review_night,
             stage::setup::stage_view,
             stage::setup::stage_action,
         ])

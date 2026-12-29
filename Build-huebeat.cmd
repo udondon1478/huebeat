@@ -23,7 +23,7 @@ if not exist "node_modules\.bin\tauri.cmd" (
   pause
   exit /b 1
 )
-call npm.cmd run release
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\sign.ps1 Release
 if errorlevel 1 (
   echo Build failed. See the error above.
   popd

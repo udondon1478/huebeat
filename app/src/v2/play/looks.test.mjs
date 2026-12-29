@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { T, LOOKS, SOLO, tail, hit } from './looks.ts'
 import prototype from '../../../../design/v2/prototype/conductor.js'
 
-test('all nine pad legends use prototype settings and patterns', () => {
+test('all ten pad legends use prototype settings and patterns', () => {
   assert.deepEqual(SOLO, prototype.SOLO)
   assert.deepEqual(T, prototype.T)
   assert.deepEqual(Object.keys(LOOKS), Object.keys(prototype.LOOKS))

@@ -45,7 +45,7 @@ fn frame(lamps: &[OutputLamp], rgb: &guard::Light) -> LightFrame {
             .collect(),
     }
 }
-fn flow(k: Kind) -> &'static str {
+pub(super) fn flow(k: Kind) -> &'static str {
     match k {
         Kind::Idle => "待つ",
         Kind::Quiet => "しずか",
@@ -65,7 +65,11 @@ fn master(now: u64, reconnected: Option<u64>, black: bool) -> f64 {
         })
     }
 }
-fn record(dir: &Path, seed: u64) -> std::io::Result<BufWriter<std::fs::File>> {
+fn record(
+    dir: &Path,
+    seed: u64,
+    path: &std::sync::OnceLock<PathBuf>,
+) -> std::io::Result<BufWriter<std::fs::File>> {
     let dir = dir.join("performances");
     std::fs::create_dir_all(&dir)?;
     let timestamp = std::time::SystemTime::now()
@@ -74,6 +78,7 @@ fn record(dir: &Path, seed: u64) -> std::io::Result<BufWriter<std::fs::File>> {
         .as_millis();
     let current = dir.join(format!("{timestamp}-{seed}.csv"));
     let mut out = BufWriter::new(std::fs::File::create_new(&current)?);
+    let _ = path.set(current.clone());
     // The Hue lease excludes other performances. Protect the open path even
     // if the wall clock went backwards since the previous recording.
     if prune(&dir, &current, 64, 128 * 1024 * 1024).is_err() {
@@ -81,17 +86,17 @@ fn record(dir: &Path, seed: u64) -> std::io::Result<BufWriter<std::fs::File>> {
     }
     writeln!(
         out,
-        "ms,flow,look,palette,beat,held,send_ms,reconnect,black,flashes,master,cue,src,why,low,mid,high,loud,conf,hit_low,hit_mid,hit_high"
+        "ms,flow,look,palette,beat,held,send_ms,reconnect,black,flashes,master,cue,src,why,low,mid,high,loud,conf,hit_low,hit_mid,hit_high,style,duck"
     )?;
     Ok(out)
 }
 
-fn prune(dir: &Path, current: &Path, limit: usize, bytes: u64) -> std::io::Result<()> {
+pub(super) fn prune(dir: &Path, current: &Path, limit: usize, bytes: u64) -> std::io::Result<()> {
     let mut recordings = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path == current || !entry.file_type()?.is_file() {
+        if !entry.file_type()?.is_file() {
             continue;
         }
         let Some((timestamp, seed)) = path
@@ -102,10 +107,30 @@ fn prune(dir: &Path, current: &Path, limit: usize, bytes: u64) -> std::io::Resul
         else {
             continue;
         };
+        let note = seed.strip_suffix(".notes");
+        let seed = note.unwrap_or(seed);
+        if !timestamp
+            .bytes()
+            .chain(seed.bytes())
+            .all(|c| c.is_ascii_digit())
+        {
+            continue;
+        }
         let (Ok(timestamp), Ok(_)) = (timestamp.parse::<u128>(), seed.parse::<u64>()) else {
             continue;
         };
-        recordings.push((timestamp, path, entry.metadata()?.len()));
+        if note.is_some() {
+            if !path.with_extension("").with_extension("csv").try_exists()? {
+                let _ = std::fs::remove_file(path);
+            }
+        } else if path != current {
+            let notes = path.with_extension("notes.csv");
+            let mut size = entry.metadata()?.len();
+            if notes.try_exists()? {
+                size += notes.symlink_metadata()?.len();
+            }
+            recordings.push((timestamp, path, size));
+        }
     }
     recordings.sort_unstable();
     let mut total: u64 = recordings.iter().map(|entry| entry.2).sum();
@@ -114,11 +139,69 @@ fn prune(dir: &Path, current: &Path, limit: usize, bytes: u64) -> std::io::Resul
         if count <= limit && total <= bytes {
             break;
         }
-        std::fs::remove_file(path)?;
-        total -= size;
+        if std::fs::remove_file(&path).is_err() {
+            continue;
+        }
+        let notes = path.with_extension("notes.csv");
+        let retained = if std::fs::remove_file(&notes).is_err() {
+            notes.symlink_metadata().map_or(0, |m| m.len())
+        } else {
+            0
+        };
+        total = total.saturating_sub(size.saturating_sub(retained));
         count -= 1;
     }
     Ok(())
+}
+
+#[test]
+fn rotation_counts_nights_and_cleans_orphans() {
+    let dir = std::env::temp_dir().join(format!("huebeat-pairs-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    for name in [
+        "1-1.csv",
+        "1-1.notes.csv",
+        "2-2.csv",
+        "2-2.notes.csv",
+        "3-3.notes.csv",
+        "other.notes.csv",
+        "4-4.csv",
+        "4-4.notes.csv",
+    ] {
+        std::fs::write(dir.join(name), b"data").unwrap();
+    }
+    let active = dir.join("4-4.csv");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let locked = std::fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(dir.join("1-1.csv"))
+            .unwrap();
+        prune(&dir, &active, 1, 100).unwrap();
+        assert!(dir.join("1-1.notes.csv").exists());
+        assert!(!dir.join("2-2.notes.csv").exists() && !dir.join("2-2.csv").exists());
+        drop(locked);
+        for name in ["2-2.csv", "2-2.notes.csv"] {
+            std::fs::write(dir.join(name), b"data").unwrap();
+        }
+    }
+    prune(&dir, &active, 2, 100).unwrap();
+    assert!(dir.join("1-1.notes.csv").exists());
+    prune(&dir, &active, 1, 100).unwrap();
+    for name in ["1-1.csv", "1-1.notes.csv", "3-3.notes.csv"] {
+        assert!(!dir.join(name).exists());
+    }
+    assert!(dir.join("2-2.notes.csv").exists());
+    prune(&dir, &active, 64, 7).unwrap();
+    assert!(!dir.join("2-2.csv").exists() && !dir.join("2-2.notes.csv").exists());
+    assert!(
+        active.exists()
+            && dir.join("4-4.notes.csv").exists()
+            && dir.join("other.notes.csv").exists()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -248,15 +331,21 @@ impl Stage {
     ) {
         let places = crate::adapters::places(lamps);
         let seed = seed();
-        let (previewing, noise, cue) = {
+        let (previewing, noise, cue, style) = {
             let s = self.inner.lock().unwrap();
-            (s.preview, s.prefs.noise_floor_db, s.prefs.cue)
+            (
+                s.preview,
+                s.prefs.noise_floor_db,
+                s.prefs.cue,
+                s.prefs.style,
+            )
         };
+        let mut review = notes::Review::default();
         let out = if previewing {
             None
         } else {
             self.csv_dropped.store(0, Ordering::Relaxed);
-            Recording::start(self, seed)
+            Recording::start(self, seed, review.path.clone())
         };
         let mut record_failed = !previewing && out.is_none();
         let mut conductor = Conductor::new(&places, seed, noise);
@@ -291,7 +380,6 @@ impl Stage {
         let mut pending =
             std::collections::VecDeque::<(u64, u64, guard::Light, &'static str)>::with_capacity(8);
         let mut initial_cue = Some(cue);
-        let mut playing_since = None;
         loop {
             if !c.is_cancelled() {
                 tokio::select! {_=time::sleep(Duration::from_millis(due.saturating_sub(self.clock.now_ms())))=>{},_=self.wake.notified()=>{}}
@@ -315,6 +403,7 @@ impl Stage {
             };
             if let Some(cue) = initial_cue.take() {
                 actions.insert(0, conductor::Hand::Cue(cue));
+                actions.insert(0, conductor::Hand::Style(style));
             }
             conductor.set_low_stimulation(p.low);
             for &action in &actions {
@@ -369,6 +458,9 @@ impl Stage {
                 }
             }
             let v = show.view();
+            if !previewing && !black {
+                review.capture(now - start, segment, v.changes);
+            }
             let kind = if v.open || previewing {
                 v.kind
             } else {
@@ -486,11 +578,13 @@ impl Stage {
                     });
                 }
                 if !previewing {
-                    let origin = *playing_since.get_or_insert(done);
+                    if !black {
+                        review.observe(done - start, segment, kind, v);
+                    }
                     // Never wait for a history reader. Bound the backlog even
                     // if the reader is suspended while cloning a snapshot.
                     if let Ok(mut archive) = self.archive.try_lock() {
-                        archive.start = origin;
+                        archive.start = start;
                         archive.since = since;
                         for (at, part, rgb, kind) in pending.drain(..) {
                             archive.record(at, part, &rgb, kind);
@@ -511,6 +605,7 @@ impl Stage {
                     look: format!("{:?}", v.look),
                     palette: format!("{:?}", v.palette),
                     cue: v.cue,
+                    style: v.style,
                     src: match v.src {
                         Source::Grid => "grid",
                         Source::Free => "free",
@@ -600,6 +695,10 @@ impl Stage {
         }
         if record_failed {
             self.inner.lock().unwrap().trouble.record = true;
+        }
+        if !previewing {
+            review.finish_pull();
+            self.archive.lock().unwrap().review = Some(Arc::new(Mutex::new(review)));
         }
     }
 }

@@ -154,6 +154,8 @@ struct Known {
 
 pub struct Service {
     dir: PathBuf,
+    #[cfg(test)]
+    pub black_sends: std::sync::Mutex<Vec<u64>>,
     pub clock: Arc<dyn Clock>,
     known: Mutex<Known>,
     registry_writable: std::sync::atomic::AtomicBool,
@@ -172,6 +174,8 @@ impl Service {
         let entries = read_json(&dir.join("bridges-v1.json"));
         let registry_writable = entries.is_ok();
         Self {
+            #[cfg(test)]
+            black_sends: Default::default(),
             dir,
             clock,
             known: Mutex::new(Known {

@@ -22,7 +22,8 @@
 .stage .facts {display:grid;grid-template-columns:max-content 1fr;gap:12px 32px;font-size:19px;align-content:start}
 .facts dt {color:var(--sub)}
 .facts dd {margin:0;overflow-wrap:anywhere}
-.stage.finish {display:flex;flex-direction:column;justify-content:center;padding:32px 9vw;gap:20px}
+.stage.finish {display:flex;flex-direction:column;justify-content:flex-start;padding:24px 9vw;gap:14px;scrollbar-gutter:stable}
+.stage.finish>* {flex-shrink:0}
 .finish h1 {font-size:clamp(44px,5.6vw,80px);line-height:1.2;overflow-wrap:anywhere}
 .finish p {font-size:21px;line-height:1.7;color:var(--sub);max-width:36em}
 .finish .options {justify-content:flex-start}
@@ -33,4 +34,25 @@
 .prepareConfirm::backdrop {background:#000a}
 .prepareConfirm button {font:inherit;color:inherit;background:#38383e;border:none;padding:12px 20px;border-radius:8px;margin:8px 10px 0 0}
 .finish p.time {font-size:18px}
+.nightReview .band {position:relative;margin-bottom:12px}
+.nightReview [role=slider] {cursor:crosshair}
+.nightReview [role=slider]:focus-visible {outline:2px solid var(--active);outline-offset:3px}
+.nightReview i,.nightReview b {position:absolute;pointer-events:none;bottom:-9px;width:2px;height:7px;background:var(--active);transform:translateX(-1px)}
+.nightReview b {top:0;height:auto;box-shadow:0 0 0 1px #111}
+.finish .nightReview p {max-width:none}
+.finish p.moment {color:inherit;margin-top:8px;font-size:20px}
+.nightReview span {display:inline-block}
+.moment span {color:var(--sub);font-size:18px}
+.nightReview .options,.nightReview [role=status]:not(:empty) {margin-top:10px}
+.nightReview select {max-width:100%;color:inherit}
+.finish .nightReview {margin-bottom:6px}
+.stage.finish .nightReview button[aria-pressed=true],.stage.finish .nightReview button[aria-pressed=true]:hover {color:var(--active);background:transparent;box-shadow:inset 0 0 0 2px currentColor}
+.nightReview button[aria-pressed=true]::before {content:"✓　"}
+.finish .update {color:var(--sub);border-top:1px solid #444;padding-top:14px}
+.finish .update p {font-size:17px;white-space:pre-line;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+@media(max-width:720px),(max-height:740px){
+  .stage.finish {padding:24px 5vw;gap:14px}
+  .finish .options {gap:8px}
+  .finish .summary {max-height:110px}
+}
 @media(max-aspect-ratio:1/1){.setupStage .press{gap:28px}.press svg{max-width:46vw}.setupStage nav h2{display:block;padding:0 28px 12px}.setupStage nav{padding:18px 0 0}.setupStage nav li{flex:1;display:block}.setupStage nav li small{display:block}}
